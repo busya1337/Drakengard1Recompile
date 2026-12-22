@@ -31,9 +31,11 @@ def allowed_path(name):
         return False
     if path.parts[0] in {'graphify-out', 'generated', 'work', 'tools', 'build', 'out', 'run'}:
         return False
-    return name in ROOT_FILES or name in EXACT_SOURCE_FILES or name in REVIEWED_IMAGES or (
-        len(path.parts) > 1 and path.parts[0] in EXTENSIONS
-        and path.suffix in EXTENSIONS[path.parts[0]])
+    return (name in ROOT_FILES or name in EXACT_SOURCE_FILES or name in REVIEWED_IMAGES
+            or (len(path.parts) > 1 and path.parts[0] in EXTENSIONS
+                and path.suffix in EXTENSIONS[path.parts[0]])
+            or (len(path.parts) > 2 and path.parts[:2] == ("native", "launcher")
+                and path.suffix == ".qml"))
 
 
 def content_errors(name, data):
