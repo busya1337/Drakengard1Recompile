@@ -20,6 +20,28 @@ jobs:
       - run: python scripts/check_public_tree.py
       - run: git diff --check
 
+  launcher:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # v4.3.1, pinned to its verified release commit.
+      - uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730
+        with:
+          version: '6.8.3'
+          host: ${{ runner.os == 'Windows' && 'windows' || 'linux' }}
+          arch: ${{ runner.os == 'Windows' && 'win64_msvc2022_64' || 'linux_gcc_64' }}
+          install-deps: ${{ runner.os == 'Linux' }}
+      - name: Configure launcher
+        run: cmake -S native/launcher -B build/launcher -DCMAKE_BUILD_TYPE=Release
+      - name: Build launcher
+        run: cmake --build build/launcher --config Release -j 4
+      - name: Test launcher
+        run: ctest --test-dir build/launcher -C Release --output-on-failure
+
   native:
     strategy:
       fail-fast: false
