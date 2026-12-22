@@ -8,6 +8,7 @@
 #include "host_frame_presenter.h"
 #include "native_phase_time.h"
 #include "vu_decode_profile.h"
+#include "vu_hot_profile.h"
 #include "vif1_phase_time.h"
 #include <chrono>
 #include <cstdlib>
@@ -78,6 +79,7 @@ public:
             if (latches == 0) {
                 latchStart = now;
                 if (vuDecodeProfiling()) lastVuDecode = vuDecodeSnapshot();
+                if (vuHotProfiling()) lastVuHot = vuHotSnapshot();
             }
             if (++latches == 61) {
                 const double elapsed = std::chrono::duration<double>(now - latchStart).count();
@@ -93,6 +95,15 @@ public:
                                   << " cold=" << current.cold-lastVuDecode.cold
                                   << " wall_ms=" << (current.nanoseconds-lastVuDecode.nanoseconds)*1e-6 << std::endl;
                         lastVuDecode = current;
+                    }
+                    if (vuHotProfiling()) {
+                        const auto current = vuHotSnapshot();
+                        std::cerr << "[vu-hot-profile] period=" << vuHotPeriod;
+                        for (unsigned i = 0; i < vuHotCount; ++i)
+                            std::cerr << ' ' << vuHotNames[i] << "_samples=" << current.samples[i]-lastVuHot.samples[i]
+                                      << ' ' << vuHotNames[i] << "_sample_ms=" << (current.nanoseconds[i]-lastVuHot.nanoseconds[i])*1e-6;
+                        std::cerr << std::endl;
+                        lastVuHot = current;
                     }
                     if (measureNativePhases.load(std::memory_order_relaxed)) {
                         const NativePhaseSnapshot current{};
@@ -376,6 +387,7 @@ private:
     NativePhaseSnapshot firstPhases{}, lastPhases{};
     decltype(gsLatchSnapshot()) lastLatchPhases{};
     VuDecodeStats lastVuDecode{};
+    VuHotStats lastVuHot{};
     uint64_t vif1Session{};
     Vif1WorkTotals firstVif1{}, lastVif1{};
     double submitMs{}, cpuDrawMs{}, captureMs{};

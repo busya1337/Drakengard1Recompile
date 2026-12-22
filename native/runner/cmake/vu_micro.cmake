@@ -112,7 +112,38 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     set(next "#include \"vu_xgkick.h\"\n#include <bit>\n#include \"caim_vif_trace.h\"\n#include \"vu_micro_vf0.h\"\n#include \"gs_path1_capture.h\"\n#include \"native_phase_time.h\"\n#include \"vif1_phase_time.h\"\n${next}")
     drakengard_adapt_vu_operand_normalizer(next)
     drakengard_adapt_vu_decode_profile(next)
+    drakengard_adapt_vu_hot_profile(next)
     file(CONFIGURE OUTPUT "${output}" CONTENT "${next}" @ONLY)
+endfunction()
+
+function(drakengard_adapt_vu_hot_profile variable)
+    set(source "${${variable}}")
+    drakengard_replace_pinned(source
+        "void VU1Interpreter::commitReadyPipelines()\n{"
+        "void VU1Interpreter::commitReadyPipelines()\n{\n    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Commit, m_unit == Unit::VU1);"
+        "VU1 commit profiling")
+    drakengard_replace_pinned(source
+        "uint64_t VU1Interpreter::calculatePairReadyCycle(const DecodedInstructionPair &decoded) const\n{"
+        "uint64_t VU1Interpreter::calculatePairReadyCycle(const DecodedInstructionPair &decoded) const\n{\n    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Ready, m_unit == Unit::VU1);"
+        "VU1 ready profiling")
+    drakengard_replace_pinned(source
+        "void VU1Interpreter::progressXgkick()\n{\n    if (!m_xgkick.active || !m_activeVuData || m_activeVuDataSize == 0u)\n        return;"
+        "void VU1Interpreter::progressXgkick()\n{\n    if (!m_xgkick.active || !m_activeVuData || m_activeVuDataSize == 0u)\n        return;\n    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Xgkick, m_unit == Unit::VU1);"
+        "VU1 active XGKICK profiling")
+    foreach(op Upper Lower)
+        if(op STREQUAL "Upper")
+            set(call "execUpper(decoded.upper);")
+        else()
+            set(call "execLower(decoded.lower, vuData, dataSize, gs, memory, decoded.upper);")
+        endif()
+        # Literal replacement preserves the existing lower dispatch scope.
+        string(FIND "${source}" "${call}" found)
+        if(found LESS 0)
+            message(FATAL_ERROR "Pinned VU1 ${op} dispatch changed")
+        endif()
+        string(REPLACE "${call}" "{ const drakengard::VuHotScope hot(drakengard::VuHotPhase::${op}, m_unit == Unit::VU1); ${call} }" source "${source}")
+    endforeach()
+    set(${variable} "#include \"vu_hot_profile.h\"\n${source}" PARENT_SCOPE)
 endfunction()
 
 function(drakengard_adapt_vu_decode_profile variable)

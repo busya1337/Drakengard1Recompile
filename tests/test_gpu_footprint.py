@@ -20,6 +20,59 @@ HAZARDS
 PAGES
 int main() {
     {
+        // GS Z32 uses page-aligned bases. Test depth-to-depth and simultaneous
+        // color/depth aliases, including both submission orders.
+        for (U zt = 0; zt < 4; ++zt) for (U masked : {0u, 1u})
+            for (bool colorAlias : {false, true}) for (bool reverse : {false, true}) {
+                Command a{}, b{};
+                a[2] = 100 * 32; a[3] = 1; a[6] = 511 * 32;
+                a[7] = 48; a[8] = zt << 17; a[11] = masked;
+                b[2] = (colorAlias ? 100 : 200) * 32; b[3] = 1;
+                b[6] = 511 * 32; b[7] = 48;
+                // b reads depth even if a has no depth access.
+                b[8] = 2u << 17; b[11] = 1;
+                DispatchHazards h;
+                assert(!h.before(reverse ? b : a));
+                assert(h.before(reverse ? a : b) == (colorAlias || !masked || zt >= 2));
+            }
+    }
+    {
+        // Cross-alias color and depth in both directions. The second depth
+        // is masked and untested so only the first depth may be accessed.
+        for (U zt = 0; zt < 4; ++zt) for (U masked : {0u, 1u})
+            for (bool reverse : {false, true}) {
+                Command a{}, b{};
+                a[2] = 100 * 32; a[3] = 1; a[6] = 200 * 32;
+                a[7] = 48; a[8] = zt << 17; a[11] = masked;
+                b[2] = 200 * 32; b[3] = 1; b[6] = 100 * 32;
+                b[7] = 48; b[11] = 1;
+                DispatchHazards h;
+                assert(!h.before(reverse ? b : a));
+                assert(h.before(reverse ? a : b) == (!masked || zt >= 2));
+            }
+    }
+    {
+        // Only the first command's depth aliases the second command's color
+        // or texture. Exercise both submission orders and VRAM wraparound.
+        for (U zt = 0; zt < 4; ++zt) for (U masked : {0u, 1u})
+            for (bool texture : {false, true}) for (bool reverse : {false, true}) {
+                Command a{}, b{};
+                a[2] = 100 * 32; a[3] = 1; a[6] = 511 * 32 + 1;
+                a[8] = zt << 17; a[11] = masked;
+                b[2] = (texture ? 200 : 0) * 32; b[3] = 1;
+                b[6] = 300 * 32; b[11] = 1;
+                if (texture) {
+                    b[12] = 0; b[13] = 1; b[15] = 64; b[16] = 32; b[26] = 1;
+                }
+                Footprint ownership;
+                ownership.command(a);
+                assert(ownership.bits[511] && ownership.bits[0]);
+                DispatchHazards h;
+                assert(!h.before(reverse ? b : a));
+                assert(h.before(reverse ? a : b) == (!masked || zt >= 2));
+            }
+    }
+    {
         DispatchHazards h;
         Command a{}, b{}, c{};
         a[2] = 511 * 32; a[3] = 1; a[6] = 100 * 32;

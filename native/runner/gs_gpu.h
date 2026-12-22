@@ -44,9 +44,12 @@ template<class Signature> auto load(const char* name) {
                 bits.set((first+col)&511u);
         }
     }
-    void command(const Command& c) {
+    void command(const Command& c,bool dispatchOnly=false) {
         rectangle(c[2],c[3],c[4],c[0],c[1],c[30],c[31]);
-        rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);
+        // writePixel reads depth only for ZTST 2/3 and writes it only
+        // when ZMSK is zero. Keep depth in the CPU ownership footprint.
+        if(!dispatchOnly||!c[11]||((c[8]>>17)&3u)>=2u)
+            rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);
         if(c[26]&1u) {
             if(!c[15]||!c[16]){bits.set();return;}
             U x=(c[17]&3u)>=2u?1023u:c[15]-1;
@@ -62,7 +65,7 @@ template<class Signature> auto load(const char* name) {
     std::bitset<512> accessed;
     bool before(const Command& c) {
         Footprint current;
-        current.command(c);
+        current.command(c,true);
         bool conflict=(accessed & current.bits).any();
         if(conflict)accessed.reset();
         accessed|=current.bits;
