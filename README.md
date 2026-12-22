@@ -12,9 +12,30 @@ This source fork of [k1gs/Drakengard1Recompile](https://github.com/k1gs/Drakenga
 | Graphics | Experimental OpenGL compute backend processes GS commands; raylib handles presentation | GS memory synchronization, textures, depth, blending, video and HUD |
 | Audio and input | Host audio and controller paths are implemented | Continuous audio and broader in-game input verification |
 | Saves | A copied card has loaded successfully | New save and subsequent reload on an isolated copy |
-| Checks | Current Python suite contains 79 tests | Full runtime and visual validation remain ongoing |
+| Launcher | Stage 1 standalone Qt 6 launcher, first-run setup and gamepad input | Real Windows build/launch, Qt Quick rendering and physical gamepad |
+| Checks | Current Python suite contains 80 tests | Full runtime and visual validation remain ongoing |
 
 The GPU path is experimental. GPU execution alone does not establish a performance improvement or visual equivalence. The title's latch counter counts buffer updates, including repeats, and does not measure game FPS. Stable 60 FPS and sustained gameplay are unverified.
+
+## Standalone launcher (Stage 1)
+
+`native/launcher` contains a Qt 6 (C++20/QML) launcher with `GameConfig`, `Verification`, `Launcher`, `LauncherController`, a first-run wizard, file picker and gamepad module. The UI is Russian and supports keyboard/gamepad navigation. XInput is loaded dynamically on Windows; Linux uses evdev. The settings, remapping, graphics, sound, saves, statistics/updates and developer pages are placeholders; full Big Picture mode is not implemented.
+
+With Qt 6.5 or later installed (CI is configured for Qt 6.8.3), build and test on Linux or Windows:
+
+```sh
+cmake -S native/launcher -B build/launcher -DCMAKE_BUILD_TYPE=Release
+cmake --build build/launcher --config Release
+ctest --test-dir build/launcher -C Release --output-on-failure
+```
+
+The executable is normally `build/launcher/bin/DrakengardLauncher`; multi-config generators add a configuration directory, for example `build/launcher/bin/Release/DrakengardLauncher.exe`. On Windows it uses the GUI subsystem.
+
+The launcher reads and writes `Drakengard.ini` beside itself. It preserves lines 1 and 3–6, trailing content and individual newlines, and updates only the ISO path on line 2 and BIOS/MEC paths and hashes on lines 7–10. It verifies all inputs before atomically saving with `QSaveFile`; missing or malformed configurations are rejected. UI preferences are stored separately in `config/launcher.ini`.
+
+At CMake configure time, expected fingerprints are generated from private `work/fingerprints.json` and companion files (`boot-plan.bin`, `hardware-state.bin`, and `Europe.mec`). Public builds without `work/` still configure and build but fail closed and refuse launches. The runtime package still needs `boot.elf`, `boot-plan.bin` and `hardware-state.bin`; the runner loads `boot.elf`. The user selects only the ISO, BIOS and MEC.
+
+Before starting a process, the launcher repeats verification asynchronously and aborts if the INI changes during verification. Windows starts `Drakengard.exe` directly; Linux uses Wine with `Drakengard.exe`. Native Linux launch is available only with `DRAKENGARD_LAUNCHER_NATIVE=1` and is unverified. While the game runs, the launcher minimizes, suppresses gamepad input and refuses to close. Tests use synthetic fixtures and stubs; real Windows/Wine launch, Qt Quick GPU rendering, physical gamepads and an actual game launch remain unverified. CI defines Ubuntu and Windows launcher jobs, but they have not yet been run on GitHub.
 
 ## Build locally
 
@@ -44,7 +65,7 @@ The default is the experimental GPU backend. The 16:9 camera and draw-distance a
 | --- | --- | --- |
 | GPU5 card screen | 4.74 latches/s in one logged interval | RTX 4070 Ti, OpenGL compute backend, GPU5 build |
 | Subsequent GPU5 intervals | 4.68, 4.60 and 4.65 latches/s | Same run |
-| Public Python checks | 79 tests passed with Clang available after fingerprint changes | Local test environment |
+| Public Python checks | 80 tests passed | Local test environment |
 
 Latch rates include repeated frames and cannot establish unique FPS or simulation speed. Concurrent system load was not recorded. These intervals do not establish a controlled CPU/GPU comparison or a gameplay benchmark. Set `DRAKENGARD_PROFILE=1` to log wall times every 60 latches.
 
