@@ -7,6 +7,7 @@
 #include <chrono>
 #include <bitset>
 #include <iostream>
+#include <cstdlib>
 
 namespace drakengard {
 namespace gpu_detail {
@@ -59,6 +60,35 @@ template<class Signature> auto load(const char* name) {
     }
  };
  inline Footprint pendingFootprint;
+ // Diagnostic estimate only. Actual readbacks remain unchanged.
+ inline bool ownershipProfileEnabled() {
+    static const bool enabled=[] {
+        const char* value=std::getenv("DRAKENGARD_GS_OWNERSHIP_PROFILE");
+        return value && value[0]=='1';
+    }();
+    return enabled;
+ }
+ struct OwnershipProfile {
+    std::bitset<512> hypotheticalDirty;
+    uint64_t flushes{}, eagerPages{}, cpuAccesses{}, overlappingPages{}, fullPublications{};
+    void submitted(const std::bitset<512>& pages) {
+        hypotheticalDirty |= pages;
+        eagerPages += pages.count();
+        ++flushes;
+    }
+    void cpuAccess(const std::bitset<512>& pages,bool full) {
+        auto overlap=hypotheticalDirty & pages;
+        ++cpuAccesses;
+        overlappingPages+=overlap.count();
+        if(full)++fullPublications;
+        hypotheticalDirty &= ~pages;
+        if(cpuAccesses % 4096 == 0)
+            std::cerr<<"[gs-ownership-profile] flushes="<<flushes
+                <<" eager_pages="<<eagerPages<<" cpu_accesses="<<cpuAccesses
+                <<" overlap_pages="<<overlappingPages<<" full_publications="<<fullPublications<<std::endl;
+    }
+ };
+ inline OwnershipProfile ownershipProfile;
  // Commands with disjoint GS pages can execute without a shader-storage
  // barrier between them. Track all accesses since the last barrier.
  struct DispatchHazards {
@@ -172,6 +202,7 @@ template<class Signature> auto load(const char* name) {
             if(c[11]&&((c[8]>>17)&3)>=2)sources.surface(c,c[6],c[7]);
             if(c[26]&1)sources.texture(c);
         }
+        if(ownershipProfileEnabled())ownershipProfile.submitted(destinations.bits);
         sources.bits|=destinations.bits;
         drawCount+=cmds.size();
         select(program);

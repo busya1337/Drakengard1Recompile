@@ -115,6 +115,40 @@ int main() {
 
 
 class OwnershipTests(unittest.TestCase):
+    def test_profile_accounting(self):
+        compiler = next((p for name in ("clang++", "g++", "c++") if (p := shutil.which(name))), None)
+        if compiler is None:
+            self.skipTest("C++ compiler unavailable")
+        source = (ROOT / "native/runner/gs_gpu.h").read_text(encoding="utf-8")
+        start = source.index("struct OwnershipProfile {")
+        end = source.index("inline OwnershipProfile ownershipProfile;", start)
+        harness = r"""
+#include <bitset>
+#include <cstdint>
+#include <iostream>
+#include <cassert>
+""" + source[start:end] + r"""
+int main() {
+    OwnershipProfile p;
+    std::bitset<512> a, b;
+    a.set(511); a.set(0); b.set(0); b.set(1);
+    p.submitted(a);
+    p.cpuAccess(b,false);
+    assert(p.eagerPages == 2 && p.overlappingPages == 1);
+    assert(p.hypotheticalDirty[511] && !p.hypotheticalDirty[0]);
+    b.set();
+    p.cpuAccess(b,true);
+    assert(p.fullPublications == 1 && p.overlappingPages == 2);
+    assert(p.hypotheticalDirty.none());
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            cpp = pathlib.Path(tmp) / "profile.cpp"
+            exe = pathlib.Path(tmp) / "profile.exe"
+            cpp.write_text(harness, encoding="utf-8")
+            subprocess.run([compiler, "-std=c++20", str(cpp), "-o", str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+
     def test_synthetic_model(self):
         compiler = next((p for name in ("clang++", "g++", "c++") if (p := shutil.which(name))), None)
         if compiler is None:
