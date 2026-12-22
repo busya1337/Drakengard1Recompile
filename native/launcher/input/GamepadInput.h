@@ -13,7 +13,6 @@ class GamepadInput : public QObject {
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusChanged)
 public:
     using Action = GamepadMapper::Action;
-    Q_ENUM(Action)
     explicit GamepadInput(QObject* parent = nullptr);
     ~GamepadInput() override;
     bool connected() const;
