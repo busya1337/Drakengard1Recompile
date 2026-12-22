@@ -90,6 +90,12 @@ public:
                                   << " xgkick=" << (current.xgkick - lastPhases.xgkick) / 1e9
                                   << " latch=" << (current.latch - lastPhases.latch) / 1e9 << std::endl;
                         lastPhases = current;
+                        const auto latchPhases = gsLatchSnapshot();
+                        std::cerr << "[pal-gs-profile]";
+                        for (unsigned i=0;i<latchPhases.size();++i)
+                            std::cerr << " " << gsLatchPhaseNames[i] << "=" << (latchPhases[i]-lastLatchPhases[i])/1e9;
+                        std::cerr << std::endl;
+                        lastLatchPhases = latchPhases;
                     }
                 }
                 latches = 1;
@@ -355,6 +361,7 @@ private:
     GsDrawOverlap currentOverlap, totalOverlap;
     std::chrono::steady_clock::time_point firstPresented{}, lastPresented{};
     NativePhaseSnapshot firstPhases{}, lastPhases{};
+    decltype(gsLatchSnapshot()) lastLatchPhases{};
     uint64_t vif1Session{};
     Vif1WorkTotals firstVif1{}, lastVif1{};
     double submitMs{}, cpuDrawMs{}, captureMs{};
