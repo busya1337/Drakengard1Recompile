@@ -40,7 +40,17 @@ jobs:
       - name: Build launcher
         run: cmake --build build/launcher --config Release -j 4
       - name: Test launcher
-        run: ctest --test-dir build/launcher -C Release --output-on-failure
+        shell: bash
+        run: |
+          set +e
+          ctest --test-dir build/launcher -C Release --output-on-failure
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            for f in build/launcher/ui_smoke_test.txt; do
+              if [ -f "$f" ]; then echo "--- $f ---"; cat "$f"; fi
+            done
+          fi
+          exit $rc
 
   native:
     strategy:

@@ -83,7 +83,7 @@ endif()
 add_executable(ui_smoke_test tests/ui_smoke_test.cpp LauncherController.cpp LauncherController.h)
 target_link_libraries(ui_smoke_test PRIVATE launcher_core drakengard_launcher_gamepad drakengard_controls drakengard_saves Qt6::Test Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
 target_compile_definitions(ui_smoke_test PRIVATE QML_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/qml")
-add_test(NAME ui_smoke_test COMMAND ui_smoke_test)
+add_test(NAME ui_smoke_test COMMAND ui_smoke_test -o ui_smoke_test.txt,txt)
 set_tests_properties(ui_smoke_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_QUICK_CONTROLS_STYLE=Basic")
 add_test(NAME configure_without_private_fingerprints
   COMMAND "${CMAKE_COMMAND}"
