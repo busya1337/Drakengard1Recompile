@@ -20,6 +20,38 @@ HAZARDS
 PAGES
 int main() {
     {
+        DispatchHazards h;
+        Command a{}, b{}, c{};
+        a[2] = 511 * 32; a[3] = 1; a[6] = 100 * 32;
+        b[2] = 10 * 32; b[3] = 1; b[6] = 110 * 32;
+        c[2] = 20 * 32; c[3] = 1; c[6] = 120 * 32;
+        c[12] = 16383; c[13] = 1; c[15] = 64; c[16] = 32; c[26] = 1;
+        Footprint texture;
+        texture.rectangle(c[12], c[13], c[14], 0, 0, 63, 31);
+        assert(texture.bits[511] && texture.bits[0]);
+        unsigned barriers = 0;
+        if (h.before(a)) ++barriers;
+        if (h.before(b)) ++barriers;
+        assert(barriers == 0);
+        if (h.before(c)) ++barriers;
+        assert(barriers == 1);
+    }
+    {
+        Pages pages;
+        pages.bits.set(0); pages.bits.set(2);
+        unsigned uploads = 0, readbacks = 0;
+        assert(pages.each([&](U pos, U len) {
+            assert(pos == 0 && len == 3 * 8192);
+            ++uploads;
+        }, 1) == 3 * 8192);
+        assert(pages.each([&](U pos, U len) {
+            assert(pos == (readbacks == 0 ? 0u : 2u * 8192));
+            assert(len == 8192);
+            ++readbacks;
+        }) == 2 * 8192);
+        assert(uploads == 1 && readbacks == 2);
+    }
+    {
         Pages pages;
         pages.bits.set(0); pages.bits.set(2); pages.bits.set(5); pages.bits.set(511);
         unsigned calls = 0;
