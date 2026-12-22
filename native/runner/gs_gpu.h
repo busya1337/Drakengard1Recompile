@@ -2,6 +2,7 @@
 #include "gs_gpu_context.h"
 #include "gs_gpu_shader.h"
 #include "gs_cpu_fastpath.h"
+#include "gs_gpu_shadow.h"
 #include <stdexcept>
 #include <string>
 #include <chrono>
@@ -193,6 +194,11 @@ template<class Signature> auto load(const char* name) {
     };
     void (*update)(U,ptrdiff_t,ptrdiff_t,const void*)=load<void(U,ptrdiff_t,ptrdiff_t,const void*)>("glBufferSubData");
     uint64_t writes{},reads{},syncNs{},drawCount{},dispatchBarriers{},uploadCalls{},readbackCalls{};
+    static bool shadowRequested() {
+        const char* value=std::getenv("DRAKENGARD_GS_SHADOW_UPLOAD");
+        return value && value[0]=='1';
+    }
+    GpuUploadShadow shadow{shadowRequested()};
     void submit(){
         auto started=std::chrono::steady_clock::now();
         Pages sources,destinations;
@@ -207,8 +213,13 @@ template<class Signature> auto load(const char* name) {
         drawCount+=cmds.size();
         select(program);
         bind(ssbo,buffers[0]);
-        if(!writes)allocate(ssbo,size,nullptr,0x88e8);
-        writes+=sources.each([&](U pos,U len){++uploadCalls;update(ssbo,pos,len,vram+pos);},1);
+        if(!writes){shadow.invalidateAll();allocate(ssbo,size,nullptr,0x88e8);}
+        Pages uploads;
+        uploads.bits=shadow.changed(sources.bits,vram);
+        writes+=uploads.each([&](U pos,U len){
+            ++uploadCalls;update(ssbo,pos,len,vram+pos);
+            shadow.record(pos,len,vram);
+        },1);
         bind(ssbo,buffers[1]);allocate(ssbo,cmds.size()*sizeof(Command),cmds.data(),0x88e0);
         static auto base=load<void(U,U,U)>("glBindBufferBase");
         for(U i=0;i<3;i++)base(ssbo,i,buffers[i]);
@@ -220,11 +231,18 @@ template<class Signature> auto load(const char* name) {
             dispatch((c[30]-c[0]+8)/8,(c[31]-c[1]+8)/8,1);
             start+=c.size();
         }
+        shadow.invalidate(destinations.bits);
         barrier(0x2200);
         bind(ssbo,buffers[0]);
-        reads+=destinations.each([&](U pos,U len){++readbackCalls;read(ssbo,pos,len,vram+pos);});
+        reads+=destinations.each([&](U pos,U len){
+            ++readbackCalls;read(ssbo,pos,len,vram+pos);
+            shadow.record(pos,len,vram);
+        });
         syncNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started).count();
-        if(auto e=error())throw std::runtime_error("GS GPU GL error "+std::to_string(e));
+        if(auto e=error()){
+            shadow.invalidateAll();
+            throw std::runtime_error("GS GPU GL error "+std::to_string(e));
+        }
         static U n=0;
         if(++n<=3||n%256==0)std::cerr<<"[gs-gpu] flush="<<n<<" draws="<<drawCount
             <<" uploaded="<<writes<<" downloaded="<<reads<<" upload_calls="<<uploadCalls
