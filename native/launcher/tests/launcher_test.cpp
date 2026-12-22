@@ -40,6 +40,36 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 5000);
         QCOMPARE(finished.takeFirst()[0].toInt(), 3);
     }
+
+    void childEnvironmentOverridesAndUnsets() {
+        if (!QFileInfo("/bin/sh").isExecutable()) QSKIP("requires /bin/sh");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString output = dir.filePath("environment.txt");
+        Launcher launcher;
+        VerificationResult verification;
+        verification.ready = true;
+        LaunchPlan plan{"/bin/sh", {"-c", "printf '%s' \"$DRAKENGARD_MEMORY_CARD\" > \"$1\"", "sh", output}, dir.path(), {}};
+        plan.environment.insert("DRAKENGARD_MEMORY_CARD", "saves/Slot2.ps2");
+        QSignalSpy finished(&launcher, &Launcher::finished);
+        QVERIFY(launcher.start(plan, verification));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 5000);
+        QFile result(output);
+        QVERIFY(result.open(QIODevice::ReadOnly));
+        QCOMPARE(result.readAll(), QByteArray("saves/Slot2.ps2"));
+        result.close();
+
+        QVERIFY(QFile::remove(output));
+        plan.environment.clear();
+        plan.unsetEnvironment = {"DRAKENGARD_MEMORY_CARD"};
+        qputenv("DRAKENGARD_MEMORY_CARD", "stale-value");
+        finished.clear();
+        QVERIFY(launcher.start(plan, verification));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 5000);
+        qunsetenv("DRAKENGARD_MEMORY_CARD");
+        QVERIFY(result.open(QIODevice::ReadOnly));
+        QCOMPARE(result.readAll(), QByteArray());
+    }
 };
 
 QTEST_GUILESS_MAIN(LauncherTest)

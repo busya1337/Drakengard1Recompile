@@ -4,6 +4,7 @@
 #include "Verification.h"
 #include "ControlSettings.h"
 #include "input/GamepadInput.h"
+#include "saves/SavesManager.h"
 #include <QObject>
 #include <QFutureWatcher>
 #include <QByteArray>
@@ -57,6 +58,17 @@ class LauncherController : public QObject {
     Q_PROPERTY(int volume READ volume NOTIFY audioChanged)
     Q_PROPERTY(bool muted READ muted NOTIFY audioChanged)
     Q_PROPERTY(QString audioError READ audioError NOTIFY audioChanged)
+    Q_PROPERTY(QString activeCardPath READ activeCardPath NOTIFY savesChanged)
+    Q_PROPERTY(QString activeCardName READ activeCardName NOTIFY savesChanged)
+    Q_PROPERTY(QString activeCardInfo READ activeCardInfo NOTIFY savesChanged)
+    Q_PROPERTY(bool cardValid READ cardValid NOTIFY savesChanged)
+    Q_PROPERTY(QString cardError READ cardError NOTIFY savesChanged)
+    Q_PROPERTY(bool cardInUse READ cardInUse NOTIFY savesChanged)
+    Q_PROPERTY(QVariantList backupEntries READ backupEntries NOTIFY savesChanged)
+    Q_PROPERTY(QStringList backupWarnings READ backupWarnings NOTIFY savesChanged)
+    Q_PROPERTY(QString savesError READ savesError NOTIFY savesChanged)
+    Q_PROPERTY(QString savesMessage READ savesMessage NOTIFY savesChanged)
+    Q_PROPERTY(QString savesFolderPath READ savesFolderPath NOTIFY savesChanged)
 public:
     explicit LauncherController(QString gameDir, ExpectedHashes expected = defaultExpectedHashes(), QObject* parent = nullptr);
     QString gameDir() const { return dir; }
@@ -100,6 +112,17 @@ public:
     int volume() const { return gameVolume; }
     bool muted() const { return gameVolume == 0; }
     QString audioError() const { return audioErrorText; }
+    QString activeCardPath() const { return activeCard; }
+    QString activeCardName() const;
+    QString activeCardInfo() const { return cardInfoText; }
+    bool cardValid() const { return cardIsValid; }
+    QString cardError() const { return cardErrorText; }
+    bool cardInUse() const { return gameActive() || cardIsLocked; }
+    QVariantList backupEntries() const { return backupRows; }
+    QStringList backupWarnings() const { return backupWarningRows; }
+    QString savesError() const { return savesErrorText; }
+    QString savesMessage() const { return savesMessageText; }
+    QString savesFolderPath() const { return savesFolder; }
     Q_INVOKABLE void setIsoPath(const QString& path);
     Q_INVOKABLE void setBiosPath(const QString& path);
     Q_INVOKABLE void setMecPath(const QString& path);
@@ -130,6 +153,16 @@ public:
     Q_INVOKABLE bool saveControls();
     Q_INVOKABLE void setVolume(int value);
     Q_INVOKABLE void setMuted(bool muted);
+    Q_INVOKABLE void refreshSaves();
+    Q_INVOKABLE bool setActiveCard(QString path);
+    Q_INVOKABLE bool createNewCard();
+    Q_INVOKABLE bool createManualBackup(QString name);
+    Q_INVOKABLE bool restoreBackup(QString id);
+    Q_INVOKABLE bool deleteBackup(QString id);
+    Q_INVOKABLE bool importCardFromPath(QString source);
+    Q_INVOKABLE bool exportCardToFolder(QString folder);
+    Q_INVOKABLE bool openSavesFolder();
+    Q_INVOKABLE void browserChooseFolder();
 signals:
     void configChanged();
     void selectionChanged();
@@ -146,6 +179,7 @@ signals:
     void controlsChanged();
     void gamepadRawChanged();
     void audioChanged();
+    void savesChanged();
 private:
     friend class ::UiSmokeTest; // Lets UI tests drive raw token transitions without hardware.
     void handlePadRawButton(const QString& token, const QStringList& pressed);
@@ -161,6 +195,10 @@ private:
     void refreshBrowser();
     void setSelection(QString* target, const QString& path);
     bool persistLastVolume(int value);
+    bool savesMutationAllowed();
+    bool persistActiveCard(const QString& path);
+    bool isManagedBackupPath(const QString& path) const;
+    SavesManager savesManager() const;
     QString dir, configFile, iso, bios, mec, savedIso, savedBios, savedMec;
     QByteArray launchConfigSnapshot;
     drakengard::ControlSettings controls = drakengard::ControlSettings::defaults();
@@ -189,5 +227,9 @@ private:
     bool pickerOpen = false, roots = false;
     QString pickerMode, pickerPath, pickerError;
     QVariantList entries;
+    QString activeCard, cardInfoText, cardErrorText, savesErrorText, savesMessageText, savesFolder;
+    bool cardIsValid = false, cardIsLocked = false;
+    QVariantList backupRows;
+    QStringList backupWarningRows;
 };
 }

@@ -3,7 +3,9 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QDesktopServices>
 #include <QSaveFile>
+#include <QUrl>
 #include <QFuture>
 #include <QSettings>
 #include <Qt>
@@ -37,6 +39,20 @@ QString padLabel(const QString& token) {
     if (token.startsWith("DPAD_")) return token.mid(5);
     return token;
 }
+QString comparablePath(QString path) {
+    const QFileInfo info(path);
+    path = info.exists() ? info.canonicalFilePath() : QDir::cleanPath(info.absoluteFilePath());
+#ifdef Q_OS_WIN
+    path = path.toCaseFolded();
+#endif
+    return QDir::fromNativeSeparators(path);
+}
+bool isPathInside(const QString& path, const QString& directory) {
+    const QString child = comparablePath(path);
+    QString parent = comparablePath(directory);
+    if (!parent.endsWith('/')) parent += '/';
+    return child.startsWith(parent);
+}
 }
 
 LauncherController::LauncherController(QString gameDir, ExpectedHashes hashes, QObject* parent)
@@ -57,11 +73,11 @@ LauncherController::LauncherController(QString gameDir, ExpectedHashes hashes, Q
             }
         }
     });
-    connect(&game, &Launcher::started, this, [this] { launching=false; launchAfter=false; launchErr.clear(); status.clear(); emit statusChanged(); emit gameRunningChanged(); emit gameStarted(); });
+    connect(&game, &Launcher::started, this, [this] { launching=false; launchAfter=false; launchErr.clear(); status.clear(); emit statusChanged(); emit gameRunningChanged(); emit savesChanged(); emit gameStarted(); });
     connect(&game, &Launcher::finished, this, [this](int code, QProcess::ExitStatus state) {
         launching=false; launchAfter=false; pad.setEnabled(true);
         status = state == QProcess::CrashExit ? QString("Игра завершилась с ошибкой (код %1)").arg(code) : QString("Игра завершена. Код выхода: %1").arg(code);
-        emit statusChanged(); emit gameRunningChanged(); emit gameFinished(code, state == QProcess::CrashExit);
+        emit statusChanged(); emit gameRunningChanged(); emit savesChanged(); emit gameFinished(code, state == QProcess::CrashExit);
     });
     connect(&game, &Launcher::errorOccurred, this, [this](const QString& e) { finishLaunchError(e); });
     connect(&pad, &drakengard::GamepadInput::statusChanged, this, &LauncherController::gamepadStatusChanged);
@@ -106,8 +122,14 @@ LauncherController::LauncherController(QString gameDir, ExpectedHashes hashes, Q
         gameVolume = ok && value >= 0 && value <= 100 ? value : 5;
     }
     QSettings audioSettings(QDir(dir).filePath("config/launcher.ini"), QSettings::IniFormat);
+    activeCard = GameConfig::resolvePath(dir, audioSettings.value("saves/activeCard", "saves/Slot1.ps2").toString());
+    if (isManagedBackupPath(activeCard)) {
+        activeCard = GameConfig::resolvePath(dir, "saves/Slot1.ps2");
+        savesErrorText = QStringLiteral("Нельзя выбрать файл из папки резервных копий.");
+    }
     const int remembered = audioSettings.value("audio/lastVolume", gameVolume > 0 ? gameVolume : 5).toInt();
     lastNonZeroVolume = remembered > 0 && remembered <= 100 ? remembered : 5;
+    refreshSaves();
     if (gameVolume > 0) {
         lastNonZeroVolume = gameVolume;
         persistLastVolume(gameVolume);
@@ -214,6 +236,11 @@ bool LauncherController::writeConfigNow() {
 }
 void LauncherController::launchGame() {
     if (gameActive()) return;
+    refreshSaves();
+    if (SavesManager::isCardInUse(activeCard)) {
+        finishLaunchError("Карта памяти используется другим процессом.");
+        return;
+    }
     if (!ready()) { finishLaunchError(verifying?"Проверка файлов ещё выполняется.":"Файлы игры не готовы."); return; }
     if (isDirty && !saveConfig()) {
         finishLaunchError(launchErr.isEmpty()?"Не удалось сохранить проверенный профиль.":launchErr); return;
@@ -221,6 +248,7 @@ void LauncherController::launchGame() {
     launching=true;
     pad.setEnabled(false);
     emit gameRunningChanged();
+    emit savesChanged();
     QFile snapshotFile(configFile);
     if (!snapshotFile.open(QIODevice::ReadOnly)) { finishLaunchError("Не удалось прочитать Drakengard.ini перед запуском."); return; }
     launchConfigSnapshot=snapshotFile.readAll();
@@ -271,19 +299,55 @@ void LauncherController::startGameAfterVerification() {
             return;
         }
     }
+    if (SavesManager::isCardInUse(activeCard)) {
+        finishLaunchError("Карта памяти используется другим процессом.");
+        return;
+    }
 #ifdef Q_OS_WIN
     constexpr auto platform=Platform::Windows;
 #else
     constexpr auto platform=Platform::Linux;
 #endif
-    const auto plan=buildLaunchPlan(platform,dir,[](const QString& k){ return qEnvironmentVariable(k.toUtf8().constData()); });
-    if (!plan.error.isEmpty()) { finishLaunchError(plan.error); return; }
+    auto launchPlan = buildLaunchPlan(platform,dir,[](const QString& k){ return qEnvironmentVariable(k.toUtf8().constData()); });
+    if (!launchPlan.error.isEmpty()) { finishLaunchError(launchPlan.error); return; }
+    if (QFileInfo::exists(activeCard)) {
+        const auto check = SavesManager::validateCard(activeCard);
+        if (check.ok) {
+            const auto backup = savesManager().createBackup(activeCard, BackupReason::AutoLaunch, {}, false, 10);
+            if (!backup.ok) {
+                finishLaunchError(QStringLiteral("Не удалось создать резервную копию карты перед запуском: %1").arg(backup.error));
+                return;
+            }
+            savesMessageText = backup.skippedDuplicate ? QString() :
+                (backup.warning.isEmpty() ? QString() : backup.warning);
+            refreshSaves();
+        } else {
+            savesMessageText = QStringLiteral("Автоматическая копия пропущена: %1").arg(check.error);
+            emit savesChanged();
+        }
+    }
+    if (QFileInfo::exists(activeCard)) {
+        const QString root = comparablePath(dir);
+        const QString card = comparablePath(activeCard);
+        QString relative = QDir(root).relativeFilePath(card);
+        if (!QDir::isAbsolutePath(relative) && relative != ".." && !relative.startsWith("../"))
+            launchPlan.environment.insert("DRAKENGARD_MEMORY_CARD", QDir::fromNativeSeparators(relative));
+        else {
+            QString path = QFileInfo(activeCard).absoluteFilePath();
+#ifndef Q_OS_WIN
+            const bool wine = qEnvironmentVariable("DRAKENGARD_LAUNCHER_NATIVE") != "1";
+            // Wine's default Z: mapping is assumed for external POSIX card paths.
+            if (wine) path = "Z:" + QDir::fromNativeSeparators(path);
+#endif
+            launchPlan.environment.insert("DRAKENGARD_MEMORY_CARD", QDir::fromNativeSeparators(path));
+        }
+    } else launchPlan.unsetEnvironment.append("DRAKENGARD_MEMORY_CARD");
     QFile currentConfig(configFile);
     if (!currentConfig.open(QIODevice::ReadOnly) || currentConfig.readAll() != launchConfigSnapshot) {
         finishLaunchError("Drakengard.ini изменён во время проверки; повторите запуск.");
         return;
     }
-    if (!game.start(plan,verified) && !game.isRunning())
+    if (!game.start(launchPlan,verified) && !game.isRunning())
         finishLaunchError("Не удалось запустить игровой процесс.");
 }
 void LauncherController::finishLaunchError(const QString& message) {
@@ -294,6 +358,7 @@ void LauncherController::finishLaunchError(const QString& message) {
     status=message;
     emit statusChanged();
     emit gameRunningChanged();
+    emit savesChanged();
     emit gameFailed(message);
 }
 void LauncherController::cancelLaunchIntent() {
@@ -304,10 +369,11 @@ void LauncherController::cancelLaunchIntent() {
     status="Запуск отменён: изменён выбранный путь.";
     emit statusChanged();
     emit gameRunningChanged();
+    emit savesChanged();
 }
 void LauncherController::openBrowser(const QString& mode,const QString& start) {
     if (gameActive()) { launchErr="Выбор файлов недоступен во время игры."; emit statusChanged(); return; }
-    if (mode!="iso"&&mode!="bios"&&mode!="mec") return;
+    if (mode!="iso"&&mode!="bios"&&mode!="mec"&&mode!="card"&&mode!="cardImportFile"&&mode!="cardImportFolder"&&mode!="cardExportFolder") return;
     pickerMode=mode; pickerOpen=true; QString selected=start;
     if (selected.isEmpty()) selected=mode=="iso"?iso:mode=="bios"?bios:mec;
     QFileInfo fi(selected); pickerPath=fi.isDir()?fi.absoluteFilePath():fi.absolutePath();
@@ -332,7 +398,9 @@ void LauncherController::refreshBrowser() {
     for (const auto& fi:list) {
         if (!fi.isDir()) {
             const auto ext=fi.suffix().toLower();
-            if ((pickerMode=="iso"&&ext!="iso")||(pickerMode=="bios"&&ext!="bin")||(pickerMode=="mec"&&ext!="mec")) continue;
+            if ((pickerMode=="iso"&&ext!="iso")||(pickerMode=="bios"&&ext!="bin")||(pickerMode=="mec"&&ext!="mec")||
+                ((pickerMode=="card"||pickerMode=="cardImportFile")&&ext!="ps2")||
+                (pickerMode=="cardImportFolder"||pickerMode=="cardExportFolder")) continue;
         }
         entries.push_back(QVariantMap{{"name",fi.fileName()},{"path",fi.absoluteFilePath()},{"isDir",fi.isDir()}});
     }
@@ -342,7 +410,10 @@ void LauncherController::browserEnter(int n) {
     if (n<0||n>=entries.size()) return;
     const auto entry=entries[n].toMap(); const QString p=entry["path"].toString();
     if (entry["isDir"].toBool()) { pickerPath=p; refreshBrowser(); return; }
-    if (pickerMode=="iso") setIsoPath(p); else if (pickerMode=="bios") setBiosPath(p); else setMecPath(p);
+    if (pickerMode=="card" && !setActiveCard(p)) { pickerError=savesErrorText; emit browserChanged(); return; }
+    else if (pickerMode=="cardImportFile" && !importCardFromPath(p)) { pickerError=savesErrorText; emit browserChanged(); return; }
+    else if (pickerMode=="iso") setIsoPath(p); else if (pickerMode=="bios") setBiosPath(p); else if (pickerMode=="mec") setMecPath(p);
+    if (pickerMode=="card"||pickerMode=="cardImportFile") { pickerOpen=false; emit browserChanged(); return; }
     pickerOpen=false; emit browserChanged();
 }
 void LauncherController::browserUp() {
@@ -650,5 +721,172 @@ QVariantList LauncherController::loadUiGeometry()const{QSettings s(QDir(dir).fil
 void LauncherController::triggerGamepadAction(int a){
     if (!gameActive() && !suppressPadNavigation && !(captureActive && captureType == "pad"))
         emit gamepadAction(a);
+}
+SavesManager LauncherController::savesManager() const {
+    return SavesManager(QDir(dir).filePath("saves/backups"));
+}
+QString LauncherController::activeCardName() const { return QFileInfo(activeCard).fileName(); }
+bool LauncherController::isManagedBackupPath(const QString& path) const {
+    return isPathInside(path, QDir(dir).filePath("saves/backups"));
+}
+bool LauncherController::savesMutationAllowed() {
+    refreshSaves();
+    if (gameActive()) savesErrorText = QStringLiteral("Нельзя менять карту во время игры.");
+    else if (cardIsLocked) savesErrorText = QStringLiteral("Карта используется игрой. Закройте игру и повторите.");
+    else return true;
+    emit savesChanged();
+    return false;
+}
+bool LauncherController::persistActiveCard(const QString& path) {
+    const QString settingsPath = QDir(dir).filePath("config/launcher.ini");
+    if (!QDir().mkpath(QFileInfo(settingsPath).absolutePath())) {
+        savesErrorText = QStringLiteral("Не удалось создать папку config.");
+        return false;
+    }
+    QSettings settings(settingsPath, QSettings::IniFormat);
+    settings.setValue("saves/activeCard", GameConfig::formatPath(dir, path));
+    settings.sync();
+    if (settings.status() != QSettings::NoError) {
+        savesErrorText = QStringLiteral("Не удалось сохранить выбранную карту.");
+        return false;
+    }
+    return true;
+}
+void LauncherController::refreshSaves() {
+    if (activeCard.isEmpty()) activeCard = GameConfig::resolvePath(dir, "saves/Slot1.ps2");
+    if (isManagedBackupPath(activeCard)) {
+        activeCard = GameConfig::resolvePath(dir, "saves/Slot1.ps2");
+        savesErrorText = QStringLiteral("Нельзя выбрать файл из папки резервных копий.");
+    }
+    const auto check = SavesManager::validateCard(activeCard);
+    cardIsValid = check.ok;
+    cardErrorText = check.error;
+    cardIsLocked = SavesManager::isCardInUse(activeCard);
+    if (!QFileInfo::exists(activeCard)) cardInfoText = QStringLiteral("Карта не найдена");
+    else if (check.ok) {
+        const QFileInfo info(activeCard);
+        const double mb = info.size() / (1024.0 * 1024.0);
+        cardInfoText = QStringLiteral("%1 · %2 МБ")
+            .arg(info.lastModified().toString("dd.MM.yyyy HH:mm"))
+            .arg(QString::number(mb, 'f', 1).replace('.', ','));
+    } else cardInfoText = check.error;
+    backupWarningRows.clear();
+    backupRows.clear();
+    const auto backups = savesManager().listBackups(&backupWarningRows);
+    for (const auto& backup : backups) {
+        const double mb = backup.size / (1024.0 * 1024.0);
+        const QString size = backup.size >= 1024 * 1024
+            ? QStringLiteral("%1 МБ").arg(QString::number(mb, 'f', 1).replace('.', ','))
+            : QStringLiteral("%1 байт").arg(backup.size);
+        backupRows.append(QVariantMap{{"id", backup.id}, {"name", backup.name},
+            {"reasonLabel", backup.reasonLabel}, {"dateText", backup.created.toLocalTime().toString("dd.MM.yyyy HH:mm")},
+            {"manual", backup.manual}, {"validCard", backup.validCard}, {"sizeText", size}});
+    }
+    savesFolder = QDir(dir).filePath("saves");
+    emit savesChanged();
+}
+bool LauncherController::setActiveCard(QString path) {
+    if (!savesMutationAllowed()) return false;
+    const QString resolved = GameConfig::resolvePath(dir, path);
+    if (isManagedBackupPath(resolved)) {
+        savesErrorText = QStringLiteral("Нельзя выбрать файл из папки резервных копий.");
+        savesMessageText.clear(); emit savesChanged(); return false;
+    }
+    if (SavesManager::isCardInUse(resolved)) {
+        savesErrorText = QStringLiteral("Карта памяти используется другим процессом.");
+        savesMessageText.clear(); refreshSaves(); return false;
+    }
+    const auto check = SavesManager::validateCard(resolved);
+    if (!check.ok) { savesErrorText = check.error; savesMessageText.clear(); emit savesChanged(); return false; }
+    if (!persistActiveCard(resolved)) { emit savesChanged(); return false; }
+    activeCard = resolved;
+    savesErrorText.clear(); savesMessageText.clear(); refreshSaves();
+    return true;
+}
+bool LauncherController::createNewCard() {
+    if (!savesMutationAllowed()) return false;
+    QString target = activeCard;
+    if (QFileInfo(target).exists() || QFileInfo(target).isSymLink()) {
+        for (int i = 1; i <= 99; ++i) {
+            const QString candidate = QDir(dir).filePath(QStringLiteral("saves/Slot%1.ps2").arg(i));
+            if (!QFileInfo(candidate).exists() && !QFileInfo(candidate).isSymLink()) { target = candidate; break; }
+        }
+    }
+    const auto result = savesManager().createNewCard(target);
+    if (!result.ok) { savesErrorText = result.error; emit savesChanged(); return false; }
+    if (!persistActiveCard(target)) { emit savesChanged(); return false; }
+    activeCard = target;
+    savesErrorText.clear();
+    savesMessageText = QStringLiteral("Создана пустая карта %1. Игра должна её отформатировать.").arg(QFileInfo(target).fileName());
+    refreshSaves();
+    return true;
+}
+bool LauncherController::createManualBackup(QString name) {
+    if (!savesMutationAllowed()) return false;
+    if (!cardIsValid) { savesErrorText = cardErrorText; emit savesChanged(); return false; }
+    const auto result = savesManager().createBackup(activeCard, BackupReason::Manual, name, true, 10);
+    if (!result.ok) savesErrorText = result.error;
+    else {
+        savesErrorText.clear();
+        savesMessageText = result.skippedDuplicate ? QStringLiteral("Такая резервная копия уже есть.")
+                                                    : QStringLiteral("Резервная копия создана.") + (result.warning.isEmpty() ? QString() : " " + result.warning);
+    }
+    refreshSaves(); return result.ok;
+}
+bool LauncherController::restoreBackup(QString id) {
+    if (!savesMutationAllowed()) return false;
+    const auto list = savesManager().listBackups();
+    for (const auto& entry : list) if (entry.id == id) {
+        const auto result = savesManager().restoreBackup(entry, activeCard);
+        savesErrorText = result.ok ? QString() : result.error;
+        savesMessageText = result.ok ? QStringLiteral("Копия восстановлена.") + (result.warning.isEmpty() ? QString() : " " + result.warning) : QString();
+        refreshSaves(); return result.ok;
+    }
+    savesErrorText = QStringLiteral("Резервная копия не найдена."); emit savesChanged(); return false;
+}
+bool LauncherController::deleteBackup(QString id) {
+    if (!savesMutationAllowed()) return false;
+    const auto list = savesManager().listBackups();
+    for (const auto& entry : list) if (entry.id == id) {
+        const auto result = savesManager().deleteBackup(entry);
+        savesErrorText = result.ok ? QString() : result.error;
+        savesMessageText = result.ok ? QStringLiteral("Резервная копия удалена.") + (result.warning.isEmpty() ? QString() : " " + result.warning) : QString();
+        refreshSaves(); return result.ok;
+    }
+    savesErrorText = QStringLiteral("Резервная копия не найдена."); emit savesChanged(); return false;
+}
+bool LauncherController::importCardFromPath(QString source) {
+    if (!savesMutationAllowed()) return false;
+    const auto result = savesManager().importCard(source, activeCard);
+    savesErrorText = result.ok ? QString() : result.error;
+    savesMessageText = result.ok ? QStringLiteral("Карта импортирована.") + (result.warning.isEmpty() ? QString() : " " + result.warning) : QString();
+    refreshSaves(); return result.ok;
+}
+bool LauncherController::exportCardToFolder(QString folder) {
+    if (!savesMutationAllowed()) return false;
+    if (!cardIsValid) { savesErrorText = cardErrorText; emit savesChanged(); return false; }
+    if (!QDir().mkpath(folder) || !QFileInfo(folder).isDir()) {
+        savesErrorText = QStringLiteral("Не удалось открыть папку экспорта."); emit savesChanged(); return false;
+    }
+    const QString base = QFileInfo(activeCard).completeBaseName() + "-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
+    QString destination = QDir(folder).filePath(base + ".ps2");
+    for (int suffix = 1; QFileInfo(destination).exists() || QFileInfo(destination).isSymLink(); ++suffix)
+        destination = QDir(folder).filePath(base + QStringLiteral("-%1.ps2").arg(suffix));
+    const auto result = savesManager().exportCard(activeCard, destination, false);
+    savesErrorText = result.ok ? QString() : result.error;
+    savesMessageText = result.ok ? QStringLiteral("Карта экспортирована: %1").arg(destination) : QString();
+    refreshSaves(); return result.ok;
+}
+bool LauncherController::openSavesFolder() {
+    savesFolder = QDir(dir).filePath("saves");
+    if (!QDir().mkpath(savesFolder)) { savesErrorText = QStringLiteral("Не удалось создать папку сохранений."); emit savesChanged(); return false; }
+    QDesktopServices::openUrl(QUrl::fromLocalFile(savesFolder));
+    emit savesChanged(); return true;
+}
+void LauncherController::browserChooseFolder() {
+    bool ok = false;
+    if (pickerMode == "cardImportFolder") ok = importCardFromPath(pickerPath);
+    else if (pickerMode == "cardExportFolder") ok = exportCardToFolder(pickerPath);
+    if (ok) { pickerOpen = false; emit browserChanged(); }
 }
 }

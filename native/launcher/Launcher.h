@@ -1,11 +1,12 @@
 #pragma once
 #include <QObject>
 #include <QProcess>
+#include <QMap>
 #include <QStringList>
 #include "Verification.h"
 namespace launcher {
 enum class Platform { Windows, Linux };
-struct LaunchPlan { QString program; QStringList args; QString workingDirectory; QString error; bool nativeUnverified=false; };
+struct LaunchPlan { QString program; QStringList args; QString workingDirectory; QString error; bool nativeUnverified=false; QMap<QString, QString> environment; QStringList unsetEnvironment; };
 using EnvLookup = std::function<QString(const QString&)>;
 LaunchPlan buildLaunchPlan(Platform platform,const QString& gameDir,const EnvLookup& env);
 class Launcher:public QObject {

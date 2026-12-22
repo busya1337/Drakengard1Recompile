@@ -22,6 +22,11 @@ ApplicationWindow {
     property bool wizardOpen: controller.configValid && !controller.ready && !controller.busy
     property bool initialSetupChecked: false
     property bool pathEditing: false
+    property bool nameEditing: false
+    property bool confirmOpen: false
+    property string confirmAction: ""
+    property string confirmBackupId: ""
+    property int confirmIndex: 0
     property bool suppressNextKey: false
     property bool committingInlinePath: false
     property bool bigPicture: false
@@ -71,6 +76,24 @@ ApplicationWindow {
             return [{label:"Тише", kind:"volume-down", enabled:!controller.gameActive},
                     {label:"Громче", kind:"volume-up", enabled:!controller.gameActive},
                     {label:controller.muted ? "Включить звук" : "Выключить звук", kind:"mute", enabled:!controller.gameActive}]
+        if (currentPage === "Сохранения") {
+            const allowed = !controller.gameActive && !controller.cardInUse
+            const list = [
+                {label:"Выбрать карту",kind:"save-card",enabled:true},
+                {label:"Новая карта",kind:"new-card",enabled:allowed},
+                {label:"Открыть папку",kind:"open-saves",enabled:true},
+                {label:"Создать копию",kind:"manual-backup",enabled:allowed&&controller.cardValid},
+                {label:"Импортировать файл",kind:"import-file",enabled:allowed},
+                {label:"Импортировать из папки",kind:"import-folder",enabled:allowed},
+                {label:"Экспортировать в папку",kind:"export-folder",enabled:allowed&&controller.cardValid}
+            ]
+            for(let i=0;i<controller.backupEntries.length;++i) {
+                const entry=controller.backupEntries[i]
+                list.push({label:"Восстановить · "+entry.name,kind:"restore",id:entry.id,enabled:allowed&&entry.validCard})
+                list.push({label:"Удалить · "+entry.name,kind:"delete",id:entry.id,enabled:allowed})
+            }
+            return list
+        }
         return []
     }
     function wizardControls() {
@@ -100,7 +123,9 @@ ApplicationWindow {
         currentPage = pages[navIndex]
         focusZone = 1
         contentIndex = 0
+        if (currentPage === "Сохранения") controller.refreshSaves()
     }
+    onCurrentPageChanged: if (currentPage === "Сохранения") controller.refreshSaves()
     function setBigPicture(on) {
         if (bigPicture === on) return
         if (on) {
@@ -135,6 +160,16 @@ ApplicationWindow {
         } else if (item.kind === "volume-down") controller.setVolume(controller.volume - 5)
         else if (item.kind === "volume-up") controller.setVolume(controller.volume + 5)
         else if (item.kind === "mute") controller.setMuted(!controller.muted)
+        else if (item.kind === "save-card") controller.openBrowser("card",controller.activeCardPath)
+        else if (item.kind === "new-card") controller.createNewCard()
+        else if (item.kind === "open-saves") controller.openSavesFolder()
+        else if (item.kind === "manual-backup") createManualBackupFromField()
+        else if (item.kind === "import-file") controller.openBrowser("cardImportFile",controller.savesFolderPath)
+        else if (item.kind === "import-folder") controller.openBrowser("cardImportFolder",controller.savesFolderPath)
+        else if (item.kind === "export-folder") controller.openBrowser("cardExportFolder",controller.savesFolderPath)
+        else if (item.kind === "restore" || item.kind === "delete") {
+            confirmAction=item.kind; confirmBackupId=item.id; confirmIndex=0; confirmOpen=true
+        }
     }
     function openSetupWizard() {
         if (controller.gameActive) return
@@ -156,7 +191,12 @@ ApplicationWindow {
             }
         }
         pathEditing = false
+        nameEditing = false
         mainColumn.forceActiveFocus()
+    }
+    function createManualBackupFromField() {
+        restoreKeyboardFocus()
+        controller.createManualBackup(savesPage.backupNameText)
     }
     function activateMainControl(index) {
         const controls = pageControls()
@@ -186,6 +226,18 @@ ApplicationWindow {
     }
     function handleGamepadAction(action) {
         if (controller.gameActive) return
+        if (confirmOpen) {
+            if (action===0||action===2) confirmIndex=0
+            else if (action===1||action===3) confirmIndex=1
+            else if (action===4) {
+                if(confirmIndex===0) {
+                    if(confirmAction==="restore") controller.restoreBackup(confirmBackupId)
+                    else controller.deleteBackup(confirmBackupId)
+                }
+                confirmOpen=false
+            } else if(action===5) confirmOpen=false
+            return
+        }
         if (controller.capturing) {
             if (controller.captureKind === "key" && action === 5) controller.cancelCapture()
             return
@@ -193,11 +245,13 @@ ApplicationWindow {
         if (pathEditing) {
             restoreKeyboardFocus()
         }
+        if (nameEditing) restoreKeyboardFocus()
         if (controller.browserOpen) {
             if (action === 0) browserList.currentIndex = browserList.currentIndex <= 0 ? 0 : browserList.currentIndex - 1
             else if (action === 1) browserList.currentIndex = Math.min(controller.browserEntries.length - 1, browserList.currentIndex + 1)
             else if (action === 2) controller.browserUp()
             else if (action === 4) controller.browserEnter(browserList.currentIndex)
+            else if (action === 3 && (controller.browserMode==="cardImportFolder"||controller.browserMode==="cardExportFolder")) controller.browserChooseFolder()
             else if (action === 5) controller.browserCancel()
             return
         }
@@ -225,7 +279,7 @@ ApplicationWindow {
         else if (action === 0) contentIndex = firstEnabled(controls, contentIndex, -1)
         else if (action === 1) contentIndex = firstEnabled(controls, contentIndex, 1)
         else if (action === 4 && controls.length) {
-            if (currentPage === "Управление" || currentPage === "Звук") activateControl(contentIndex)
+            if (currentPage === "Управление" || currentPage === "Звук" || currentPage === "Сохранения") activateControl(contentIndex)
             else activateMainControl(contentIndex)
         }
     }
@@ -256,6 +310,12 @@ ApplicationWindow {
     Connections {
         target: controller
         function onGamepadAction(action) { window.handleGamepadAction(action) }
+        function onSavesChanged() {
+            const controls = window.pageControls()
+            if (window.currentPage==="Сохранения" && controls.length &&
+                    (window.contentIndex>=controls.length || !controls[window.contentIndex].enabled))
+                window.contentIndex=window.firstEnabled(controls,window.contentIndex,1)
+        }
         function onVerificationChanged() {
             const controls = window.pageControls()
             if (window.focusZone === 1 && window.currentPage === "Файлы игры" && controls.length &&
@@ -292,6 +352,7 @@ ApplicationWindow {
                 return
             }
             if (window.pathEditing) { event.accepted = true; return }
+            if (window.nameEditing) { event.accepted = true; return }
             if (event.key === Qt.Key_Up) window.handleGamepadAction(0)
             else if (event.key === Qt.Key_Down) window.handleGamepadAction(1)
             else if (event.key === Qt.Key_Left) window.handleGamepadAction(2)
@@ -305,7 +366,7 @@ ApplicationWindow {
         spacing: 0
         RowLayout {
             objectName: "mainInteractive"
-            enabled: !(window.wizardOpen || controller.browserOpen || controller.capturing || controller.gameActive)
+            enabled: !(window.wizardOpen || window.confirmOpen || controller.browserOpen || controller.capturing || controller.gameActive)
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
@@ -364,7 +425,7 @@ ApplicationWindow {
                         ColumnLayout {
                             anchors.fill: parent
                             spacing: 13
-                            visible: !controller.configValid
+                            visible: !controller.configValid && window.currentPage !== "Сохранения"
                             Text {
                                 objectName: "configErrorText"
                                 text: "Установка неполная\n\n" + controller.configError + "\n\nПроверьте Drakengard.ini рядом с файлами игры."
@@ -749,12 +810,22 @@ ApplicationWindow {
                         }
                         ColumnLayout {
                             anchors.fill:parent
-                            visible: controller.configValid && ["Сохранения","Модификации","О проекте"].indexOf(window.currentPage)>=0
+                            visible: controller.configValid && ["Модификации","О проекте"].indexOf(window.currentPage)>=0
                             Text {
                                 text: window.currentPage === "Модификации" ? "Поддержка модификаций будет отдельным обновлением."
-                                    : window.currentPage === "О проекте" ? "Версия " + controller.appVersion + "\nПрофиль PAL RU SLES-52322 1.01\nЭкспериментальная сборка.\nF11 / Start — во весь экран.\nДругие языки — в будущих обновлениях."
-                                    : "Управление картами памяти появится на следующем этапе."
+                                    : "Версия " + controller.appVersion + "\nПрофиль PAL RU SLES-52322 1.01\nЭкспериментальная сборка.\nF11 / Start — во весь экран.\nДругие языки — в будущих обновлениях."
                                 color:"#d8cfc0";font.family:window.serif;font.pixelSize:window.bigPicture?22:18;wrapMode:Text.WordWrap
+                            }
+                        }
+                        SavesPage {
+                            id: savesPage
+                            anchors.fill: parent
+                            visible: window.currentPage === "Сохранения"
+                            onConfirmRequested: function(actionName,id,name) {
+                                window.confirmAction=actionName
+                                window.confirmBackupId=id
+                                window.confirmIndex=0
+                                window.confirmOpen=true
                             }
                         }
                     }
@@ -804,7 +875,7 @@ ApplicationWindow {
 
     Rectangle {
         anchors.fill: parent
-        visible: window.wizardOpen
+        visible: window.wizardOpen && !window.confirmOpen
         color: "#e00b0708"
         z: 10
         MouseArea {
@@ -893,7 +964,7 @@ ApplicationWindow {
                 anchors.fill: parent
                 anchors.margins: 25
                 spacing: 12
-                Text { text: "Выбор файла · " + controller.browserMode.toUpperCase(); color: "#e0c47e"; font.family: window.serif; font.pixelSize: 23 }
+                Text { text: "Выбор · " + ({"iso":"Образ игры","bios":"BIOS","mec":"MEC","card":"Карта памяти","cardImportFile":"Импорт карты (файл)","cardImportFolder":"Импорт карты (папка)","cardExportFolder":"Экспорт карты (папка)"}[controller.browserMode] || controller.browserMode); color: "#e0c47e"; font.family: window.serif; font.pixelSize: 23 }
                 TextField {
                     id: pathField
                     objectName: "browserPath"
@@ -918,7 +989,7 @@ ApplicationWindow {
                         mainColumn.forceActiveFocus()
                     }
                 }
-                Text { text: "Введите папку вручную или выберите её из списка."; color: "#a99e8e"; font.pixelSize: 12 }
+                Text { text: controller.browserMode==="cardImportFolder"||controller.browserMode==="cardExportFolder" ? "→ — выбрать эту папку; Enter — открыть папку." : "Введите папку вручную или выберите её из списка."; color: "#a99e8e"; font.pixelSize: 12 }
                 Text { text: controller.browserError; color: "#d58a81"; visible: text.length > 0 }
                 ListView {
                     id: browserList
@@ -960,6 +1031,7 @@ ApplicationWindow {
                     Layout.alignment: Qt.AlignRight
                     GButton { text: "Вверх"; selected: false; onClicked: controller.browserUp() }
                     GButton { text: "Выбрать"; selected: false; enabled: browserList.currentIndex >= 0; onClicked: controller.browserEnter(browserList.currentIndex) }
+                    GButton { visible:controller.browserMode==="cardImportFolder"||controller.browserMode==="cardExportFolder"; text:controller.browserMode==="cardExportFolder"?"Экспортировать сюда":"Выбрать эту папку"; selected:false; onClicked:controller.browserChooseFolder() }
                     GButton { text: "Отмена"; selected: false; onClicked: controller.browserCancel() }
                 }
             }
@@ -989,6 +1061,30 @@ ApplicationWindow {
                 Text { objectName:"capturePrompt"; text: controller.captureKind === "pad" ? "START + SELECT — отмена" : "Back на геймпаде — отмена"; color:"#a99e8e";font.pixelSize:13 }
                 Item { Layout.fillHeight:true }
                 GButton { text:"Отмена"; selected:true; Layout.alignment:Qt.AlignRight; onClicked:controller.cancelCapture() }
+            }
+        }
+    }
+
+    Rectangle {
+        objectName:"savesConfirmOverlay"
+        anchors.fill:parent
+        visible:window.confirmOpen
+        z:40
+        color:"#e00b0708"
+        MouseArea { anchors.fill:parent; onPressed:function(mouse){mouse.accepted=true} }
+        GPanel {
+            anchors.centerIn:parent
+            width:Math.min(parent.width-40,560); height:260
+            ColumnLayout {
+                anchors.fill:parent; anchors.margins:24; spacing:14
+                Text { text:window.confirmAction==="restore"?"Восстановить копию?":"Удалить копию?"; color:"#e0c47e"; font.family:window.serif; font.pixelSize:23 }
+                Text { text:window.confirmAction==="restore"?"Активная карта будет заменена. Перед заменой будет создана защитная копия.":"Резервная копия и её метаданные будут удалены."; color:"#d8cfc0"; wrapMode:Text.WordWrap; Layout.fillWidth:true }
+                Item { Layout.fillHeight:true }
+                RowLayout {
+                    Layout.alignment:Qt.AlignRight
+                    GButton { objectName:"confirmSavesAction"; text:"Подтвердить"; selected:window.confirmIndex===0; onClicked:{window.confirmIndex=0;window.handleGamepadAction(4)} }
+                    GButton { objectName:"cancelSavesAction"; text:"Отмена"; selected:window.confirmIndex===1; onClicked:{window.confirmIndex=1;window.handleGamepadAction(4)} }
+                }
             }
         }
     }
