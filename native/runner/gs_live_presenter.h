@@ -7,6 +7,7 @@
 #include "capture/gs_rejected_replay.h"
 #include "host_frame_presenter.h"
 #include "native_phase_time.h"
+#include "vu_decode_profile.h"
 #include "vif1_phase_time.h"
 #include <chrono>
 #include <cstdlib>
@@ -74,13 +75,25 @@ public:
             if (std::getenv("DRAKENGARD_PROFILE")) measureNativePhases.store(true, std::memory_order_relaxed);
             // UploadFrame calls this only when it has latched a fresh VBlank.
             const auto now = std::chrono::steady_clock::now();
-            if (latches == 0) latchStart = now;
+            if (latches == 0) {
+                latchStart = now;
+                if (vuDecodeProfiling()) lastVuDecode = vuDecodeSnapshot();
+            }
             if (++latches == 61) {
                 const double elapsed = std::chrono::duration<double>(now - latchStart).count();
                 if (elapsed > 0) {
                     const auto hz = std::to_string(60.0 / elapsed);
                     SetWindowTitle(("Drakengard PAL RU | " + hz.substr(0,hz.find('.')+2) + " latches/s").c_str());
                     std::cerr << "[pal-latch] rate=" << hz << std::endl;
+                    if (vuDecodeProfiling()) {
+                        const auto current = vuDecodeSnapshot();
+                        std::cerr << "[vu-decode-profile] rebuilds=" << current.rebuilds-lastVuDecode.rebuilds
+                                  << " pairs=" << current.pairs-lastVuDecode.pairs
+                                  << " changed=" << current.changed-lastVuDecode.changed
+                                  << " cold=" << current.cold-lastVuDecode.cold
+                                  << " wall_ms=" << (current.nanoseconds-lastVuDecode.nanoseconds)*1e-6 << std::endl;
+                        lastVuDecode = current;
+                    }
                     if (measureNativePhases.load(std::memory_order_relaxed)) {
                         const NativePhaseSnapshot current{};
                         std::cerr << "[pal-profile] seconds=" << elapsed
@@ -362,6 +375,7 @@ private:
     std::chrono::steady_clock::time_point firstPresented{}, lastPresented{};
     NativePhaseSnapshot firstPhases{}, lastPhases{};
     decltype(gsLatchSnapshot()) lastLatchPhases{};
+    VuDecodeStats lastVuDecode{};
     uint64_t vif1Session{};
     Vif1WorkTotals firstVif1{}, lastVif1{};
     double submitMs{}, cpuDrawMs{}, captureMs{};

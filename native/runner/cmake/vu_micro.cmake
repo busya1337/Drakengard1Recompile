@@ -111,7 +111,37 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     endif()
     set(next "#include \"vu_xgkick.h\"\n#include <bit>\n#include \"caim_vif_trace.h\"\n#include \"vu_micro_vf0.h\"\n#include \"gs_path1_capture.h\"\n#include \"native_phase_time.h\"\n#include \"vif1_phase_time.h\"\n${next}")
     drakengard_adapt_vu_operand_normalizer(next)
+    drakengard_adapt_vu_decode_profile(next)
     file(CONFIGURE OUTPUT "${output}" CONTENT "${next}" @ONLY)
+endfunction()
+
+function(drakengard_adapt_vu_decode_profile variable)
+    set(source "${${variable}}")
+    drakengard_replace_pinned(source
+        [=[    const uint32_t pairCount = std::min<uint32_t>(codeSize / 8u, kMaxDecodedPairs);
+    for (uint32_t i = 0; i < pairCount; ++i)
+        m_decodedCodeCache[i] = decodeInstructionPair(vuCode, i * 8u);]=]
+        [=[    const uint32_t pairCount = std::min<uint32_t>(codeSize / 8u, kMaxDecodedPairs);
+    drakengard::VuDecodeRebuildScope profile(m_unit == Unit::VU1 && drakengard::vuDecodeProfiling(), pairCount);
+    if (profile.enabled)
+    {
+        const bool comparable = m_decodedCodeCacheValid && m_cachedVuCode == vuCode &&
+            m_cachedMemory == memory && m_cachedCodeSize == codeSize;
+        if (!comparable) profile.cold = pairCount;
+        for (uint32_t i = 0; i < pairCount; ++i)
+        {
+            if (comparable && drakengard::vuPairChanged(vuCode + i * 8u,
+                    m_decodedCodeCache[i].lower, m_decodedCodeCache[i].upper))
+                ++profile.changed;
+            m_decodedCodeCache[i] = decodeInstructionPair(vuCode, i * 8u);
+        }
+    }
+    else
+    {
+        for (uint32_t i = 0; i < pairCount; ++i)
+            m_decodedCodeCache[i] = decodeInstructionPair(vuCode, i * 8u);
+    }]=] "VU1 decode rebuild profiling")
+    set(${variable} "#include \"vu_decode_profile.h\"\n${source}" PARENT_SCOPE)
 endfunction()
 
 function(drakengard_adapt_vu_operand_normalizer variable)
