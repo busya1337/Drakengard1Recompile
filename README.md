@@ -12,14 +12,14 @@ This source fork of [k1gs/Drakengard1Recompile](https://github.com/k1gs/Drakenga
 | Graphics | Experimental OpenGL compute backend processes GS commands; raylib handles presentation | GS memory synchronization, textures, depth, blending, video and HUD |
 | Audio and input | Host audio and controller paths are implemented | Continuous audio and broader in-game input verification |
 | Saves | A copied card has loaded successfully | New save and subsequent reload on an isolated copy |
-| Launcher | Stage 1 standalone Qt 6 launcher, first-run setup and gamepad input | Real Windows build/launch, Qt Quick rendering and physical gamepad |
-| Checks | Current Python suite contains 80 tests | Full runtime and visual validation remain ongoing |
+| Launcher | Stages 1–3: standalone Qt 6 launcher, shared controls, sound, Big Picture and save management | Real Windows build/launch, Qt Quick rendering, physical gamepad and real save/gameplay behavior |
+| Checks | 80 Python tests; launcher CTest has 8 tests | Full runtime and visual validation remain ongoing |
 
 The GPU path is experimental. GPU execution alone does not establish a performance improvement or visual equivalence. The title's latch counter counts buffer updates, including repeats, and does not measure game FPS. Stable 60 FPS and sustained gameplay are unverified.
 
-## Standalone launcher (Stage 1)
+## Standalone launcher (Stages 1–3)
 
-`native/launcher` contains a Qt 6 (C++20/QML) launcher with `GameConfig`, `Verification`, `Launcher`, `LauncherController`, a first-run wizard, file picker and gamepad module. The UI is Russian and supports keyboard/gamepad navigation. XInput is loaded dynamically on Windows; Linux uses evdev. The settings, remapping, graphics, sound, saves, statistics/updates and developer pages are placeholders; full Big Picture mode is not implemented.
+`native/launcher` contains a Qt 6 (C++20/QML) launcher with first-run setup, verification, controls, sound, saves and Big Picture support. The UI is Russian and supports keyboard/gamepad navigation. XInput is loaded dynamically on Windows; Linux uses evdev. Graphics settings remain disabled until supported by the engine; statistics/updates and developer mode are not implemented.
 
 With Qt 6.5 or later installed (CI is configured for Qt 6.8.3), build and test on Linux or Windows:
 
@@ -32,6 +32,14 @@ ctest --test-dir build/launcher -C Release --output-on-failure
 The executable is normally `build/launcher/bin/DrakengardLauncher`; multi-config generators add a configuration directory, for example `build/launcher/bin/Release/DrakengardLauncher.exe`. On Windows it uses the GUI subsystem.
 
 The launcher reads and writes `Drakengard.ini` beside itself. It preserves lines 1 and 3–6, trailing content and individual newlines, and updates only the ISO path on line 2 and BIOS/MEC paths and hashes on lines 7–10. It verifies all inputs before atomically saving with `QSaveFile`; missing or malformed configurations are rejected. UI preferences are stored separately in `config/launcher.ini`.
+
+Controls use the dependency-free shared `native/controls/` mapper in both launcher and runner. `config/controls.ini` beside the executable stores versioned named profiles, a selected device, key/gamepad bindings, axis directions, deadzones, sensitivity and inversion. Invalid values fall back safely; conflicts prevent saving. The default profile matches the previous hardcoded controls. The launcher can create/reset profiles, select devices and capture inputs, with atomic saves and protection against unreadable or externally changed files. The runner merges keyboard and gamepad input, handles device disconnect/reconnect, and retains arrow polling. Keyboard and gamepad capture behavior is tested; real gameplay input is not verified.
+
+`volume.txt` is the single game-volume setting (0–100, default 5); mute stores the previous nonzero value in `config/launcher.ini`. It never changes system volume. Sound controls are unavailable while the game is active. Big Picture toggles fullscreen with Start/F11 and restores the previous window dimensions when leaving it.
+
+Save management handles raw 8,650,752-byte PS2 cards, accepts formatted cards or erased all-`0xFF` blanks, and can create a blank card for the game to format. It supports card selection, import/export, manual backups, restore and delete. Backups are hash-deduplicated, manual backups are retained, and automatic backups are capped at ten. Operations use locks, atomic writes and safety backups; cards in use are protected. A valid selected card is automatically backed up before launch, and backup failure aborts launch. The selected card is passed to the runner through `DRAKENGARD_MEMORY_CARD`. Folder import supports raw `.ps2`/`.mcd` images, not PCSX2 folder-memory-card layouts.
+
+Launcher CTest covers eight tests: saves, config, verification, launcher, UI smoke, configure without private fingerprints, controls and gamepad mapping. The Python suite contains 80 tests. These use synthetic fixtures/stubs; real save formatting and reload, game launch, Wine card-path behavior, Windows runtime, physical gamepads, Qt Quick GPU rendering and GitHub CI jobs remain unverified. The full runner build is locally blocked by unrelated Linux errors in `gs_gpu_wgl.h` and `ee_write_watch.h`; the changed input translation unit was syntax-checked only.
 
 At CMake configure time, expected fingerprints are generated from private `work/fingerprints.json` and companion files (`boot-plan.bin`, `hardware-state.bin`, and `Europe.mec`). Public builds without `work/` still configure and build but fail closed and refuse launches. The runtime package still needs `boot.elf`, `boot-plan.bin` and `hardware-state.bin`; the runner loads `boot.elf`. The user selects only the ISO, BIOS and MEC.
 
