@@ -1,4 +1,5 @@
 #include "iop_bridge.h"
+#include "../iop_probe/trace_sampling.h"
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
@@ -288,7 +289,9 @@ public:
                 firmwareDma.pumpSif1(eeRam, [&](std::span<const uint8_t> quantum) { boot->feedSif1(quantum); });
         }
         catch (const std::exception& error) { throw StrictDeviceError(error.what()); }
-        std::cerr << "[firmware-ee-dma] address=0x" << std::hex << address << " value=0x" << value << std::dec << '\n';
+        static std::atomic<uint64_t> dmaTraces{};
+        if (traceSample(dmaTraces, fullDmaTrace()))
+            std::cerr << "[firmware-ee-dma] address=0x" << std::hex << address << " value=0x" << value << std::dec << '\n';
         return true;
     }
     std::optional<uint32_t> cooperativeSifRead(uint32_t address) {

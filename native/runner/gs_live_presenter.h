@@ -86,6 +86,8 @@ public:
                         std::cerr << "[pal-profile] seconds=" << elapsed
                                   << " iop=" << (current.iop - lastPhases.iop) / 1e9
                                   << " vif1=" << (current.vif1 - lastPhases.vif1) / 1e9
+                                  << " vu1=" << (current.vu1 - lastPhases.vu1) / 1e9
+                                  << " xgkick=" << (current.xgkick - lastPhases.xgkick) / 1e9
                                   << " latch=" << (current.latch - lastPhases.latch) / 1e9 << std::endl;
                         lastPhases = current;
                     }
