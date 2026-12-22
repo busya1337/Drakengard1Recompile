@@ -31,7 +31,8 @@ def repair(root: Path, *, incremental: bool = False):
         name = f"fn_{start:08X}_0x{start:x}.cpp"
         units = [source / name]
         if incremental:
-            units.extend((root / "build/native").glob(f"guest_*/{name}"))
+            for build in (root / "build/native", root / "build/linux/native"):
+                units.extend(build.glob(f"guest_*/{name}"))
         for path in units:
             text = path.read_text()
             # Branch taken: resume at the existing interior entry after

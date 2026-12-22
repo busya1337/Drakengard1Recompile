@@ -112,6 +112,11 @@ function(drakengard_configure_runner)
     target_include_directories(ps2EntryRunner PRIVATE "${GENERATED_DIR}")
     set_target_properties(ps2EntryRunner PROPERTIES
         UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 16 INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF)
+    if(NOT WIN32)
+        # Clang ThinLTO archives need a matching LTO linker; the runner itself is
+        # not linked with LTO, so keep the Linux runtime archive regular objects.
+        set_property(TARGET ps2_runtime PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF)
+    endif()
     if(MSVC)
         get_target_property(runner_link_options ps2EntryRunner LINK_OPTIONS)
         list(FILTER runner_link_options EXCLUDE REGEX "^/FORCE(:.*)?$")
@@ -122,6 +127,12 @@ function(drakengard_configure_runner)
     endif()
     if(WIN32)
         target_link_libraries(ps2EntryRunner PRIVATE bcrypt)
+    else()
+        find_package(OpenSSL 3 REQUIRED)
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(DRAKENGARD_GL REQUIRED IMPORTED_TARGET gl x11)
+        target_link_libraries(ps2_runtime PUBLIC PkgConfig::DRAKENGARD_GL)
+        target_link_libraries(ps2EntryRunner PRIVATE OpenSSL::Crypto PkgConfig::DRAKENGARD_GL ${CMAKE_DL_LIBS})
     endif()
 
     # Reviewed upstream adaptations, grouped by the runtime contract they change.
