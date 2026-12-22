@@ -17,7 +17,26 @@ using U = uint32_t;
 using Command = std::array<U, 320>;
 FOOTPRINT
 HAZARDS
+PAGES
 int main() {
+    {
+        Pages pages;
+        pages.bits.set(0); pages.bits.set(2); pages.bits.set(5); pages.bits.set(511);
+        unsigned calls = 0;
+        auto exact = pages.each([&](U pos, U len) {
+            assert(len == 8192);
+            assert(pos / 8192 == (calls == 0 ? 0u : calls == 1 ? 2u : calls == 2 ? 5u : 511u));
+            ++calls;
+        });
+        assert(calls == 4 && exact == 4 * 8192);
+        calls = 0;
+        auto merged = pages.each([&](U pos, U len) {
+            if (calls == 0) { assert(pos == 0 && len == 3 * 8192); }
+            else { assert(pos == (calls == 1 ? 5u : 511u) * 8192 && len == 8192); }
+            ++calls;
+        }, 1);
+        assert(calls == 3 && merged == 5 * 8192);
+    }
     {
         DispatchHazards h;
         Command a{}, b{}, c{};
@@ -107,9 +126,11 @@ class GpuFootprintTests(unittest.TestCase):
         end = source.index("inline Footprint pendingFootprint;", start)
         hazard_start = source.index("struct DispatchHazards {")
         hazard_end = source.index("struct Device {", hazard_start)
+        pages_start = source.index("struct Pages {")
+        pages_end = source.index("void (*update)", pages_start)
         harness = HARNESS.replace("FOOTPRINT", source[start:end]).replace(
             "HAZARDS", source[hazard_start:hazard_end]
-        )
+        ).replace("PAGES", source[pages_start:pages_end])
         with tempfile.TemporaryDirectory() as directory:
             directory = pathlib.Path(directory)
             cpp = directory / "footprint.cpp"

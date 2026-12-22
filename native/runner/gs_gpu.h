@@ -137,22 +137,29 @@ template<class Signature> auto load(const char* name) {
             U pages=(y/h)*(c[13]*64/w)+x/w+1;
             range(c[12]>>5,pages+((c[12]&31)?1:0));
         }
-        template<class F> U each(F fn)const{
+        template<class F> U each(F fn,U maxGap=0)const{
             U total=0;
             for(U j=0;j<512;){
                 if(!bits[j]){++j;continue;}
                 const U start=j++;
-                // Merge only contiguous pages, preserving clean host memory.
-                while(j<512&&bits[j])++j;
-                U bytes=(j-start)*8192;
+                U end=j;
+                // Uploads may include small gaps because host memory is
+                // authoritative before dispatch. Readbacks must leave gaps alone.
+                while(j<512){
+                    if(bits[j]){end=++j;continue;}
+                    if(j-end>=maxGap)break;
+                    ++j;
+                }
+                U bytes=(end-start)*8192;
                 fn(start*8192,bytes);
                 total+=bytes;
+                j=end;
             }
             return total;
         }
     };
     void (*update)(U,ptrdiff_t,ptrdiff_t,const void*)=load<void(U,ptrdiff_t,ptrdiff_t,const void*)>("glBufferSubData");
-    uint64_t writes{},reads{},syncNs{},drawCount{},dispatchBarriers{};
+    uint64_t writes{},reads{},syncNs{},drawCount{},dispatchBarriers{},uploadCalls{},readbackCalls{};
     void submit(){
         auto started=std::chrono::steady_clock::now();
         Pages sources,destinations;
@@ -167,7 +174,7 @@ template<class Signature> auto load(const char* name) {
         select(program);
         bind(ssbo,buffers[0]);
         if(!writes)allocate(ssbo,size,nullptr,0x88e8);
-        writes+=sources.each([&](U pos,U len){update(ssbo,pos,len,vram+pos);});
+        writes+=sources.each([&](U pos,U len){++uploadCalls;update(ssbo,pos,len,vram+pos);},1);
         bind(ssbo,buffers[1]);allocate(ssbo,cmds.size()*sizeof(Command),cmds.data(),0x88e0);
         static auto base=load<void(U,U,U)>("glBindBufferBase");
         for(U i=0;i<3;i++)base(ssbo,i,buffers[i]);
@@ -181,12 +188,13 @@ template<class Signature> auto load(const char* name) {
         }
         barrier(0x2200);
         bind(ssbo,buffers[0]);
-        reads+=destinations.each([&](U pos,U len){read(ssbo,pos,len,vram+pos);});
+        reads+=destinations.each([&](U pos,U len){++readbackCalls;read(ssbo,pos,len,vram+pos);});
         syncNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started).count();
         if(auto e=error())throw std::runtime_error("GS GPU GL error "+std::to_string(e));
         static U n=0;
         if(++n<=3||n%256==0)std::cerr<<"[gs-gpu] flush="<<n<<" draws="<<drawCount
-            <<" uploaded="<<writes<<" downloaded="<<reads<<" dispatch_barriers="<<dispatchBarriers
+            <<" uploaded="<<writes<<" downloaded="<<reads<<" upload_calls="<<uploadCalls
+            <<" readback_calls="<<readbackCalls<<" dispatch_barriers="<<dispatchBarriers
             <<" submit_ms="<<syncNs*1e-6<<std::endl;
     }
 };
