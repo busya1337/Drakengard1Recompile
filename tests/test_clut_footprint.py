@@ -12,13 +12,24 @@ RUNNER = ROOT / "native" / "runner"
 
 def compiler():
     configured = os.environ.get("DRAKENGARD_TEST_CXX")
-    if configured:
-        return configured
-    found = shutil.which("clang++") or shutil.which("g++")
-    if found:
-        return found
+    candidates = [configured] if configured else [shutil.which(n) for n in ("clang++", "g++", "c++")]
     bundled = ROOT.parent / "repo/toolchain/llvm-mingw/llvm-mingw-20261104-ucrt-x86_64/bin/clang++.exe"
-    return str(bundled) if bundled.is_file() else None
+    if bundled.is_file():
+        candidates.append(str(bundled))
+    probe = "#include <bitset>\nint main() { std::bitset<8> b; return int(b.count()); }\n"
+    for candidate in dict.fromkeys(c for c in candidates if c):
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp) / "probe.cpp"
+                exe = Path(tmp) / ("probe.exe" if os.name == "nt" else "probe")
+                src.write_text(probe, encoding="utf-8")
+                result = subprocess.run([candidate, "-std=c++17", str(src), "-o", str(exe)],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if result.returncode == 0:
+                return candidate
+        except OSError:
+            continue
+    return None
 
 
 class ClutFootprint(unittest.TestCase):

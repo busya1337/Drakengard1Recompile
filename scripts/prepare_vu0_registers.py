@@ -74,7 +74,7 @@ def prepare(source, output, elf):
     if hashlib.sha256(elf.read_bytes()).hexdigest() != expected("elf"):
         raise ValueError("Unsupported input ELF SHA-256")
     source, output = source.resolve(), output.resolve()
-    if (not output.is_relative_to(ROOT / "build") or output == source
+    if (not output.is_relative_to(ROOT.resolve() / "build") or output == source
             or source.is_relative_to(output) or output.is_relative_to(source)):
         raise ValueError("Compiler units must remain private in build/ and outside the source")
     paths = sorted(source.glob("*.cpp"))
