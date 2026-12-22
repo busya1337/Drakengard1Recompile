@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from build_paths import executable_command, recompiler_executable
 from intake import fingerprint, inspect_elf, ROOT
 
 TOOL_COMMIT = "eb8688b2fd191129f103a39543002c005b33409c"
@@ -64,7 +65,7 @@ def main(argv=None):
         run = ROOT / "work" / args.run_id
         if output.exists() or run.exists():
             raise ValueError("Run already exists; use a fresh run-id")
-        exe = ROOT / "build/ps2recomp-tools/ps2xRecomp/Release/ps2_recomp.exe"
+        exe = recompiler_executable(ROOT)
         if not exe.is_file():
             raise ValueError("Build the pinned PS2Recomp checkout before running lift")
         run.mkdir(parents=True)
@@ -77,7 +78,7 @@ def main(argv=None):
             'patch_syscalls = false\npatch_cop0 = false\npatch_cache = false\n'
             'stubs = []\nskip = []\n', encoding="utf-8")
         with (run / "recompiler.log").open("x", encoding="utf-8") as log:
-            result = subprocess.run([str(exe), str(config)], stdout=log,
+            result = subprocess.run(executable_command(exe) + [str(config)], stdout=log,
                                     stderr=subprocess.STDOUT, timeout=300, cwd=ROOT)
         if fingerprint(args.input)["sha256"] != expected("elf"):
             raise ValueError("ELF changed during lift")

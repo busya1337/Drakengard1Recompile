@@ -2,6 +2,8 @@
 // Include once, at the end of the GS backend translation unit. Keep Win32
 // declarations and macros out of the public interface and raylib.
 #include "gs_gpu_context.h"
+#include <cstdint>
+#include <exception>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif

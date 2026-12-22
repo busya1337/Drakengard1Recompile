@@ -66,7 +66,7 @@ inline void recordEeWatchedWrite(uint8_t* rdram,uint32_t address,uint32_t width,
     std::memcpy(oldBytes,rdram+address,width);
     std::memcpy(newBytes,&low,sizeof(low));
     if (width>8) std::memcpy(newBytes+8,&high,sizeof(high));
-    static const uint64_t armValue=[] {
+    static const uint64_t armValue=[] -> uint64_t {
         const char* text=std::getenv("DRAKENGARD_EE_WRITE_WATCH_ARM_VALUE");
         if (!text || !*text) return UINT64_MAX;
         errno=0; char* end{}; const auto value=std::strtoull(text,&end,0);

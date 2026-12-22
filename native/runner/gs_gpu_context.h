@@ -16,6 +16,7 @@ void* gpuProc(const char* name);
 class GpuContextScope final {
     void* previousDc{};
     void* previousContext{};
+    void* previousSurface{};
 public:
     GpuContextScope();
     ~GpuContextScope();

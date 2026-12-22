@@ -1,5 +1,6 @@
 """Bounded diagnostic native launch for the exact verified Europe ELF."""
 from local_fingerprints import expected
+from build_paths import executable_command, runner_executable
 import argparse
 import json
 import os
@@ -75,7 +76,7 @@ def main(argv=None):
         disc = args.disc.resolve()
         if not disc.is_file():
             raise ValueError("Missing completed ISO; pass --disc explicitly")
-        exe = ROOT / "build/native/ps2xRuntime/Release/ps2EntryRunner.exe"
+        exe = runner_executable(ROOT)
         executable = fingerprint(exe)
         run = ROOT / "work" / f"native-run-{args.run:03d}"
         run.mkdir(parents=True, exist_ok=False)
@@ -83,7 +84,7 @@ def main(argv=None):
                   "timeout_seconds": args.seconds, "timed_out": False,
                   "iop_runtime_budget_millions": args.iop_runtime_millions,
                   "note": "Diagnostic execution only; no playable-port claim"}
-        command = [str(exe), str(elf), str(disc)]
+        command = executable_command(exe) + [str(elf), str(disc)]
         if args.iop_bootstrap:
             result["iop_inputs"] = {}
             for name, relative in (
