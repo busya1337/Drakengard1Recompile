@@ -16,9 +16,18 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m unittest discover -s tests -v
+      - name: Run preparation tests
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -v 2>&1 | tee preparation-tests.txt
       - run: python scripts/check_public_tree.py
       - run: git diff --check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preparation-${{ matrix.os }}-py${{ matrix.python }}
+          path: preparation-tests.txt
+          if-no-files-found: error
 
   launcher:
     strategy:
@@ -51,6 +60,28 @@ jobs:
             done
           fi
           exit $rc
+      - name: Stage launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/launcher
+          if [ -f build/launcher/bin/DrakengardLauncher ]; then
+            cp build/launcher/bin/DrakengardLauncher dist/launcher/
+          elif [ -f build/launcher/bin/Release/DrakengardLauncher.exe ]; then
+            cp build/launcher/bin/Release/DrakengardLauncher.exe dist/launcher/
+          else
+            candidate="$(find build/launcher/bin -type f \( -name DrakengardLauncher -o -name DrakengardLauncher.exe \) -print -quit)"
+            test -n "$candidate"
+            cp "$candidate" dist/launcher/
+          fi
+          if [ -f build/launcher/ui_smoke_test.txt ]; then
+            cp build/launcher/ui_smoke_test.txt dist/launcher/
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: launcher-${{ matrix.os }}
+          path: dist/launcher/*
+          if-no-files-found: error
 
   native:
     strategy:
@@ -102,3 +133,54 @@ jobs:
           cmake -S tools/ps2recomp -B build/ps2recomp-tools -DCMAKE_BUILD_TYPE=Release \
             -DPS2X_BUILD_TEST=OFF -DPS2X_BUILD_STUDIO=OFF -DPS2X_BUILD_ANALYZER=OFF -DPS2X_BUILD_RUNTIME=OFF
           cmake --build build/ps2recomp-tools --config Release --target ps2_recomp -j 4
+      - name: Stage ps2_recomp
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          if [ -f build/ps2recomp-tools/ps2xRecomp/ps2_recomp.exe ]; then
+            cp build/ps2recomp-tools/ps2xRecomp/ps2_recomp.exe dist/
+          elif [ -f build/ps2recomp-tools/ps2xRecomp/Release/ps2_recomp.exe ]; then
+            cp build/ps2recomp-tools/ps2xRecomp/Release/ps2_recomp.exe dist/
+          elif [ -f build/ps2recomp-tools/ps2xRecomp/ps2_recomp ]; then
+            cp build/ps2recomp-tools/ps2xRecomp/ps2_recomp dist/
+          else
+            cp build/ps2recomp-tools/ps2xRecomp/Release/ps2_recomp dist/
+          fi
+          test -f dist/ps2_recomp -o -f dist/ps2_recomp.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  artifacts:
+    needs: [preparation, launcher, native]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+      - name: Build combined bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find artifacts -type f \( -name DrakengardLauncher -o -name ps2_recomp \) -exec chmod +x {} +
+          {
+            echo "Commit: $GITHUB_SHA"
+            echo "Ref: $GITHUB_REF"
+            echo "Run ID: $GITHUB_RUN_ID"
+            echo "Generated (UTC): $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+            echo
+            echo "Downloaded artifact files:"
+            find artifacts -type f -print | sort
+          } > dist/MANIFEST.txt
+          (cd artifacts && find . -type f -print0 | sort -z | xargs -0 sha256sum) > dist/SHA256SUMS
+          tar -czf "dist/drakengard-ci-${GITHUB_SHA}.tar.gz" -C artifacts .
+          ls -la dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: drakengard-ci-bundle-${{ github.sha }}
+          path: dist/*
+          if-no-files-found: error
