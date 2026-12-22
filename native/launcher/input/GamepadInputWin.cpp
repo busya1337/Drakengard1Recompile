@@ -34,16 +34,39 @@ struct GamepadInput::Backend::Impl {
             connected = found;
             status = found ? QStringLiteral("Геймпад подключён") : QStringLiteral("Геймпад не найден");
             mapper.reset();
+            if (!found) owner->applyRawState({});
             emit owner->statusChanged();
         }
-        if (!found || !enabled) return;
+        if (!found || !enabled) {
+            if (found) owner->applyRawState({});
+            return;
+        }
         const auto b = raw.Gamepad.wButtons;
         GamepadMapper::State s;
         s.up=b&XINPUT_GAMEPAD_DPAD_UP; s.down=b&XINPUT_GAMEPAD_DPAD_DOWN;
         s.left=b&XINPUT_GAMEPAD_DPAD_LEFT; s.right=b&XINPUT_GAMEPAD_DPAD_RIGHT;
         s.accept=b&XINPUT_GAMEPAD_A; s.back=b&XINPUT_GAMEPAD_B;
         s.start=b&XINPUT_GAMEPAD_START; s.select=b&XINPUT_GAMEPAD_BACK;
-        s.leftX=raw.Gamepad.sThumbLX/32767.0f; s.leftY=-raw.Gamepad.sThumbLY/32767.0f;
+        RawGamepadMapper::State buttons;
+        buttons.buttons[RawGamepadMapper::South] = b & XINPUT_GAMEPAD_A;
+        buttons.buttons[RawGamepadMapper::East] = b & XINPUT_GAMEPAD_B;
+        buttons.buttons[RawGamepadMapper::North] = b & XINPUT_GAMEPAD_Y;
+        buttons.buttons[RawGamepadMapper::West] = b & XINPUT_GAMEPAD_X;
+        buttons.buttons[RawGamepadMapper::L1] = b & XINPUT_GAMEPAD_LEFT_SHOULDER;
+        buttons.buttons[RawGamepadMapper::R1] = b & XINPUT_GAMEPAD_RIGHT_SHOULDER;
+        buttons.buttons[RawGamepadMapper::L3] = b & XINPUT_GAMEPAD_LEFT_THUMB;
+        buttons.buttons[RawGamepadMapper::R3] = b & XINPUT_GAMEPAD_RIGHT_THUMB;
+        buttons.buttons[RawGamepadMapper::Start] = b & XINPUT_GAMEPAD_START;
+        buttons.buttons[RawGamepadMapper::Select] = b & XINPUT_GAMEPAD_BACK;
+        buttons.buttons[RawGamepadMapper::DpadUp] = b & XINPUT_GAMEPAD_DPAD_UP;
+        buttons.buttons[RawGamepadMapper::DpadDown] = b & XINPUT_GAMEPAD_DPAD_DOWN;
+        buttons.buttons[RawGamepadMapper::DpadLeft] = b & XINPUT_GAMEPAD_DPAD_LEFT;
+        buttons.buttons[RawGamepadMapper::DpadRight] = b & XINPUT_GAMEPAD_DPAD_RIGHT;
+        buttons.triggers = {raw.Gamepad.bLeftTrigger / 255.0f, raw.Gamepad.bRightTrigger / 255.0f};
+        buttons.axes = {raw.Gamepad.sThumbLX / 32767.0f, -raw.Gamepad.sThumbLY / 32767.0f,
+                        raw.Gamepad.sThumbRX / 32767.0f, -raw.Gamepad.sThumbRY / 32767.0f};
+        s.leftX = buttons.axes[0]; s.leftY = buttons.axes[1];
+        owner->applyRawState(buttons);
         for (auto action : mapper.update(s, clock.elapsed()))
             emit owner->actionTriggered(static_cast<GamepadInput::Action>(action));
     }

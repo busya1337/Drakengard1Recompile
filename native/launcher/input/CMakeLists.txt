@@ -15,7 +15,7 @@ endif()
 
 add_library(drakengard_launcher_gamepad STATIC
     GamepadInput.h GamepadInput.cpp GamepadBackend_p.h
-    GamepadMapper.h GamepadMapper.cpp ${gamepad_platform})
+    GamepadMapper.h GamepadMapper.cpp RawGamepadMapper.h RawGamepadMapper.cpp ${gamepad_platform})
 target_compile_features(drakengard_launcher_gamepad PUBLIC cxx_std_20)
 target_include_directories(drakengard_launcher_gamepad PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(drakengard_launcher_gamepad PUBLIC Qt6::Core)
