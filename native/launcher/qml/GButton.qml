@@ -13,7 +13,7 @@ Item {
         else control.forceActiveFocus()
     }
     implicitWidth: Math.max(130, label.implicitWidth + 34)
-    implicitHeight: 44
+    implicitHeight: Window.window && Window.window.bigPicture ? 50 : 44
     opacity: enabled ? 1 : 0.48
     Rectangle {
         anchors.fill: parent
@@ -30,7 +30,7 @@ Item {
         text: control.text
         color: control.selected ? "#fff0c1" : "#d8cfc0"
         font.family: Qt.platform.os === "windows" ? "Georgia" : "DejaVu Serif"
-        font.pixelSize: 15
+        font.pixelSize: Window.window && Window.window.bigPicture ? 17 : 15
     }
     MouseArea {
         anchors.fill: parent

@@ -8,6 +8,11 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QFileInfo>
+#include <QSettings>
+#include <utility>
+#ifndef Q_OS_WIN
+#include <unistd.h>
+#endif
 
 namespace {
 QStringList qmlProblems;
@@ -76,6 +81,7 @@ QObject* loadUi(QQmlApplicationEngine& engine, launcher::LauncherController& con
 }
 void action(launcher::LauncherController& controller, int a) { controller.triggerGamepadAction(a); }
 QVariantMap row(const launcher::LauncherController& c, int i) { return c.files().value(i).toMap(); }
+QString screenshotPath(const QString& name) { return QDir(QCoreApplication::applicationDirPath()).filePath(name); }
 int entryIndex(launcher::LauncherController& c, const QString& name) {
     const auto list = c.browserEntries();
     for (int i=0; i<list.size(); ++i) if (list[i].toMap()["name"].toString() == name) return i;
@@ -139,8 +145,13 @@ private slots:
         auto* root = loadUi(engine, controller);
         QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
         QCoreApplication::processEvents();
-        if (auto* window = qobject_cast<QQuickWindow*>(root))
-            window->grabWindow().save(QDir::current().filePath("launcher-ui-smoke.png"));
+        if (auto* window = qobject_cast<QQuickWindow*>(root)) {
+            root->setProperty("width", 1280);
+            root->setProperty("height", 800);
+            window->showNormal();
+            QCoreApplication::processEvents();
+            window->grabWindow().save(screenshotPath("launcher-ui-smoke.png"));
+        }
         auto* play = root->findChild<QObject*>("playButton");
         QVERIFY(play && play->property("enabled").toBool());
         action(controller,1);
@@ -350,6 +361,366 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(restarted.ready(), 5000);
         QVERIFY(!restarted.dirty());
     }
+    void controlsProfilesCapturesConflictsAxesAndAtomicSave() {
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QCOMPARE(controller.controlProfiles(), QStringList{"default"});
+        QCOMPARE(controller.activeControlProfile(), QString("default"));
+        QCOMPARE(controller.controlBindings().size(), 24);
+        QCOMPARE(controller.controlAxes().size(), 4);
+        controller.deleteControlProfile("default");
+        QCOMPARE(controller.activeControlProfile(), QString("default"));
+        QVERIFY(!controller.controlsError().isEmpty());
+        controller.createControlProfile();
+        QCOMPARE(controller.activeControlProfile(), QString("profile1"));
+        controller.createControlProfile();
+        QCOMPARE(controller.activeControlProfile(), QString("profile2"));
+        controller.deleteControlProfile("profile2");
+        QCOMPARE(controller.activeControlProfile(), QString("default"));
+        controller.selectControlProfile("profile1");
+        controller.setControlDevice(2);
+        QCOMPARE(controller.controlDevice(), 2);
+        controller.adjustAxisDeadzone(0, true);
+        controller.adjustAxisSensitivity(1, true);
+        controller.setAxisInvert(2, true);
+        QCOMPARE(controller.controlAxes()[0].toMap()["deadzone"].toDouble(), 0.20);
+        QCOMPARE(controller.controlAxes()[1].toMap()["sensitivity"].toDouble(), 1.1);
+        QVERIFY(controller.controlAxes()[2].toMap()["invert"].toBool());
+        controller.createControlProfile();
+        controller.startCapture("button:0", "pad");
+        controller.capturePadToken("SOUTH");
+        controller.selectControlProfile("profile1");
+        QVERIFY(controller.controlConflicts().join(" ").contains("profile2"));
+        controller.deleteControlProfile("profile2");
+        QVERIFY(controller.controlConflicts().isEmpty());
+        controller.startCapture("button:0", "key");
+        QVERIFY(controller.capturing());
+        controller.captureKey(Qt::Key_unknown);
+        QVERIFY(controller.capturing());
+        QVERIFY(!controller.controlsError().isEmpty());
+        controller.captureKey(Qt::Key_Shift);
+        QVERIFY(controller.capturing());
+        QCOMPARE(controller.controlsError(), QString("Клавиши-модификаторы пока не поддерживаются."));
+        controller.captureKey(Qt::Key_P);
+        QVERIFY(!controller.capturing());
+        QCOMPARE(controller.controlBindings()[0].toMap()["keyToken"].toString(), "P");
+        for (const auto& [key, token] : {std::pair{Qt::Key_A, "A"}, {Qt::Key_Z, "Z"}, {Qt::Key_Escape, "Escape"}}) {
+            controller.startCapture("button:1", "key");
+            controller.captureKey(key);
+            QCOMPARE(controller.controlBindings()[1].toMap()["keyToken"].toString(), QString(token));
+        }
+        controller.startCapture("button:0", "pad");
+        QSignalSpy padActions(&controller, &launcher::LauncherController::gamepadAction);
+        action(controller, 5);
+        QVERIFY(controller.capturing());
+        QCOMPARE(padActions.count(), 0);
+        controller.capturePadToken("EAST");
+        QVERIFY(!controller.capturing());
+        QCOMPARE(controller.controlBindings()[0].toMap()["padToken"].toString(), "EAST");
+        QCOMPARE(padActions.count(), 0);
+        const QString bindingBeforeCombo = controller.controlBindings()[0].toMap()["padToken"].toString();
+        controller.startCapture("button:0", "pad");
+        controller.handlePadRawButton("START", {"START"});
+        controller.handlePadRawState({"START"});
+        QVERIFY(controller.capturing());
+        QCOMPARE(controller.controlBindings()[0].toMap()["padToken"].toString(), bindingBeforeCombo);
+        controller.handlePadRawButton("SELECT", {"START", "SELECT"});
+        QVERIFY(controller.capturing());
+        controller.handlePadRawState({"START", "SELECT"});
+        QVERIFY(!controller.capturing());
+        QCOMPARE(controller.controlBindings()[0].toMap()["padToken"].toString(), bindingBeforeCombo);
+        action(controller, 5);
+        controller.handlePadRawState({"START", "SELECT"});
+        controller.handlePadRawState({"START"});
+        action(controller, 5);
+        QCOMPARE(padActions.count(), 0);
+        controller.handlePadRawState({});
+        action(controller, 5);
+        QCOMPARE(padActions.count(), 1);
+        padActions.clear();
+
+        controller.startCapture("button:0", "pad");
+        controller.handlePadRawButton("START", {"START"});
+        controller.handlePadRawState({"START"});
+        QVERIFY(controller.capturing());
+        controller.handlePadRawState({});
+        QVERIFY(!controller.capturing());
+        QCOMPARE(controller.controlBindings()[0].toMap()["padToken"].toString(), "START");
+
+        controller.startCapture("button:0", "pad");
+        controller.handlePadRawButton("SELECT", {"SELECT"});
+        controller.handlePadRawState({"SELECT"});
+        QVERIFY(controller.capturing());
+        controller.handlePadRawState({});
+        QVERIFY(!controller.capturing());
+        QCOMPARE(controller.controlBindings()[0].toMap()["padToken"].toString(), "SELECT");
+
+        controller.startCapture("button:0", "pad");
+        controller.handlePadRawButton("START", {"START"});
+        controller.handlePadRawButton("SOUTH", {"START", "SOUTH"});
+        QVERIFY(!controller.capturing());
+        QCOMPARE(controller.controlBindings()[0].toMap()["padToken"].toString(), "SOUTH");
+        controller.handlePadRawState({});
+        controller.startCapture("button:0", "pad");
+        controller.capturePadToken("SOUTH");
+        QVERIFY(!controller.capturing());
+        QVERIFY(!controller.controlConflicts().isEmpty());
+        QVERIFY(!controller.saveControls());
+        QVERIFY(!QFileInfo::exists(f.root+"/config/controls.ini"));
+        controller.resetControlProfile();
+        controller.setControlDevice(2);
+        controller.startCapture("button:0", "key");
+        controller.captureKey(Qt::Key_P);
+        controller.adjustAxisDeadzone(0, true);
+        controller.adjustAxisSensitivity(1, true);
+        controller.setAxisInvert(2, true);
+        QVERIFY(controller.controlConflicts().isEmpty());
+        QVERIFY(controller.controlsDirty());
+        QVERIFY(controller.saveControls());
+        QVERIFY(!controller.controlsDirty());
+        QFile saved(f.root+"/config/controls.ini");
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        const auto text = saved.readAll();
+        QVERIFY(text.contains("[controls]\nversion=1\nactive=profile1"));
+        QVERIFY(text.contains("device=2"));
+        saved.close();
+        launcher::LauncherController restarted(f.root, f.expected);
+        QCOMPARE(restarted.activeControlProfile(), "profile1");
+        QCOMPARE(restarted.controlDevice(), 2);
+        QCOMPARE(restarted.controlBindings()[0].toMap()["keyToken"].toString(), "P");
+        QCOMPARE(restarted.controlAxes()[2].toMap()["invert"].toBool(), true);
+    }
+    void controlsFileSafetyExternalChangesAndCyrillicPaths() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString root = dir.path() + "/Папка настроек";
+        const QString path = root + "/config/controls.ini";
+        QVERIFY(writeFile(path, QByteArray::fromStdString(drakengard::ControlSettings::defaults().serialize())));
+        launcher::LauncherController loaded(root, {});
+        loaded.adjustAxisDeadzone(0, true);
+        const QByteArray external = "[external]\nvalue=keep\n";
+        QVERIFY(writeFile(path, external));
+        QVERIFY(!loaded.saveControls());
+        QVERIFY(loaded.controlsError().contains("изменён на диске"));
+        QFile externalFile(path);
+        QVERIFY(externalFile.open(QIODevice::ReadOnly));
+        QCOMPARE(externalFile.readAll(), external);
+
+        QTemporaryDir appearedDir;
+        QVERIFY(appearedDir.isValid());
+        launcher::LauncherController appeared(appearedDir.path(), {});
+        appeared.adjustAxisDeadzone(0, true);
+        const QString appearedPath = appearedDir.path() + "/config/controls.ini";
+        QVERIFY(writeFile(appearedPath, external));
+        QVERIFY(!appeared.saveControls());
+        QFile appearedFile(appearedPath);
+        QVERIFY(appearedFile.open(QIODevice::ReadOnly));
+        QCOMPARE(appearedFile.readAll(), external);
+
+        QTemporaryDir missingDir;
+        QVERIFY(missingDir.isValid());
+        const QString cyrillicRoot = missingDir.path() + "/Папка настроек";
+        launcher::LauncherController missing(cyrillicRoot, {});
+        missing.adjustAxisDeadzone(0, true);
+        QVERIFY(missing.saveControls());
+        QVERIFY(QFileInfo::exists(cyrillicRoot + "/config/controls.ini"));
+        launcher::LauncherController reread(cyrillicRoot, {});
+        QCOMPARE(reread.controlAxes()[0].toMap()["deadzone"].toDouble(), 0.20);
+
+        QTemporaryDir unreadableDir;
+        QVERIFY(unreadableDir.isValid());
+        const QString unreadablePath = unreadableDir.path() + "/config/controls.ini";
+        QVERIFY(QDir().mkpath(unreadablePath));
+        QVERIFY(writeFile(unreadablePath + "/keep", "preserve"));
+        launcher::LauncherController unreadable(unreadableDir.path(), {});
+        QVERIFY(unreadable.controlsError().contains("Не удалось прочитать"));
+        QVERIFY(!unreadable.saveControls());
+        QFile protectedEntry(unreadablePath + "/keep");
+        QVERIFY(protectedEntry.open(QIODevice::ReadOnly));
+        QCOMPARE(protectedEntry.readAll(), QByteArray("preserve"));
+
+#if !defined(Q_OS_WIN)
+        if (geteuid() != 0) {
+            QTemporaryDir unreadableDir;
+            QVERIFY(unreadableDir.isValid());
+            const QString unreadablePath = unreadableDir.path() + "/config/controls.ini";
+            const QByteArray protectedBytes = QByteArray::fromStdString(drakengard::ControlSettings::defaults().serialize());
+            QVERIFY(writeFile(unreadablePath, protectedBytes));
+            QVERIFY(QFile::setPermissions(unreadablePath, QFileDevice::Permissions{}));
+            launcher::LauncherController unreadable(unreadableDir.path(), {});
+            QVERIFY(unreadable.controlsError().contains("Не удалось прочитать"));
+            QVERIFY(!unreadable.saveControls());
+            QVERIFY(QFile::setPermissions(unreadablePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+            QFile protectedFile(unreadablePath);
+            QVERIFY(protectedFile.open(QIODevice::ReadOnly));
+            QCOMPARE(protectedFile.readAll(), protectedBytes);
+        }
+#endif
+    }
+    void soundGraphicsCaptureAndBigPictureUi() {
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QCOMPARE(controller.volume(), 5);
+        controller.setVolume(42);
+        QCOMPARE(controller.volume(), 42);
+        QFile volume(f.root+"/volume.txt");
+        QVERIFY(volume.open(QIODevice::ReadOnly));
+        QCOMPARE(volume.readAll(), QByteArray("42\n"));
+        volume.close();
+        controller.setMuted(true);
+        QVERIFY(controller.muted());
+        volume.close();
+        QVERIFY(volume.open(QIODevice::ReadOnly));
+        QCOMPARE(volume.readAll(), QByteArray("0\n"));
+        volume.close();
+        controller.setMuted(false);
+        QCOMPARE(controller.volume(), 42);
+        controller.saveUiGeometry(1190, 730);
+        controller.setVolume(0);
+        QSettings settings(f.root+"/config/launcher.ini", QSettings::IniFormat);
+        QCOMPARE(settings.value("audio/lastVolume").toInt(), 42);
+        QCOMPARE(settings.value("window/width").toInt(), 1190);
+        QCOMPARE(settings.value("window/height").toInt(), 730);
+        launcher::LauncherController mutedRestart(f.root, f.expected);
+        QVERIFY(mutedRestart.muted());
+        mutedRestart.setMuted(false);
+        QCOMPARE(mutedRestart.volume(), 42);
+        controller.setVolume(42);
+
+        QQmlApplicationEngine engine;
+        qmlProblems.clear();
+        auto* root = loadUi(engine, controller);
+        QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
+        auto* window = qobject_cast<QQuickWindow*>(root);
+        QVERIFY(window);
+        root->setProperty("width", 1280);
+        root->setProperty("height", 800);
+        window->showNormal();
+        QCoreApplication::processEvents();
+        root->setProperty("currentPage", "Звук");
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 0);
+        action(controller, 4);
+        QCOMPARE(controller.volume(), 37);
+        root->setProperty("currentPage", "Графика");
+        auto* options = root->findChild<QObject*>("graphicsOptions");
+        QVERIFY(options);
+        QCOMPARE(options->property("count").toInt(), 8);
+        for (int i=0; i<8; ++i) {
+            QQuickItem* option = nullptr;
+            QVERIFY(QMetaObject::invokeMethod(options, "itemAt", Q_RETURN_ARG(QQuickItem*, option), Q_ARG(int, i)));
+            QVERIFY(option);
+            QVERIFY(!option->property("enabled").toBool());
+            QVERIFY(option->property("text").toString().contains("Пока не поддерживается движком"));
+        }
+        root->setProperty("currentPage", "Управление");
+        QCoreApplication::processEvents();
+        controller.startCapture("button:0", "key");
+        QVERIFY(root->findChild<QObject*>("captureOverlay")->property("visible").toBool());
+        QVERIFY(root->findChild<QObject*>("capturePrompt")->property("text").toString().contains("Back"));
+        action(controller, 1);
+        QVERIFY(controller.capturing());
+        action(controller, 5);
+        QVERIFY(!controller.capturing());
+        QVERIFY(!root->findChild<QObject*>("captureOverlay")->property("visible").toBool());
+        controller.startCapture("button:0", "pad");
+        QVERIFY(root->findChild<QObject*>("capturePrompt")->property("text").toString().contains("START + SELECT"));
+        action(controller, 5);
+        QVERIFY(controller.capturing());
+        controller.cancelCapture();
+        controller.startCapture("button:0", "key");
+        auto* mainColumn = root->findChild<QObject*>("mainColumn");
+        QVERIFY(QMetaObject::invokeMethod(mainColumn, "forceActiveFocus"));
+        QTest::keyClick(window, Qt::Key_R);
+        QVERIFY(!controller.capturing());
+        QCOMPARE(controller.controlBindings()[0].toMap()["keyToken"].toString(), "R");
+        root->setProperty("contentIndex", 7);
+        action(controller, 4);
+        QVERIFY(QFileInfo::exists(f.root+"/config/controls.ini"));
+        root->setProperty("navIndex", 2);
+        root->setProperty("contentIndex", 55);
+        QCoreApplication::processEvents();
+        auto* bindingsList = root->findChild<QObject*>("controlBindingsList");
+        QVERIFY(bindingsList);
+        QVERIFY(bindingsList->property("contentY").toDouble() > 0);
+        root->setProperty("contentIndex", 75);
+        QCOMPARE(root->property("contentIndex").toInt(), 75);
+        QCOMPARE(controller.controlAxes().size(), 4);
+        root->setProperty("contentIndex", 8);
+        QCoreApplication::processEvents();
+        window->grabWindow().save(screenshotPath("launcher-ui-controls.png"));
+        root->setProperty("navIndex", 0);
+        root->setProperty("focusZone", 0);
+        action(controller, 6);
+        QVERIFY(root->property("bigPicture").toBool());
+        QCOMPARE(root->property("navIndex").toInt(), 0);
+        emit controller.gameFailed("test launch failure");
+        QVERIFY(root->property("bigPicture").toBool());
+        QTRY_COMPARE(window->visibility(), QWindow::FullScreen);
+        QVERIFY(QMetaObject::invokeMethod(root, "saveUiState"));
+        QSettings geometrySettings(f.root + "/config/launcher.ini", QSettings::IniFormat);
+        QCOMPARE(geometrySettings.value("window/width").toInt(), 1280);
+        QCOMPARE(geometrySettings.value("window/height").toInt(), 800);
+        action(controller, 1);
+        QCOMPARE(root->property("navIndex").toInt(), 1);
+        QVERIFY(QMetaObject::invokeMethod(mainColumn, "forceActiveFocus"));
+        QTest::keyClick(window, Qt::Key_F11);
+        QVERIFY(!root->property("bigPicture").toBool());
+        root->setProperty("bigPicture", true);
+        root->setProperty("navIndex", 2);
+        root->setProperty("focusZone", 0);
+        root->setProperty("contentIndex", 8);
+        QCoreApplication::processEvents();
+        window->grabWindow().save(screenshotPath("launcher-ui-bigpicture.png"));
+        root->setProperty("bigPicture", false);
+        action(controller, 6);
+        QVERIFY(root->property("bigPicture").toBool());
+        action(controller, 6);
+        QVERIFY(!root->property("bigPicture").toBool());
+        QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
+        engine.rootObjects().clear();
+    }
+    void invalidVolumeFallsBackAndMuteRemembersVolume() {
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        QVERIFY(writeFile(f.root+"/volume.txt", "not-a-number\n"));
+        launcher::LauncherController controller(f.root, f.expected);
+        QCOMPARE(controller.volume(), 5);
+        controller.setVolume(63);
+        controller.setMuted(true);
+        controller.setMuted(false);
+        QCOMPARE(controller.volume(), 63);
+    }
+    void audioPersistenceFailureLeavesVolumeUntouched() {
+#if !defined(Q_OS_WIN)
+        if (geteuid() == 0) QSKIP("root bypasses directory write permissions");
+#endif
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        QVERIFY(writeFile(f.root + "/volume.txt", "42\n"));
+        launcher::LauncherController controller(f.root, f.expected);
+        const QString volumePath = f.root + "/volume.txt";
+        const auto originalPermissions = QFileInfo(f.root + "/config").permissions();
+        QVERIFY(QFile::setPermissions(f.root + "/config", QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        controller.setVolume(70);
+        QVERIFY(!controller.audioError().isEmpty());
+        QCOMPARE(controller.volume(), 42);
+        controller.setMuted(true);
+        QVERIFY(!controller.audioError().isEmpty());
+        QCOMPARE(controller.volume(), 42);
+        QVERIFY(QFile::setPermissions(f.root + "/config", originalPermissions));
+        QFile volume(volumePath);
+        QVERIFY(volume.open(QIODevice::ReadOnly));
+        QCOMPARE(volume.readAll(), QByteArray("42\n"));
+    }
     void stalePackageHashesMapToRowsAndCannotBeRepairedAway() {
         Fixture f;
         QVERIFY(f.create());
@@ -466,11 +837,52 @@ private slots:
         QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
         auto* window = qobject_cast<QQuickWindow*>(root);
         QVERIFY(window);
-        QSignalSpy actions(&controller, &launcher::LauncherController::gamepadAction);
         QSignalSpy finished(&controller, &launcher::LauncherController::gameFinished);
         QSignalSpy failed(&controller, &launcher::LauncherController::gameFailed);
+        const QString settingsPath = f.root + "/config/launcher.ini";
+        const QString volumePath = f.root + "/volume.txt";
+        QFile settingsBeforeFile(settingsPath);
+        QVERIFY(settingsBeforeFile.open(QIODevice::ReadOnly));
+        const QByteArray settingsBefore = settingsBeforeFile.readAll();
+        const bool volumeExistedBefore = QFileInfo::exists(volumePath);
+        QByteArray volumeBefore;
+        if (volumeExistedBefore) {
+            QFile volumeBeforeFile(volumePath);
+            QVERIFY(volumeBeforeFile.open(QIODevice::ReadOnly));
+            volumeBefore = volumeBeforeFile.readAll();
+        }
+        action(controller, 6);
+        QVERIFY(root->property("bigPicture").toBool());
+        QSignalSpy actions(&controller, &launcher::LauncherController::gamepadAction);
         controller.launchGame();
         QVERIFY(controller.gameActive());
+        const QString originalIso = controller.isoPath();
+        const QString originalBios = controller.biosPath();
+        const QString originalMec = controller.mecPath();
+        QVERIFY(!controller.saveConfig());
+        controller.setIsoPath(f.badIso);
+        controller.setBiosPath(f.badBios);
+        controller.setMecPath(f.badMec);
+        controller.verifyNow();
+        QCOMPARE(controller.isoPath(), originalIso);
+        QCOMPARE(controller.biosPath(), originalBios);
+        QCOMPARE(controller.mecPath(), originalMec);
+        QVERIFY(!root->findChild<QObject*>("mainInteractive")->property("enabled").toBool());
+        QVERIFY(!root->findChild<QObject*>("bottomBar")->property("enabled").toBool());
+        controller.setVolume(35);
+        QCOMPARE(controller.volume(), 5);
+        QVERIFY(!controller.audioError().isEmpty());
+        controller.setMuted(true);
+        QVERIFY(!controller.audioError().isEmpty());
+        QCOMPARE(QFileInfo::exists(volumePath), volumeExistedBefore);
+        QFile settingsAfterFile(settingsPath);
+        QVERIFY(settingsAfterFile.open(QIODevice::ReadOnly));
+        QCOMPARE(settingsAfterFile.readAll(), settingsBefore);
+        if (volumeExistedBefore) {
+            QFile volumeAfterFile(volumePath);
+            QVERIFY(volumeAfterFile.open(QIODevice::ReadOnly));
+            QCOMPARE(volumeAfterFile.readAll(), volumeBefore);
+        }
         QVERIFY(!window->close());
         QVERIFY(window->isVisible());
         action(controller,1);
@@ -479,9 +891,12 @@ private slots:
         QCOMPARE(finished[0][0].toInt(), 7);
         QCOMPARE(finished[0][1].toBool(), false);
         QVERIFY(!controller.gameActive());
+        QVERIFY(root->property("bigPicture").toBool());
         QCOMPARE(failed.count(), 0);
         action(controller,1);
         QCOMPARE(actions.count(), 1);
+        QTest::keyClick(window, Qt::Key_F11);
+        QVERIFY(!root->property("bigPicture").toBool());
         engine.rootObjects().clear();
         QVERIFY(qmlProblems.isEmpty());
     }

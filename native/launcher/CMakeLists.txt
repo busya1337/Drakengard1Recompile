@@ -5,6 +5,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Qt6 REQUIRED COMPONENTS Core Concurrent Test Gui Qml Quick QuickControls2)
 set(CMAKE_AUTOMOC ON)
 enable_testing()
+set(BUILD_TESTING ON)
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../controls" "${CMAKE_CURRENT_BINARY_DIR}/controls")
 
 set(DRAKENGARD_FINGERPRINT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../work" CACHE PATH
     "Private local fingerprint and companion-file directory")
@@ -62,7 +64,7 @@ add_subdirectory(input)
 
 qt_add_executable(DrakengardLauncher main.cpp LauncherController.cpp LauncherController.h)
 target_link_libraries(DrakengardLauncher PRIVATE launcher_core drakengard_launcher_gamepad
-  Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
+  drakengard_controls Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
 set_source_files_properties(qml/Main.qml PROPERTIES QT_RESOURCE_ALIAS Main.qml)
 qt_add_qml_module(DrakengardLauncher URI DrakengardLauncher VERSION 0.1
   QML_FILES qml/Main.qml qml/GButton.qml qml/GPanel.qml
@@ -74,7 +76,7 @@ if(WIN32)
 endif()
 
 add_executable(ui_smoke_test tests/ui_smoke_test.cpp LauncherController.cpp LauncherController.h)
-target_link_libraries(ui_smoke_test PRIVATE launcher_core drakengard_launcher_gamepad Qt6::Test Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
+target_link_libraries(ui_smoke_test PRIVATE launcher_core drakengard_launcher_gamepad drakengard_controls Qt6::Test Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
 target_compile_definitions(ui_smoke_test PRIVATE QML_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/qml")
 add_test(NAME ui_smoke_test COMMAND ui_smoke_test)
 set_tests_properties(ui_smoke_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_QUICK_CONTROLS_STYLE=Basic")

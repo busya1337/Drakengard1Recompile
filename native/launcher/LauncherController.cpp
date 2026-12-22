@@ -3,11 +3,42 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QFuture>
 #include <QSettings>
+#include <Qt>
 #include <QtConcurrent>
+#include <algorithm>
+#include <cmath>
+#include <string>
 
 namespace launcher {
+namespace {
+QString keyLabel(const QString& key) {
+    if (key == "None") return "—";
+    if (key == "Enter") return "Enter";
+    if (key == "Backspace") return "Backspace";
+    if (key == "Space") return "Пробел";
+    if (key == "Escape") return "Esc";
+    if (key == "LeftShift") return "Левый Shift";
+    if (key == "RightShift") return "Правый Shift";
+    if (key == "LeftCtrl") return "Левый Ctrl";
+    if (key == "RightCtrl") return "Правый Ctrl";
+    if (key == "LeftAlt") return "Левый Alt";
+    if (key == "RightAlt") return "Правый Alt";
+    return key;
+}
+QString padLabel(const QString& token) {
+    if (token == "None") return "—";
+    if (token == "SOUTH") return "Юг";
+    if (token == "EAST") return "Восток";
+    if (token == "NORTH") return "Север";
+    if (token == "WEST") return "Запад";
+    if (token.startsWith("DPAD_")) return token.mid(5);
+    return token;
+}
+}
+
 LauncherController::LauncherController(QString gameDir, ExpectedHashes hashes, QObject* parent)
     : QObject(parent), dir(QDir::cleanPath(std::move(gameDir))), configFile(QDir(dir).filePath("Drakengard.ini")), expected(std::move(hashes)), game(this), pad(this) {
     connect(&watcher, &QFutureWatcher<VerificationResult>::finished, this, [this] {
@@ -34,7 +65,53 @@ LauncherController::LauncherController(QString gameDir, ExpectedHashes hashes, Q
     });
     connect(&game, &Launcher::errorOccurred, this, [this](const QString& e) { finishLaunchError(e); });
     connect(&pad, &drakengard::GamepadInput::statusChanged, this, &LauncherController::gamepadStatusChanged);
-    connect(&pad, &drakengard::GamepadInput::actionTriggered, this, [this](auto action) { if (!gameActive()) emit gamepadAction(static_cast<int>(action)); });
+    connect(&pad, &drakengard::GamepadInput::rawStateChanged, this, &LauncherController::gamepadRawChanged);
+    connect(&pad, &drakengard::GamepadInput::rawStateChanged, this, [this] {
+        handlePadRawState(pad.pressedTokens());
+    });
+    connect(&pad, &drakengard::GamepadInput::rawButtonPressed, this, [this](const QString& token) {
+        handlePadRawButton(token, pad.pressedTokens());
+    });
+    connect(&pad, &drakengard::GamepadInput::actionTriggered, this, [this](auto action) {
+        if (!gameActive() && !suppressPadNavigation && !(captureActive && captureType == "pad"))
+            emit gamepadAction(static_cast<int>(action));
+    });
+    const auto controlsPath = QDir(dir).filePath("config/controls.ini");
+    QFile controlsFile(controlsPath);
+    controlsFileExisted = QFileInfo::exists(controlsPath);
+    if (controlsFileExisted) {
+        if (!controlsFile.open(QIODevice::ReadOnly)) {
+            controlsIOError = true;
+            controlError = "Не удалось прочитать config/controls.ini.";
+        } else {
+            controlsOriginalBytes = controlsFile.readAll();
+            if (controlsFile.error() != QFileDevice::NoError) {
+                controlsIOError = true;
+                controlsOriginalBytes.clear();
+                controlError = "Не удалось прочитать config/controls.ini.";
+            } else {
+                controls = drakengard::ControlSettings::parse(
+                    std::string(controlsOriginalBytes.constData(), static_cast<std::size_t>(controlsOriginalBytes.size())));
+            }
+        }
+    }
+    if (!controls.profiles.contains("default"))
+        controls.profiles.emplace("default", drakengard::ControlSettings::defaults().activeProfile());
+    if (!controls.profiles.contains(controls.active)) controls.active = "default";
+    savedControls = controls;
+    QFile volumeFile(QDir(dir).filePath("volume.txt"));
+    if (volumeFile.open(QIODevice::ReadOnly)) {
+        bool ok = false;
+        const int value = QString::fromUtf8(volumeFile.readAll()).trimmed().toInt(&ok);
+        gameVolume = ok && value >= 0 && value <= 100 ? value : 5;
+    }
+    QSettings audioSettings(QDir(dir).filePath("config/launcher.ini"), QSettings::IniFormat);
+    const int remembered = audioSettings.value("audio/lastVolume", gameVolume > 0 ? gameVolume : 5).toInt();
+    lastNonZeroVolume = remembered > 0 && remembered <= 100 ? remembered : 5;
+    if (gameVolume > 0) {
+        lastNonZeroVolume = gameVolume;
+        persistLastVolume(gameVolume);
+    }
     validConfig = GameConfig::read(configFile, &config, &errorConfig);
     if (validConfig) {
         iso=GameConfig::resolvePath(dir,config.iso()); bios=GameConfig::resolvePath(dir,config.bios()); mec=GameConfig::resolvePath(dir,config.mec());
@@ -96,6 +173,7 @@ void LauncherController::startVerification() {
     }));
 }
 void LauncherController::setSelection(QString* target,const QString& path) {
+    if (gameActive()) { launchErr="Пути нельзя менять во время игры."; emit statusChanged(); return; }
     if (path.isEmpty() || path.contains('\n') || path.contains('\r') || path.contains(QChar(0))) { launchErr="Путь не должен быть пустым или содержать перевод строки."; emit statusChanged(); return; }
     const QString selected=GameConfig::resolvePath(dir,path);
     if (*target == selected) return;
@@ -104,6 +182,7 @@ void LauncherController::setSelection(QString* target,const QString& path) {
 }
 void LauncherController::setIsoPath(const QString& p) { setSelection(&iso,p); }
 void LauncherController::setBiosPath(const QString& p) {
+    if (gameActive()) { launchErr="Пути нельзя менять во время игры."; emit statusChanged(); return; }
     if (p.isEmpty() || p.contains('\n') || p.contains('\r') || p.contains(QChar(0))) { launchErr="Путь не должен быть пустым или содержать перевод строки."; emit statusChanged(); return; }
     const QString selected=GameConfig::resolvePath(dir,p);
     const QString found=discoverMec(selected);
@@ -113,8 +192,15 @@ void LauncherController::setBiosPath(const QString& p) {
     launchErr.clear(); emit selectionChanged(); emit statusChanged(); verifyAsync();
 }
 void LauncherController::setMecPath(const QString& p) { setSelection(&mec,p); }
-void LauncherController::verifyNow() { if (!verifying && !watcher.isRunning()) verifyAsync(); }
+void LauncherController::verifyNow() {
+    if (gameActive()) { launchErr="Проверку нельзя запускать во время игры."; emit statusChanged(); return; }
+    if (!verifying && !watcher.isRunning()) verifyAsync();
+}
 bool LauncherController::saveConfig() {
+    if (gameActive()) { launchErr="Настройки нельзя сохранять во время игры."; emit statusChanged(); return false; }
+    return writeConfigNow();
+}
+bool LauncherController::writeConfigNow() {
     if (!expected.complete() || !ready() || !isDirty) return false;
     QString error;
     if (!config.writeVerified(configFile,iso,bios,expected.bios,mec,expected.mec,&error)) { launchErr=error; emit statusChanged(); return false; }
@@ -170,7 +256,7 @@ void LauncherController::startGameAfterVerification() {
     if (!launchAfter || !launching || game.isRunning()) return;
     launchAfter=false;
     if (isDirty) {
-        if (!saveConfig()) {
+        if (!writeConfigNow()) {
             finishLaunchError(launchErr.isEmpty()?"Не удалось сохранить проверенный профиль.":launchErr);
             return;
         }
@@ -220,6 +306,7 @@ void LauncherController::cancelLaunchIntent() {
     emit gameRunningChanged();
 }
 void LauncherController::openBrowser(const QString& mode,const QString& start) {
+    if (gameActive()) { launchErr="Выбор файлов недоступен во время игры."; emit statusChanged(); return; }
     if (mode!="iso"&&mode!="bios"&&mode!="mec") return;
     pickerMode=mode; pickerOpen=true; QString selected=start;
     if (selected.isEmpty()) selected=mode=="iso"?iso:mode=="bios"?bios:mec;
@@ -272,11 +359,296 @@ void LauncherController::browserUp() {
 void LauncherController::browserSetPath(const QString& p) { if (p.contains('\n')||p.contains('\r')||p.contains(QChar(0))) {pickerError="Некорректный путь.";emit browserChanged();return;} if (QFileInfo(p).isDir()) pickerPath=QDir::cleanPath(p); else {pickerError="Папка не найдена.";emit browserChanged();return;} refreshBrowser(); }
 void LauncherController::browserCancel(){pickerOpen=false;emit browserChanged();}
 void LauncherController::browserRefresh(){refreshBrowser();}
+QStringList LauncherController::controlProfiles() const {
+    QStringList names;
+    for (const auto& [name, profile] : controls.profiles) { Q_UNUSED(profile); names.push_back(QString::fromStdString(name)); }
+    return names;
+}
+QString LauncherController::activeControlProfile() const { return QString::fromStdString(controls.active); }
+int LauncherController::controlDevice() const { return controls.activeProfile().device; }
+QStringList LauncherController::controlConflicts() const {
+    QStringList all;
+    for (const auto& [name, profile] : controls.profiles) {
+        auto copy = controls;
+        copy.active = name;
+        for (const auto& conflict : copy.findConflicts())
+            all.push_back(QString::fromStdString(name) + ": " + QString::fromStdString(conflict));
+    }
+    return all;
+}
+QVariantList LauncherController::controlBindings() const {
+    QVariantList rows;
+    const auto& profile = controls.activeProfile();
+    const QStringList labels{
+        "Выбор", "L3", "R3", "Старт", "Вверх", "Вправо", "Вниз", "Влево",
+        "L2", "R2", "L1", "R1", "Треугольник", "Круг", "Крест", "Квадрат",
+        "Левый стик X−", "Левый стик X+", "Левый стик Y−", "Левый стик Y+",
+        "Правый стик X−", "Правый стик X+", "Правый стик Y−", "Правый стик Y+"
+    };
+    for (int i = 0; i < 24; ++i) {
+        const drakengard::Binding& binding = i < 16 ? profile.buttons[static_cast<std::size_t>(i)]
+            : profile.directions[static_cast<std::size_t>((i - 16) / 2)][static_cast<std::size_t>((i - 16) % 2)];
+        const QString key = QString::fromUtf8(drakengard::controlKeyName(binding.key).data(),
+                                               static_cast<qsizetype>(drakengard::controlKeyName(binding.key).size()));
+        const QString padToken = QString::fromUtf8(drakengard::padTokenName(binding.pad).data(),
+                                                    static_cast<qsizetype>(drakengard::padTokenName(binding.pad).size()));
+        rows.push_back(QVariantMap{
+            {"id", i < 16 ? "button:" + QString::number(i) : "axis:" + QString::number((i - 16) / 2) + ":" + QString::number((i - 16) % 2)},
+            {"label", labels[i]}, {"keyToken", key}, {"keyLabel", keyLabel(key)},
+            {"padToken", padToken}, {"padLabel", padLabel(padToken)}
+        });
+    }
+    return rows;
+}
+QVariantList LauncherController::controlAxes() const {
+    QVariantList rows;
+    static const QStringList labels{"Левый стик X", "Левый стик Y", "Правый стик X", "Правый стик Y"};
+    const auto& profile = controls.activeProfile();
+    for (int i = 0; i < 4; ++i) {
+        const auto& axis = profile.axes[static_cast<std::size_t>(i)];
+        rows.push_back(QVariantMap{{"index", i}, {"label", labels[i]}, {"deadzone", axis.deadzone},
+                                   {"sensitivity", axis.sensitivity}, {"invert", axis.invert}});
+    }
+    return rows;
+}
+void LauncherController::selectControlProfile(const QString& name) {
+    const auto it = controls.profiles.find(name.toStdString());
+    if (it == controls.profiles.end() || controls.active == name.toStdString()) return;
+    controls.active = name.toStdString();
+    captureActive = false; captureType.clear(); captureId.clear(); controlError.clear();
+    controlsDirtyState = controls.serialize() != savedControls.serialize();
+    emit controlsChanged();
+}
+void LauncherController::createControlProfile() {
+    int number = 1;
+    QString name;
+    do { name = "profile" + QString::number(number++); } while (controls.profiles.contains(name.toStdString()));
+    controls.profiles.emplace(name.toStdString(), controls.profiles.contains("default")
+        ? controls.profiles.at("default") : drakengard::ControlSettings::defaults().activeProfile());
+    controls.active = name.toStdString();
+    controlsDirtyState = true; controlError.clear(); captureActive = false;
+    emit controlsChanged();
+}
+void LauncherController::deleteControlProfile(const QString& name) {
+    if (name == "default" || !controls.profiles.contains(name.toStdString())) {
+        controlError = "Профиль по умолчанию нельзя удалить.";
+        emit controlsChanged();
+        return;
+    }
+    controls.profiles.erase(name.toStdString());
+    if (controls.active == name.toStdString()) controls.active = "default";
+    controlsDirtyState = controls.serialize() != savedControls.serialize();
+    controlError.clear(); captureActive = false; captureType.clear(); captureId.clear();
+    emit controlsChanged();
+}
+void LauncherController::resetControlProfile() {
+    auto defaults = drakengard::ControlSettings::defaults();
+    controls.profiles[controls.active] = defaults.activeProfile();
+    controlsDirtyState = controls.serialize() != savedControls.serialize();
+    controlError.clear(); captureActive = false; captureType.clear(); captureId.clear();
+    emit controlsChanged();
+}
+void LauncherController::setControlDevice(int device) {
+    if (device < 0 || device > 3) { controlError = "Устройство должно быть от 1 до 4."; emit controlsChanged(); return; }
+    controls.profiles[controls.active].device = device;
+    controlsDirtyState = controls.serialize() != savedControls.serialize();
+    controlError.clear(); emit controlsChanged();
+}
+void LauncherController::startCapture(const QString& bindingId, const QString& kind) {
+    const auto parts = bindingId.split(':');
+    bool valid = (parts.size() == 2 && parts[0] == "button" && parts[1].toInt() >= 0 && parts[1].toInt() < 16) ||
+                 (parts.size() == 3 && parts[0] == "axis" && parts[1].toInt() >= 0 && parts[1].toInt() < 4 &&
+                  parts[2].toInt() >= 0 && parts[2].toInt() < 2);
+    if (!valid || (kind != "key" && kind != "pad")) { controlError = "Не удалось начать переназначение."; emit controlsChanged(); return; }
+    deferredPadToken.clear();
+    captureActive = true; captureId = bindingId; captureType = kind; controlError.clear();
+    emit controlsChanged();
+}
+void LauncherController::captureKey(int qtKey) {
+    if (!captureActive || captureType != "key") return;
+    if (qtKey == Qt::Key_Shift || qtKey == Qt::Key_Control || qtKey == Qt::Key_Alt || qtKey == Qt::Key_Meta) {
+        controlError = "Клавиши-модификаторы пока не поддерживаются.";
+        emit controlsChanged();
+        return;
+    }
+    using K = drakengard::ControlKey;
+    K key = K::None;
+    if (qtKey >= Qt::Key_A && qtKey <= Qt::Key_Z) key = static_cast<K>(static_cast<int>(K::A) + qtKey - Qt::Key_A);
+    else if (qtKey >= Qt::Key_0 && qtKey <= Qt::Key_9) key = static_cast<K>(static_cast<int>(K::Num0) + qtKey - Qt::Key_0);
+    else switch (qtKey) {
+    case Qt::Key_Up: key=K::Up; break; case Qt::Key_Down: key=K::Down; break;
+    case Qt::Key_Left: key=K::Left; break; case Qt::Key_Right: key=K::Right; break;
+    case Qt::Key_Return: case Qt::Key_Enter: key=K::Enter; break; case Qt::Key_Backspace: key=K::Backspace; break;
+    case Qt::Key_Tab: key=K::Tab; break; case Qt::Key_Space: key=K::Space; break; case Qt::Key_Escape: key=K::Escape; break;
+    case Qt::Key_F1: key=K::F1; break; case Qt::Key_F2: key=K::F2; break; case Qt::Key_F3: key=K::F3; break;
+    case Qt::Key_F4: key=K::F4; break; case Qt::Key_F5: key=K::F5; break; case Qt::Key_F6: key=K::F6; break;
+    case Qt::Key_F7: key=K::F7; break; case Qt::Key_F8: key=K::F8; break; case Qt::Key_F9: key=K::F9; break;
+    case Qt::Key_F10: key=K::F10; break; case Qt::Key_F11: key=K::F11; break; case Qt::Key_F12: key=K::F12; break;
+    case Qt::Key_Insert: key=K::Insert; break; case Qt::Key_Delete: key=K::Delete; break;
+    case Qt::Key_Home: key=K::Home; break; case Qt::Key_End: key=K::End; break;
+    case Qt::Key_PageUp: key=K::PageUp; break; case Qt::Key_PageDown: key=K::PageDown; break;
+    case Qt::Key_Minus: key=K::Minus; break; case Qt::Key_Equal: key=K::Equal; break;
+    case Qt::Key_BracketLeft: key=K::LeftBracket; break; case Qt::Key_BracketRight: key=K::RightBracket; break;
+    case Qt::Key_Backslash: key=K::Backslash; break; case Qt::Key_Semicolon: key=K::Semicolon; break;
+    case Qt::Key_Apostrophe: key=K::Apostrophe; break; case Qt::Key_Comma: key=K::Comma; break;
+    case Qt::Key_Period: key=K::Period; break; case Qt::Key_Slash: key=K::Slash; break; case Qt::Key_QuoteLeft: key=K::Grave; break;
+    default: break;
+    }
+    if (key == K::None) { controlError = "Эта клавиша не поддерживается."; emit controlsChanged(); return; }
+    const auto parts = captureId.split(':');
+    drakengard::Binding* binding = parts[0] == "button"
+        ? &controls.profiles[controls.active].buttons[static_cast<std::size_t>(parts[1].toInt())]
+        : &controls.profiles[controls.active].directions[static_cast<std::size_t>(parts[1].toInt())][static_cast<std::size_t>(parts[2].toInt())];
+    binding->key = key;
+    captureActive = false; captureType.clear(); captureId.clear(); controlError.clear();
+    controlsDirtyState = controls.serialize() != savedControls.serialize();
+    emit controlsChanged();
+}
+void LauncherController::capturePadToken(const QString& token) {
+    if (!captureActive || captureType != "pad") return;
+    const auto parsed = drakengard::parsePadToken(token.toStdString());
+    if (parsed == drakengard::PadToken::None || parsed == drakengard::PadToken::Count) {
+        controlError = "Кнопка геймпада не распознана."; emit controlsChanged(); return;
+    }
+    const auto parts = captureId.split(':');
+    drakengard::Binding* binding = parts[0] == "button"
+        ? &controls.profiles[controls.active].buttons[static_cast<std::size_t>(parts[1].toInt())]
+        : &controls.profiles[controls.active].directions[static_cast<std::size_t>(parts[1].toInt())][static_cast<std::size_t>(parts[2].toInt())];
+    binding->pad = parsed;
+    deferredPadToken.clear();
+    captureActive = false; captureType.clear(); captureId.clear(); controlError.clear();
+    controlsDirtyState = controls.serialize() != savedControls.serialize();
+    emit controlsChanged();
+}
+void LauncherController::cancelCapture() {
+    if (!captureActive) return;
+    deferredPadToken.clear();
+    captureActive = false; captureType.clear(); captureId.clear(); controlError.clear();
+    emit controlsChanged();
+}
+void LauncherController::handlePadRawButton(const QString& token, const QStringList& pressed) {
+    if (!captureActive || captureType != "pad") return;
+    if (token == "START" || token == "SELECT") {
+        if (deferredPadToken.isEmpty()) deferredPadToken = token;
+        return;
+    }
+    deferredPadToken.clear();
+    capturePadToken(token);
+    suppressPadNavigation = !pressed.isEmpty();
+}
+void LauncherController::handlePadRawState(const QStringList& pressed) {
+    if (captureActive && captureType == "pad" && !deferredPadToken.isEmpty()) {
+        if (pressed.contains("START") && pressed.contains("SELECT")) {
+            deferredPadToken.clear();
+            cancelCapture();
+            suppressPadNavigation = true;
+        } else if (!pressed.contains(deferredPadToken)) {
+            const auto token = deferredPadToken;
+            deferredPadToken.clear();
+            capturePadToken(token);
+            suppressPadNavigation = !pressed.isEmpty();
+        }
+    }
+    if (suppressPadNavigation && pressed.isEmpty()) suppressPadNavigation = false;
+}
+void LauncherController::adjustAxisDeadzone(int axis, bool up) {
+    if (axis < 0 || axis >= 4) return;
+    auto& value = controls.profiles[controls.active].axes[static_cast<std::size_t>(axis)].deadzone;
+    value = std::clamp(std::round((value + (up ? 0.05 : -0.05)) * 100.0) / 100.0, 0.0, 1.0);
+    controlsDirtyState = controls.serialize() != savedControls.serialize(); emit controlsChanged();
+}
+void LauncherController::adjustAxisSensitivity(int axis, bool up) {
+    if (axis < 0 || axis >= 4) return;
+    auto& value = controls.profiles[controls.active].axes[static_cast<std::size_t>(axis)].sensitivity;
+    value = std::clamp(std::round((value + (up ? 0.1 : -0.1)) * 10.0) / 10.0, 0.1, 4.0);
+    controlsDirtyState = controls.serialize() != savedControls.serialize(); emit controlsChanged();
+}
+void LauncherController::setAxisInvert(int axis, bool invert) {
+    if (axis < 0 || axis >= 4) return;
+    controls.profiles[controls.active].axes[static_cast<std::size_t>(axis)].invert = invert;
+    controlsDirtyState = controls.serialize() != savedControls.serialize(); emit controlsChanged();
+}
+bool LauncherController::saveControls() {
+    if (gameActive()) { controlError = "Нельзя сохранять управление во время игры."; emit controlsChanged(); return false; }
+    if (controlsIOError) { controlError = "Не удалось прочитать config/controls.ini; сохранение заблокировано."; emit controlsChanged(); return false; }
+    if (!controlConflicts().isEmpty()) { controlError = "Устраните конфликты назначений перед сохранением."; emit controlsChanged(); return false; }
+    if (!controls.validate().empty()) { controlError = "Настройки управления не прошли проверку."; emit controlsChanged(); return false; }
+    const QString path = QDir(dir).filePath("config/controls.ini");
+    if (controlsFileExisted) {
+        QFile current(path);
+        if (!current.open(QIODevice::ReadOnly) || current.readAll() != controlsOriginalBytes ||
+            current.error() != QFileDevice::NoError) {
+            controlError = "config/controls.ini изменён на диске; перезагрузите настройки.";
+            emit controlsChanged();
+            return false;
+        }
+    } else if (QFileInfo::exists(path)) {
+        controlError = "config/controls.ini изменён на диске; перезагрузите настройки.";
+        emit controlsChanged();
+        return false;
+    }
+    if (!QDir().mkpath(QFileInfo(path).absolutePath())) { controlError = "Не удалось создать папку config."; emit controlsChanged(); return false; }
+    QSaveFile file(path);
+    file.setDirectWriteFallback(false);
+    const auto data = QByteArray::fromStdString(controls.serialize());
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
+        controlError = "Не удалось атомарно сохранить controls.ini."; emit controlsChanged(); return false;
+    }
+    controlsOriginalBytes = data;
+    controlsFileExisted = true;
+    controlsIOError = false;
+    savedControls = controls; controlsDirtyState = false; controlError.clear(); status = "Управление сохранено.";
+    emit controlsChanged(); emit statusChanged(); return true;
+}
+void LauncherController::setVolume(int value) {
+    if (gameActive()) { audioErrorText = "Громкость нельзя менять во время игры."; emit audioChanged(); return; }
+    value = std::clamp(value, 0, 100);
+    if (value > 0 && !persistLastVolume(value)) { emit audioChanged(); return; }
+    const int old = gameVolume;
+    const QString path = QDir(dir).filePath("volume.txt");
+    QSaveFile file(path);
+    file.setDirectWriteFallback(false);
+    const auto bytes = QByteArray::number(value) + "\n";
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+        gameVolume = old;
+        if (value > 0) persistLastVolume(lastNonZeroVolume);
+        audioErrorText = "Не удалось атомарно сохранить volume.txt.";
+        emit audioChanged();
+        return;
+    }
+    gameVolume = value;
+    if (value > 0) lastNonZeroVolume = value;
+    audioErrorText.clear(); emit audioChanged();
+}
+void LauncherController::setMuted(bool value) {
+    if (gameActive()) { audioErrorText = "Громкость нельзя менять во время игры."; emit audioChanged(); return; }
+    if (value == muted()) return;
+    if (value && !persistLastVolume(lastNonZeroVolume > 0 ? lastNonZeroVolume : 5)) { emit audioChanged(); return; }
+    setVolume(value ? 0 : (lastNonZeroVolume > 0 ? lastNonZeroVolume : 5));
+}
+bool LauncherController::persistLastVolume(int value) {
+    if (!QDir().mkpath(QDir(dir).filePath("config"))) {
+        audioErrorText = "Не удалось создать папку config для громкости.";
+        return false;
+    }
+    QSettings settings(QDir(dir).filePath("config/launcher.ini"), QSettings::IniFormat);
+    settings.setValue("audio/lastVolume", value);
+    settings.sync();
+    if (settings.status() != QSettings::NoError) {
+        audioErrorText = "Не удалось сохранить последнюю громкость.";
+        return false;
+    }
+    audioErrorText.clear();
+    return true;
+}
 void LauncherController::saveUiGeometry(int w,int h){
     if (!QDir(dir).mkpath("config")) { launchErr="Не удалось создать папку config для настроек интерфейса."; emit statusChanged(); return; }
     QSettings s(QDir(dir).filePath("config/launcher.ini"),QSettings::IniFormat);s.setValue("window/width",w);s.setValue("window/height",h);s.sync();
     if (s.status()!=QSettings::NoError) { launchErr="Не удалось сохранить размер окна."; emit statusChanged(); }
 }
 QVariantList LauncherController::loadUiGeometry()const{QSettings s(QDir(dir).filePath("config/launcher.ini"),QSettings::IniFormat);return {s.value("window/width",1280),s.value("window/height",800)};}
-void LauncherController::triggerGamepadAction(int a){if (!gameActive()) emit gamepadAction(a);}
+void LauncherController::triggerGamepadAction(int a){
+    if (!gameActive() && !suppressPadNavigation && !(captureActive && captureType == "pad"))
+        emit gamepadAction(a);
+}
 }

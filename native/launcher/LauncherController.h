@@ -2,12 +2,16 @@
 #include "GameConfig.h"
 #include "Launcher.h"
 #include "Verification.h"
+#include "ControlSettings.h"
 #include "input/GamepadInput.h"
 #include <QObject>
 #include <QFutureWatcher>
 #include <QByteArray>
+#include <QStringList>
 #include <QVariantList>
 #include <QSettings>
+
+class UiSmokeTest;
 
 namespace launcher {
 class LauncherController : public QObject {
@@ -34,6 +38,25 @@ class LauncherController : public QObject {
     Q_PROPERTY(QVariantList browserEntries READ browserEntries NOTIFY browserChanged)
     Q_PROPERTY(QString browserError READ browserError NOTIFY browserChanged)
     Q_PROPERTY(bool browserAtRoots READ browserAtRoots NOTIFY browserChanged)
+    Q_PROPERTY(QStringList controlProfiles READ controlProfiles NOTIFY controlsChanged)
+    Q_PROPERTY(QString activeControlProfile READ activeControlProfile NOTIFY controlsChanged)
+    Q_PROPERTY(int controlDevice READ controlDevice NOTIFY controlsChanged)
+    Q_PROPERTY(bool controlsDirty READ controlsDirty NOTIFY controlsChanged)
+    Q_PROPERTY(QStringList controlConflicts READ controlConflicts NOTIFY controlsChanged)
+    Q_PROPERTY(QString controlsError READ controlsError NOTIFY controlsChanged)
+    Q_PROPERTY(QVariantList controlBindings READ controlBindings NOTIFY controlsChanged)
+    Q_PROPERTY(QVariantList controlAxes READ controlAxes NOTIFY controlsChanged)
+    Q_PROPERTY(bool capturing READ capturing NOTIFY controlsChanged)
+    Q_PROPERTY(QString captureKind READ captureKind NOTIFY controlsChanged)
+    Q_PROPERTY(QString captureBindingId READ captureBindingId NOTIFY controlsChanged)
+    Q_PROPERTY(QStringList gamepadPressedTokens READ gamepadPressedTokens NOTIFY gamepadRawChanged)
+    Q_PROPERTY(double gamepadLeftX READ gamepadLeftX NOTIFY gamepadRawChanged)
+    Q_PROPERTY(double gamepadLeftY READ gamepadLeftY NOTIFY gamepadRawChanged)
+    Q_PROPERTY(double gamepadRightX READ gamepadRightX NOTIFY gamepadRawChanged)
+    Q_PROPERTY(double gamepadRightY READ gamepadRightY NOTIFY gamepadRawChanged)
+    Q_PROPERTY(int volume READ volume NOTIFY audioChanged)
+    Q_PROPERTY(bool muted READ muted NOTIFY audioChanged)
+    Q_PROPERTY(QString audioError READ audioError NOTIFY audioChanged)
 public:
     explicit LauncherController(QString gameDir, ExpectedHashes expected = defaultExpectedHashes(), QObject* parent = nullptr);
     QString gameDir() const { return dir; }
@@ -58,6 +81,25 @@ public:
     QVariantList browserEntries() const { return entries; }
     QString browserError() const { return pickerError; }
     bool browserAtRoots() const { return roots; }
+    QStringList controlProfiles() const;
+    QString activeControlProfile() const;
+    int controlDevice() const;
+    bool controlsDirty() const { return controlsDirtyState; }
+    QStringList controlConflicts() const;
+    QString controlsError() const { return controlError; }
+    QVariantList controlBindings() const;
+    QVariantList controlAxes() const;
+    bool capturing() const { return captureActive; }
+    QString captureKind() const { return captureType; }
+    QString captureBindingId() const { return captureId; }
+    QStringList gamepadPressedTokens() const { return pad.pressedTokens(); }
+    double gamepadLeftX() const { return pad.leftX(); }
+    double gamepadLeftY() const { return pad.leftY(); }
+    double gamepadRightX() const { return pad.rightX(); }
+    double gamepadRightY() const { return pad.rightY(); }
+    int volume() const { return gameVolume; }
+    bool muted() const { return gameVolume == 0; }
+    QString audioError() const { return audioErrorText; }
     Q_INVOKABLE void setIsoPath(const QString& path);
     Q_INVOKABLE void setBiosPath(const QString& path);
     Q_INVOKABLE void setMecPath(const QString& path);
@@ -73,6 +115,21 @@ public:
     Q_INVOKABLE void saveUiGeometry(int w, int h);
     Q_INVOKABLE QVariantList loadUiGeometry() const;
     Q_INVOKABLE void triggerGamepadAction(int action);
+    Q_INVOKABLE void selectControlProfile(const QString& name);
+    Q_INVOKABLE void createControlProfile();
+    Q_INVOKABLE void deleteControlProfile(const QString& name);
+    Q_INVOKABLE void resetControlProfile();
+    Q_INVOKABLE void setControlDevice(int device);
+    Q_INVOKABLE void startCapture(const QString& bindingId, const QString& kind);
+    Q_INVOKABLE void captureKey(int qtKey);
+    Q_INVOKABLE void capturePadToken(const QString& token);
+    Q_INVOKABLE void cancelCapture();
+    Q_INVOKABLE void adjustAxisDeadzone(int axis, bool up);
+    Q_INVOKABLE void adjustAxisSensitivity(int axis, bool up);
+    Q_INVOKABLE void setAxisInvert(int axis, bool invert);
+    Q_INVOKABLE bool saveControls();
+    Q_INVOKABLE void setVolume(int value);
+    Q_INVOKABLE void setMuted(bool muted);
 signals:
     void configChanged();
     void selectionChanged();
@@ -86,9 +143,16 @@ signals:
     void gamepadAction(int action);
     void saved();
     void browserChanged();
+    void controlsChanged();
+    void gamepadRawChanged();
+    void audioChanged();
 private:
+    friend class ::UiSmokeTest; // Lets UI tests drive raw token transitions without hardware.
+    void handlePadRawButton(const QString& token, const QStringList& pressed);
+    void handlePadRawState(const QStringList& pressed);
     void verifyAsync();
     void startVerification();
+    bool writeConfigNow();
     void showCheckingRows();
     void applyVerification(const VerificationResult& result);
     void finishLaunchError(const QString& message);
@@ -96,8 +160,19 @@ private:
     void cancelLaunchIntent();
     void refreshBrowser();
     void setSelection(QString* target, const QString& path);
+    bool persistLastVolume(int value);
     QString dir, configFile, iso, bios, mec, savedIso, savedBios, savedMec;
     QByteArray launchConfigSnapshot;
+    drakengard::ControlSettings controls = drakengard::ControlSettings::defaults();
+    drakengard::ControlSettings savedControls = drakengard::ControlSettings::defaults();
+    bool controlsDirtyState = false;
+    bool controlsFileExisted = false, controlsIOError = false, suppressPadNavigation = false;
+    QString deferredPadToken;
+    QByteArray controlsOriginalBytes;
+    QString controlError, captureType, captureId;
+    bool captureActive = false;
+    int gameVolume = 5, lastNonZeroVolume = 5;
+    QString audioErrorText;
     ExpectedHashes expected;
     GameConfig config;
     bool validConfig = false, verifying = false, pending = false, isDirty = false;
