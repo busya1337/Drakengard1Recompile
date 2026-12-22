@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <numbers>
+#include <type_traits>
 
 namespace drakengard {
 // H.262 tables B.12/B.13. Code bits are left aligned; no bits are consumed here.
@@ -64,6 +65,47 @@ inline IpuAcCode decodeIpuIntraAc(uint32_t bits) {
     return {};
 }
 
+// H.262 B.9, grouped by length and ascending prefix.
+inline IpuVlcResult ipuBlockPattern(uint32_t bits) {
+    constexpr uint8_t masks[]{60,32,16,8,4,62,2,61,1,56,52,44,28,40,20,48,12,
+        63,3,36,24,34,18,10,6,33,17,9,5,
+        58,54,46,30,57,53,45,29,38,26,37,25,43,23,51,15,42,22,50,14,41,21,49,13,35,19,11,7,
+        0,39,27,59,55,47,31};
+    constexpr unsigned first[]{7,10,8,12,16,4,1}, offset[]{0,1,5,17,21,29,57,64};
+    for (unsigned i=0;i<7;++i) {
+        const auto n=(bits>>(29-i))-first[i];
+        if(n<offset[i+1]-offset[i]) return {masks[offset[i]+n],3+i};
+    }
+    return {};
+}
+
+// H.262 B.14 table zero. The first non-intra coefficient has a one-bit prefix.
+inline IpuAcCode ipuResidualCode(uint32_t bits, bool first) {
+    if(first && (bits>>31)) return {0,1,1};
+    if((bits>>30)==2) return {0,0,2,true,false};
+    if((bits>>26)==1) return {0,0,6,false,true};
+    struct Pair {unsigned char run,level;};
+    constexpr Pair pairs[]{
+        {0,1},{1,1},{0,2},{2,1},{0,3},{4,1},{3,1},
+        {7,1},{6,1},{1,2},{5,1},{2,2},{9,1},{0,4},{8,1},
+        {13,1},{0,6},{12,1},{11,1},{3,2},{1,3},{0,5},{10,1},
+        {16,1},{5,2},{0,7},{2,3},{1,4},{15,1},{14,1},{4,2},
+        {0,11},{8,2},{4,3},{0,10},{2,4},{7,2},{21,1},{20,1},
+        {0,9},{19,1},{18,1},{1,5},{3,3},{0,8},{6,2},{17,1},
+        {10,2},{9,2},{5,3},{3,4},{2,5},{1,7},{1,6},{0,15},{0,14},{0,13},{0,12},
+        {26,1},{25,1},{24,1},{23,1},{22,1}};
+    constexpr unsigned widths[]{2,3,4,5,6,7,8,10,12,13};
+    constexpr unsigned low[]{3,3,4,5,4,4,32,8,16,16}, start[]{0,1,2,4,7,11,15,23,31,47,63};
+    for(unsigned i=0;i<10;++i) {
+        const auto n=(bits>>(32-widths[i]))-low[i];
+        if(n<start[i+1]-start[i]){
+            const auto code=pairs[start[i]+n];
+            return {code.run,code.level,widths[i]};
+        }
+    }
+    return (bits>>16)>=16 && (bits>>16)<128 ? decodeIpuIntraAc(bits) : IpuAcCode{};
+}
+
 inline unsigned ipuZigzag(unsigned index) {
     unsigned at=0;
     for (unsigned diagonal=0;diagonal<15;++diagonal) {
@@ -87,7 +129,8 @@ inline unsigned ipuQuantizerScale(unsigned code,bool nonlinear) {
 // Original separable mathematical inverse DCT. Q20 cosine basis, 64-bit sums,
 // one rounding at the end; no emulator butterfly/permutation implementation.
 // This is a functional transform, not a claim of bit-exact PS2 IDCT rounding.
-inline std::array<uint8_t,64> ipuInverseDct(const std::array<int16_t,64>& coefficients) {
+template<bool residual=false>
+inline auto ipuInverseDct(const std::array<int16_t,64>& coefficients) {
     static const auto basis=[] {
         std::array<std::array<int32_t,8>,8> values{};
         for (unsigned x=0;x<8;++x) for (unsigned u=0;u<8;++u)
@@ -98,14 +141,15 @@ inline std::array<uint8_t,64> ipuInverseDct(const std::array<int16_t,64>& coeffi
     std::array<std::array<int64_t,8>,8> rows{};
     for (unsigned v=0;v<8;++v) for (unsigned x=0;x<8;++x)
         for (unsigned u=0;u<8;++u) rows[v][x]+=int64_t(coefficients[v*8+u])*basis[x][u];
-    std::array<uint8_t,64> samples{};
+    using Pixel=std::conditional_t<residual,int16_t,uint8_t>;
+    std::array<Pixel,64> samples{};
     constexpr int64_t divisor=int64_t(1)<<42;
     for (unsigned y=0;y<8;++y) for (unsigned x=0;x<8;++x) {
         int64_t sum=0;
         for (unsigned v=0;v<8;++v) sum+=rows[v][x]*basis[y][v];
         const auto rounded=(sum+divisor/2)>=0?(sum+divisor/2)/divisor:
             -(-(sum+divisor/2)+divisor-1)/divisor;
-        samples[y*8+x]=static_cast<uint8_t>(std::clamp<int64_t>(rounded,0,255));
+        samples[y*8+x]=static_cast<Pixel>(std::clamp<int64_t>(rounded,residual?-256:0,255));
     }
     return samples;
 }

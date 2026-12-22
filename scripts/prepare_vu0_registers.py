@@ -1,11 +1,11 @@
 """Prepare private compiler units with discarded VF0 writes and guarded SUBs."""
+from local_fingerprints import expected
 import argparse
 import hashlib
 from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
-ELF_SHA256 = "065a94591d295bb936a8dca92e722c3bd72cd05848c7274b26d572b0f782e918"
 GRID_UNIT = "fn_002408DC_0x2408dc.cpp"
 MARKER = "// Prepared macro-VU register semantics v1."
 DISCARD = "drakengard::discardVu0Write"
@@ -71,7 +71,7 @@ def prepare_source(text, name):
 
 def prepare(source, output, elf):
     # Verify before reading generated guest units or writing any output.
-    if hashlib.sha256(elf.read_bytes()).hexdigest() != ELF_SHA256:
+    if hashlib.sha256(elf.read_bytes()).hexdigest() != expected("elf"):
         raise ValueError("Unsupported input ELF SHA-256")
     source, output = source.resolve(), output.resolve()
     if (not output.is_relative_to(ROOT / "build") or output == source
@@ -104,7 +104,7 @@ def main(argv=None):
     parser.add_argument("output", type=Path)
     parser.add_argument("--input-complete", action="store_true")
     parser.add_argument("--source", type=Path, default=ROOT / "generated/lift-011")
-    parser.add_argument("--input", type=Path, default=ROOT / "work/extracted-001/SLES_523.22")
+    parser.add_argument("--input", type=Path, default=ROOT / "work/local_input/boot.elf")
     args = parser.parse_args(argv)
     if not args.input_complete:
         parser.error("Confirm original inputs are complete with --input-complete")

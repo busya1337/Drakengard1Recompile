@@ -1,7 +1,8 @@
+include("${CMAKE_CURRENT_LIST_DIR}/local_fingerprints.cmake")
 # Original opt-in observation in build-local compiler units; inputs stay read-only.
 function(drakengard_prepare_player_probe source_variable)
-    file(SHA256 "${REPO_ROOT}/work/extracted-001/SLES_523.22" player_elf_hash)
-    if(NOT player_elf_hash STREQUAL "065a94591d295bb936a8dca92e722c3bd72cd05848c7274b26d572b0f782e918")
+    file(SHA256 "${REPO_ROOT}/work/local_input/boot.elf" player_elf_hash)
+    if(NOT player_elf_hash STREQUAL "${drakengard_expected_elf}")
         message(FATAL_ERROR "Player entry observations require verified Europe ELF")
     endif()
     configure_file("${REPO_ROOT}/native/runner/ee_player_probe.h"

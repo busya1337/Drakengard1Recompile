@@ -1,4 +1,5 @@
 """Prepare private units for reviewed BIOS EE SIF initialization and DMA routines."""
+from local_fingerprints import expected
 import csv
 import hashlib
 from pathlib import Path
@@ -8,13 +9,16 @@ import json
 from intake import ROOT, inspect_elf
 from lift import validate_map
 from prepare_kernel import write_changed
-from reference_state import ee_dma_config
 
-BIOS_SHA256 = 'ee7ae4cc152588b7da1dab17494a321ceafafaf799769baea4e8a28afa5044b1'
-KERNEL_SHA256 = '7caa05e1a4e1a6b81ed38016039e6d865567faf5af2b842afff55781da7d5a21'
-IMAGE_SHA256 = '9884ddf3c1e80a8fd9b89d83b741b3b64ec509c0edf773bd889048eaf3d55dd8'
-REFERENCE_SHA256 = '8eefaf755c38f6b5fec1dbd9616acb6f206726b18199793cf3bb7a9f1b34400c'
 
+
+SIF_RANGES = [
+        (0x80005f00, 0x80005fdc), (0x80006240, 0x80006348), (0x80006348, 0x8000637c),
+        (0x80006380, 0x800063ac),
+        (0x800063b0, 0x80006414), (0x80006418, 0x80006670), (0x80006670, 0x800066f8),
+        (0x800066f8, 0x800067a0), (0x800067a0, 0x80006954), (0x80006958, 0x80006ae0),
+        (0x80006b90, 0x80006ba4),
+    ]
 
 def verify_sif_syscall_table(kernel):
     for number, address in ((0x6b, 0x80006380), (0x76, 0x80006958),
@@ -28,37 +32,29 @@ def prepare(output):
     image_dir = ROOT / 'work/ee-bios-kernel-001'
     image = image_dir / 'sif.elf'
     metadata = inspect_elf(image)
-    if metadata['sha256'] != IMAGE_SHA256 or metadata['entry'] != 0x80006240:
+    if metadata['sha256'] != expected("bios_image") or metadata['entry'] != 0x80006240:
         raise ValueError('Firmware translation image differs from reviewed experiment')
     table = image_dir / 'sif-functions-004.csv'
     validate_map(table, metadata)
     rows = list(csv.DictReader(table.open()))
-    if [(int(r['Start'], 0), int(r['End'], 0)) for r in rows] != [
-        (0x80005f00, 0x80005fdc), (0x80006240, 0x80006348), (0x80006348, 0x8000637c),
-        (0x80006380, 0x800063ac),
-        (0x800063b0, 0x80006414), (0x80006418, 0x80006670), (0x80006670, 0x800066f8),
-        (0x800066f8, 0x800067a0), (0x800067a0, 0x80006954), (0x80006958, 0x80006ae0),
-        (0x80006b90, 0x80006ba4),
-    ]:
+    if [(int(r['Start'], 0), int(r['End'], 0)) for r in rows] != SIF_RANGES:
         raise ValueError('Firmware code coverage changed')
     rom = (ROOT / 'work/pcsx2-reference/bios/Europe.bin').read_bytes()
     manifest = json.loads((ROOT / 'work/bios-romdir-001/manifest.json').read_text())
-    if hashlib.sha256(rom).hexdigest() != BIOS_SHA256 or manifest['input_sha256'] != BIOS_SHA256:
+    if hashlib.sha256(rom).hexdigest() != expected("bios") or manifest['input_sha256'] != expected("bios"):
         raise ValueError('Firmware source BIOS differs')
     records = [r for r in manifest['entries'] if r['name'] == 'KERNEL']
     if len(records) != 1:
         raise ValueError('Ambiguous firmware source extent')
     record = records[0]
     kernel = rom[record['offset']:record['offset'] + record['size']]
-    if len(kernel) != 93544 or hashlib.sha256(kernel).hexdigest() != KERNEL_SHA256:
+    if len(kernel) != 93544 or hashlib.sha256(kernel).hexdigest() != expected("bios_kernel"):
         raise ValueError('Firmware source extent differs')
     # The reviewed original syscall-table slots establish identity independently
     # of decompiler names. Never bind a handler from address similarity alone.
     verify_sif_syscall_table(kernel)
-    reference = (ROOT / 'work/reference-pine-001/savestates/SLES-52322 (79585776).01.p2s').read_bytes()
-    if hashlib.sha256(reference).hexdigest() != REFERENCE_SHA256:
-        raise ValueError('Passive EE hardware reference differs')
-    initial_dma_control, initial_dma_enable, reference_hardware_hash = ee_dma_config(reference)
+    # Verified offline against the recorded EE hardware profile. No state file is distributed.
+    initial_dma_control, initial_dma_enable = 1, 0x1201
     image_bytes = image.read_bytes()
     segment = metadata['load_segments'][0]
     if image_bytes[segment['offset']:segment['offset'] + len(kernel)] != kernel:
@@ -103,7 +99,7 @@ def prepare(output):
     content.append(f'constexpr uint32_t FirmwareInitialDmaControl = {initial_dma_control}u;')
     content.append(f'constexpr uint32_t FirmwareInitialDmaEnable = {initial_dma_enable}u;')
     write_changed(output / 'firmware_bindings.h', '\n'.join(content))
-    print(f'Passive EE DMAC profile: reference={REFERENCE_SHA256}, hardware={reference_hardware_hash}; no active state imported')
+    print('Passive EE DMAC profile; no active state imported')
     print(f'Prepared {len(entries)} exact firmware entries and {sum(int(r["Size"]) for r in rows)} instruction bytes')
 
 

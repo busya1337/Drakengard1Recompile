@@ -65,7 +65,7 @@ class NativeStartupController(unittest.TestCase):
                     clock, seconds, calls, Path(folder))), \
                 patch.object(native_start.native_pad, "send", side_effect=lambda run, mask, hold:
                     self._send_report(Path(folder), calls, run, mask, hold)) as send:
-            directory = self.make_run(folder, log="запуск\r\n[diagnostic] frame=1800 pc=1\r\n".encode("utf-8"))
+            directory = self.make_run(folder, log="départ\r\n[diagnostic] frame=1800 pc=1\r\n".encode("utf-8"))
             self.assertTrue(native_start.advance_startup(1, after_frame=1800, timeout=5, attempts=3))
             self.assertEqual([entry[1] for entry in calls if entry[0] == "send"], [0xff7f, 0xbfff])
             self.assertEqual(send.call_count, 2)

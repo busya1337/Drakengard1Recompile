@@ -82,11 +82,11 @@ class Vu0RegistersTests(unittest.TestCase):
             unchanged = FUNCTION + "    ctx->vu0_vf[1] = ctx->vu0_vf[0];\n}\n"
             (source / "unchanged.cpp").write_text(unchanged, encoding="utf-8")
             output = root / "build/prepared"
-            with patch.object(vu, "ROOT", root):
+            with patch.object(vu, "ROOT", root), patch.object(vu, "expected", return_value="0" * 64):
                 with self.assertRaises(ValueError):
                     vu.prepare(source, output, elf)
                 self.assertFalse(output.exists())
-                with patch.object(vu, "ELF_SHA256", hashlib.sha256(elf.read_bytes()).hexdigest()):
+                with patch.object(vu, "expected", return_value=hashlib.sha256(elf.read_bytes()).hexdigest()):
                     self.assertEqual(vu.prepare(source, output, elf), (3, 2))
                     self.assertFalse((output / "unchanged.cpp").exists())
                     self.assertEqual((source / "unchanged.cpp").read_text(), unchanged)

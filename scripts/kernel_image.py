@@ -2,15 +2,15 @@
 
 This image is analysis input only. It is never loaded instead of the original ELF.
 """
+from local_fingerprints import expected
 import argparse
 import hashlib
 import json
 from pathlib import Path
 import struct
 from intake import ROOT, inspect_elf, fingerprint
-from lift import ELF_SHA256
 
-KERNEL_IMAGE_SHA256 = '11f5a7f8dfa209f87716e0ce6c70bfc24fa7fc5076b113e911666084298d302e'
+
 
 
 def translation_elf(regions, entry):
@@ -56,12 +56,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.input_complete:
         parser.error('--input-complete required')
-    elf = ROOT / 'work/extracted-001/SLES_523.22'
+    elf = ROOT / 'work/local_input/boot.elf'
     metadata = inspect_elf(elf)
-    if metadata['sha256'] != ELF_SHA256:
+    if metadata['sha256'] != expected("elf"):
         raise ValueError('Wrong Europe ELF')
     original = elf.read_bytes()
-    if hashlib.sha256(original).hexdigest() != ELF_SHA256:
+    if hashlib.sha256(original).hexdigest() != expected("elf"):
         raise ValueError('ELF changed during read')
     copies = [(0x0051BFA0, 0x80076000, 0x740), (0x0051C6E0, 0x00082000, 0x28),
               (0x0051C770, 0x80075000, 0x330)]
@@ -75,14 +75,14 @@ def main(argv=None):
         offset = segment['offset'] + source - segment['vaddr']
         regions.append((destination, original[offset:offset + size]))
     translated = translation_elf(regions, 0x80076000)
-    if hashlib.sha256(translated).hexdigest() != KERNEL_IMAGE_SHA256:
+    if hashlib.sha256(translated).hexdigest() != expected("kernel_image"):
         raise ValueError('Translation image differs from verified checkpoint')
     output = ROOT / 'work/kernel-image-002'
     output.mkdir(exist_ok=False)
     image = output / 'kernel.elf'
     image.write_bytes(translated)
     (output / 'provenance.json').write_text(json.dumps({
-        'source_sha256': ELF_SHA256, 'image': fingerprint(image),
+        'source_sha256': expected("elf"), 'image': fingerprint(image),
         'copies': copies, 'evidence': 'fn_00328748/fn_0032A560; native-run-005/007 prefix matches',
         'note': 'Private translation input; never replace the boot ELF'
     }, indent=2), encoding='utf-8')

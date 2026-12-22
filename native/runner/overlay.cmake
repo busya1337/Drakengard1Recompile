@@ -4,6 +4,15 @@ function(drakengard_configure_runner)
         message(FATAL_ERROR "Enable pinned PS2Recomp runtime targets first")
     endif()
     get_filename_component(REPO_ROOT "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../.." ABSOLUTE)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${REPO_ROOT}/work/fingerprints.json"
+        "${REPO_ROOT}/scripts/local_fingerprints.py")
+    execute_process(COMMAND "${Python3_EXECUTABLE}"
+        "${REPO_ROOT}/scripts/local_fingerprints.py" header RESULT_VARIABLE fingerprint_result)
+    if(NOT fingerprint_result EQUAL 0)
+        message(FATAL_ERROR "Enroll and review local fingerprints before configuring the runner")
+    endif()
     set(GENERATED_DIR "${REPO_ROOT}/generated/lift-011")
     if(NOT EXISTS "${GENERATED_DIR}/register_functions.cpp")
         message(FATAL_ERROR "Run the verified local lift first")
@@ -19,9 +28,9 @@ function(drakengard_configure_runner)
     file(GLOB guest_sources CONFIGURE_DEPENDS "${GENERATED_DIR}/*.cpp")
     drakengard_prepare_vu0_registers(guest_sources "${GENERATED_DIR}" "${CMAKE_BINARY_DIR}/guest_vu0")
     include("${REPO_ROOT}/native/runner/cmake/player_probe.cmake")
-    drakengard_prepare_player_probe(guest_sources)
+    # Optional trace probes require the upstream Ghidra boundaries.
     include("${REPO_ROOT}/native/runner/cmake/body_probe.cmake")
-    drakengard_prepare_body_probe(guest_sources)
+
     drakengard_correct_signed_branches(guest_sources "${CMAKE_BINARY_DIR}/guest_branches")
     if(MSVC)
         foreach(guest_unit IN LISTS guest_sources)
@@ -52,7 +61,7 @@ function(drakengard_configure_runner)
         "${REPO_ROOT}/scripts/prepare_kernel.py"
         "${REPO_ROOT}/scripts/prepare_firmware.py"
         "${REPO_ROOT}/scripts/reference_state.py")
-    set(kernel_units "${CMAKE_BINARY_DIR}/kernel_translation")
+    set(kernel_units "${CMAKE_BINARY_DIR}/kernel_translation_ru")
     execute_process(COMMAND "${Python3_EXECUTABLE}" "${REPO_ROOT}/scripts/prepare_kernel.py"
         "${kernel_units}" RESULT_VARIABLE kernel_result)
     if(NOT kernel_result EQUAL 0)
@@ -148,5 +157,13 @@ function(drakengard_configure_runner)
     set_source_files_properties("${vu_core}" "${vu_upper}" TARGET_DIRECTORY ps2_runtime PROPERTIES
         INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/vu")
     include("${REPO_ROOT}/native/runner/cmake/write_watch.cmake")
+    if(MINGW AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(drakengard_iop_engine PRIVATE "$<$<CONFIG:Release>:-O3>")
+        foreach(hot IN ITEMS private_scanout_GsCpuBackend.cpp private_sampled_GsFrontend.cpp
+                             private_extended_Runtime.cpp private_traced_Memory.cpp)
+            set_property(SOURCE "${CMAKE_BINARY_DIR}/${hot}" TARGET_DIRECTORY ps2_runtime
+                         APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-O3>")
+        endforeach()
+    endif()
 endfunction()
 cmake_language(DEFER CALL drakengard_configure_runner)

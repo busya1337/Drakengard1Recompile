@@ -3,7 +3,7 @@ function(drakengard_prepare_vu0_registers source_variable source_directory outpu
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(preparer "${REPO_ROOT}/scripts/prepare_vu0_registers.py")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        "${preparer}" "${REPO_ROOT}/work/extracted-001/SLES_523.22" ${${source_variable}})
+        "${preparer}" "${REPO_ROOT}/work/local_input/boot.elf" ${${source_variable}})
     execute_process(COMMAND "${Python3_EXECUTABLE}" "${preparer}"
         --input-complete --source "${source_directory}" "${output_directory}"
         RESULT_VARIABLE result)

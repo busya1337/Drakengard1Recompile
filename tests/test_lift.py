@@ -49,7 +49,7 @@ class LiftTests(unittest.TestCase):
     def test_native_rejects_wrong_elf_before_starting_process(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            elf = root / "work/extracted-001/SLES_523.22"
+            elf = root / "work/local_input/boot.elf"
             elf.parent.mkdir(parents=True)
             elf.write_bytes(elf_bytes())
             with patch.object(run_native, "ROOT", root), patch.object(

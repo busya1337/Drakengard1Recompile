@@ -1,6 +1,7 @@
+include("${CMAKE_CURRENT_LIST_DIR}/local_fingerprints.cmake")
 function(drakengard_prepare_body_probe source_variable)
-    file(SHA256 "${REPO_ROOT}/work/extracted-001/SLES_523.22" body_elf_hash)
-    if(NOT body_elf_hash STREQUAL "065a94591d295bb936a8dca92e722c3bd72cd05848c7274b26d572b0f782e918")
+    file(SHA256 "${REPO_ROOT}/work/local_input/boot.elf" body_elf_hash)
+    if(NOT body_elf_hash STREQUAL "${drakengard_expected_elf}")
         message(FATAL_ERROR "Body observations require verified Europe ELF")
     endif()
     configure_file("${REPO_ROOT}/native/runner/ee_body_probe.h"

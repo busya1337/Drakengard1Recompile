@@ -1,121 +1,74 @@
-<div align="center">
+# Drakengard PAL RU — experimental native Windows build
 
-# Drakengard for Windows
+This source fork of [k1gs/Drakengard1Recompile](https://github.com/k1gs/Drakengard1Recompile) targets Russian PAL SLES-52322 version 1.01. Support for other revisions is unconfirmed. This is an unofficial research project. No game image, firmware, generated guest code or saves are distributed.
 
-An unofficial Windows x64 port of the European PlayStation 2 release, built through static recompilation.
+## Current status
 
-[![Checks](https://github.com/k1gs/Drakengard1Recompile/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/k1gs/Drakengard1Recompile/actions/workflows/ci.yml?query=branch%3Amain)
-[![License: MIT](https://img.shields.io/badge/project_code-MIT-blue.svg)](LICENSE)
-![Target: Windows x64](https://img.shields.io/badge/target-Windows_x64-003791)
-![Region: Europe PAL](https://img.shields.io/badge/region-Europe_%C2%B7_PAL-6750A4)
-![Status: In development](https://img.shields.io/badge/status-in_development-D97706)
-
-[Project site](https://dod1.keggs.ru) · [Telegram channel](https://t.me/dodrecomp)
-
-[Progress](#progress) · [Screenshots](#chapter-i-screenshots) · [Getting started](#getting-started)
-
-</div>
-
-> **Chapter I runs on Windows.** You can move Caim and attack with a controller.
-> Combat tests have confirmed an infantry defeat and damage to a marked commander.
-> The frame rate remains below playable speed.
-> Sustained combat, uninterrupted audio, in-game saving and recovery still need testing.
-
-## The project
-
-The goal is to bring **Drakengard (PS2, Europe)** to PC through static recompilation,
-with explicit runtime support for the hardware and services its original code uses.
-Windows x64 is the initial host target. Linux portability is a later goal.
-
-The observed input is **SLES-52322 · version 1.00 · PAL**. Exact ISO and ELF fingerprints
-are recorded in local intake output; the serial alone does not establish
-revision or dump authenticity. Game-specific bindings require the verified ELF hash.
-
-## Progress
-
-| Area | Verified milestone | Remaining work |
+| Stage | Status | Remaining verification |
 | --- | --- | --- |
-| Input & toolchain | Read-only intake, pinned tools and local European ELF lift | Broader translation and runtime coverage |
-| EE ↔ IOP | Guest-owned reboot, two actual BOOTEND stores and SIF transfers | Broader device and service coverage |
-| Guest modules & input | Original IOP modules execute; SIO2 accepts ordinary button presses/releases and menu selections | Broader controller coverage and in-game validation |
-| Disc services | 226 CDVD transfers and 5,997,856 bytes read from the verified ISO | Validate later disc operations |
-| Graphics & gameplay | Main menu, prologue, Chapter I briefing, visible Caim/terrain/objects, actual analog movement and a Square-triggered melee attack animation after the opening script releases control | Verify a counted commander defeat and sustained combat at playable speed |
-| Audio, saves & recovery | Not yet verified | Verify these in actual gameplay |
+| Preparation | Local read-only input verification and experimental translation pipeline | Function discovery and translation coverage |
+| Runtime | Windows build and EE/IOP startup have been exercised | Runtime coverage and timing across later transitions |
+| Presentation | Title screen and Chapter 3 save loading observed in earlier tests | Mission transition, visual accuracy and sustained execution |
+| Graphics | Experimental OpenGL compute backend processes GS commands; raylib handles presentation | GS memory synchronization, textures, depth, blending, video and HUD |
+| Audio and input | Host audio and controller paths are implemented | Continuous audio and broader in-game input verification |
+| Saves | A copied card has loaded successfully | New save and subsequent reload on an isolated copy |
+| Checks | Current Python suite contains 79 tests | Full runtime and visual validation remain ongoing |
 
-At 3× internal resolution (1920 × 768), Chapter I averaged **3.91 FPS** in the
-opening (83 frames) and **3.51 FPS** on the battlefield (73 frames). CPU drawing
-averaged 74.47 ms per frame in the opening and 87.90 ms on the battlefield.
+The GPU path is experimental. GPU execution alone does not establish a performance improvement or visual equivalence. The title's latch counter counts buffer updates, including repeats, and does not measure game FPS. Stable 60 FPS and sustained gameplay are unverified.
 
-## Chapter I screenshots
+## Build locally
 
-![Caim with his sword drawn at the start of Chapter I](assets/screenshots/chapter-i-opening.png)
-
-*The opening battlefield, rendered at 3× internal resolution.*
-
-![Caim running past a boat on the battlefield](assets/screenshots/chapter-i-battlefield.png)
-
-*Crossing the battlefield using the analog stick, also at 3×.*
-
-![Caim fighting soldiers near the fort](assets/screenshots/chapter-i-melee.png)
-
-*Melee near the fort at 1× internal resolution. Later in this fight,
-a finisher reduced the marked commander's HP from 33 to 28.*
-
-### Earlier screenshots
-
-![Radar and an on-screen message](assets/screenshots/radar-and-message.png)
-
-*An early look at the radar and message overlay.*
-
-![Caim approaching soldiers in Chapter I](assets/screenshots/chapter-i-approach.png)
-
-*An early controller test shows Caim approaching a group of soldiers.*
-
-## Getting started
-
-The public checks need no game or BIOS. Install **Python 3.10+** and **Git**:
+Use a short ASCII path on Windows x64, an AVX2 CPU, Git, Python 3.12, LLVM-MinGW (UCRT x86_64), Ninja and CMake on PATH. Supply your own matching disc and European BIOS v2.00 with a four-byte MEC companion. CMake downloads third-party dependencies. Run these commands from the checkout in PowerShell.
 
 ```powershell
-python scripts/doctor.py
-python -m unittest discover -s tests -v
+git clone https://github.com/ran-j/PS2Recomp.git tools/ps2recomp
+git -C tools/ps2recomp checkout --detach eb8688b2fd191129f103a39543002c005b33409c
+python scripts/local_fingerprints.py enroll --iso "YOUR_ISO_PATH" --bios "YOUR_BIOS_PATH" --confirm-revision SLES-52322-1.01
+python scripts/build_pal.py "YOUR_ISO_PATH" "YOUR_BIOS_PATH" "YOUR_MEC_PATH"
+```
+
+Replace the three placeholders with the local paths to your disc image, BIOS and MEC companion, respectively.
+Verify the disc revision independently before enrollment. Local fingerprints check input consistency across builds and do not establish revision compatibility. Enrollment creates a private local manifest and refuses to overwrite an existing one.
+
+The local package lives in `out/Drakengard`. Keep it private. Launch `Drakengard.exe` with the ISO at its original path. The second line of `Drakengard.ini` points to the ISO.
+
+Press Enter during the intro and again at the title screen. The game stream starts at 5% volume. Set `volume.txt` to an integer from 0 to 100 before launch. Zero and automated controller tests keep the audio device closed. Audio may break up when the guest runs slowly.
+
+Controls include Enter for Start, WASD for movement, arrows for the D-pad and X/Z/C/V for Cross/Square/Circle/Triangle. Use a copy of an 8 MiB raw PS2 card (8,650,752 bytes including spare data) in `saves/Slot1.ps2` beside the executable. Keep backups and do not rely on this build for save progress. Never run two processes with the same writable card.
+
+## Graphics and measurement
+
+The default is the experimental GPU backend. The 16:9 camera and draw-distance adjustments are based on ElHecht's PAL widescreen patch. HUD and movies need separate verification.
+
+| Observation | Result | Conditions |
+| --- | --- | --- |
+| GPU5 card screen | 4.74 latches/s in one logged interval | RTX 4070 Ti, OpenGL compute backend, GPU5 build |
+| Subsequent GPU5 intervals | 4.68, 4.60 and 4.65 latches/s | Same run |
+| Public Python checks | 79 tests passed with Clang available after fingerprint changes | Local test environment |
+
+Latch rates include repeated frames and cannot establish unique FPS or simulation speed. Concurrent system load was not recorded. These intervals do not establish a controlled CPU/GPU comparison or a gameplay benchmark. Set `DRAKENGARD_PROFILE=1` to log wall times every 60 latches.
+
+## Settings
+
+The `volume.txt` file beside the executable accepts integers from 0 to 100 and defaults to 5. Zero keeps the audio device closed. The `gs-live-scale.txt` file defaults to 1. Its 2–4× replay settings apply to the explicit CPU reference backend selected with `DRAKENGARD_RENDERER=cpu`. They repeat commands and can be slow. The GPU backend does not use this scale setting.
+
+Keyboard controls include J/L and I/K for the right stick, Q/E for L1/R1, 1/3 for L2/R2 and Backspace for Select. A connected gamepad is also supported through the host input path.
+
+## Development
+
+Read [PROJECT_MAP.md](PROJECT_MAP.md) and [AGENTS.md](AGENTS.md) before investigating. Use the local Graphify graph in `graphify-out` when available and current. If it is stale or absent, inspect the source directly. Graphify output is generated locally and excluded from Git.
+
+Preparation lives in `scripts/build_pal.py`, `scripts/translate_pal.py` and related scripts. The runner overlays live in `native/runner/overlay.cmake` and `native/runner/cmake`. Fix generators or overlays so changes survive rebuilding.
+
+## Git workflow
+
+Use `main` for stable releases and `develop` for integration. Create feature branches from `develop` using `feature/<short-name>` and open a pull request back to `develop` for review. Create urgent fixes from `main` using `hotfix/<short-name>`. Review and merge hotfix pull requests into `main`, then merge the fix into `develop` as well. When integration is ready for release, open a pull request from `develop` to `main` for review.
+
+Run public checks without game inputs.
+
+```powershell
+python -m unittest discover -s tests
 python scripts/check_public_tree.py
 ```
 
-Standalone C++ service checks additionally require **CMake 3.21+** and a **C++20 compiler**.
-[CI](.github/workflows/ci.yml) tests the preparation tools and individual components on Windows and Linux.
-
-Running the game on Windows requires additional local setup and a copy of the European
-release. Keep the original disc image outside the repository. The fingerprint tool
-reports hashes for the files you supply.
-
-## Audio output
-
-The strict IOP path mixes SPU2 core0/core1 output and sends each completed stereo
-frame to a bounded 48 kHz PCM16 host stream. MMIX routing, direct volumes, FX
-handoff and dynamic output buffers have component coverage. Host underruns emit
-silence; overflow drops are counted without altering guest execution. Noise,
-volume sweeps and other unsupported device modes still stop explicitly.
-
-An optional device-only check in `native/audio_smoke` uses raylib and muted synthetic PCM
-to exercise the host audio device. Uninterrupted in-game audio still needs testing.
-
-## Contributing
-
-Focused work on device contracts, CPU behavior and synthetic tests is welcome.
-For runtime reports, include the tool revision, input fingerprint, first blocker and a reproducible
-procedure. Keep game data, BIOS, generated guest code, saves and raw traces out of issues and patches.
-
-Unsupported behavior stops explicitly. Changes should demonstrate the real operation and its
-failure cases before extending coverage.
-
-## Source-only & licensing
-
-This repository distributes original project source, synthetic tests, configuration templates
-and the project README, along with the screenshots shown above. It includes
-**no game inputs, BIOS, original executables or generated game code**. Supply your own
-local inputs; keep them in ignored directories.
-
-Original project code and documentation are licensed under [MIT](LICENSE). No upstream runtime
-or generated game code is vendored. Any future third-party integration needs its own license review.
-
-*Independent, unofficial research project. Not affiliated with the game's rights holders.*
+Before publication, review the diff. ISO, BIOS, extracted game files, generated code, saves and raw traces are private. Keep local inputs and derived data out of Git, including data under `generated`, `work`, `tools`, `build` and `out`. Keep upstream attribution and the [MIT license](LICENSE).

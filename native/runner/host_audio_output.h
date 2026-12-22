@@ -9,7 +9,7 @@ class HostAudioOutput {
     struct Impl;
     std::unique_ptr<Impl> impl;
 public:
-    HostAudioOutput();
+    explicit HostAudioOutput(float volume);
     ~HostAudioOutput();
     HostAudioOutput(const HostAudioOutput&)=delete;
     HostAudioOutput& operator=(const HostAudioOutput&)=delete;

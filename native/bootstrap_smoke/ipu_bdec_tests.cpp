@@ -52,6 +52,28 @@ void setup(EeIpu& ipu) {
     check(ipu.takeInterrupt());
     ipu.write(EeIpu::Control,0x01620000);
 }
+void testResidualPattern() {
+    for (unsigned sign: {0u,1u}) {
+        EeIpu ipu;
+        ipu.write(EeIpu::Command,0x58000000);
+        Qw matrix{}; matrix.fill(16);
+        for(unsigned i=0;i<4;i++) check(ipu.push(matrix));
+        check(ipu.takeInterrupt());
+        ipu.write(EeIpu::Control,0x02200000);
+        Stream s;
+        s.put(10,4); // only first luma block
+        s.put(1,1); s.put(sign,1); s.put(2,2);
+        s.put(0xabcdef01,32); feed(ipu,s);
+        ipu.write(EeIpu::Command,0x20080000);
+        const auto buf=drain(ipu);
+        check(buf.size()==768 && ipu.takeInterrupt());
+        check(((ipu.read(EeIpu::Control)>>8)&63)==32);
+        for(unsigned i=0;i<384;++i) {
+            const int sample=int16_t(buf[2*i]|(buf[2*i+1]<<8));
+            check(sample==((i<128 && i%16<8)?(sign?-3:3):0));
+        }
+    }
+}
 void testLayoutAndPredictors() {
     EeIpu ipu; setup(ipu);
     Stream s; s.macro({32,32,-64,64,-32,64}); s.put(0xabcdef01,32); feed(ipu,s);
@@ -164,6 +186,6 @@ void testSkipAndFieldDct() {
 }
 }
 int main() {
-    try { testLayoutAndPredictors(); testStarvationAndStartCode(); testScratchDma(); testAcPixelsAndPartialDma(); testSkipAndFieldDct(); std::cout<<"BDEC state/output regressions passed\n"; }
+    try { testResidualPattern(); testLayoutAndPredictors(); testStarvationAndStartCode(); testScratchDma(); testAcPixelsAndPartialDma(); testSkipAndFieldDct(); std::cout<<"BDEC state/output regressions passed\n"; }
     catch (const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }
 }

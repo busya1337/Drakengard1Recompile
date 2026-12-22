@@ -1,3 +1,4 @@
+#include "gs_gpu_context.h"
 #include "ps2_runtime.h"
 #include "verify_input.h"
 #include "iop_bridge.h"
@@ -12,7 +13,52 @@
 #include <iostream>
 #include <memory>
 
+#include <filesystem>
+#include <fstream>
+#include <array>
+#include <cstdlib>
+
 int main(int argc, char** argv) {
+    std::array<std::string,12> params;
+    std::array<char*,13> args{};
+    int volume = 0;
+    if (argc == 1) {
+        const auto base = std::filesystem::absolute(argv[0]).parent_path();
+        std::ifstream config(base / "Drakengard.ini");
+        params[0] = argv[0];
+        std::ifstream settings(base / "volume.txt");
+        int percent = 5;
+        if (!settings) volume = 5;
+        else if (settings >> percent && percent >= 0 && percent <= 100) volume = percent;
+        for (int i=1;i<=10;i++) {
+            if (!std::getline(config, params[i]) || params[i].empty()) {
+                std::cerr << "Missing or incomplete Drakengard.ini beside executable\n";
+                return 2;
+            }
+            if (i <= 2 || i%2 == 1)
+                params[i] = (base / params[i]).string();
+        }
+        params[11] = "--ee-firmware-entry";
+        for (int i=0;i<12;i++) args[i] = params[i].data();
+        argc=12;
+        argv=args.data();
+#ifdef _WIN32
+        auto card = base / "saves" / "Slot1.ps2";
+        if (!std::getenv("DRAKENGARD_READ_ONLY_MEMORY_CARD") &&
+            !std::getenv("DRAKENGARD_MEMORY_CARD") && std::filesystem::is_regular_file(card))
+            _wputenv_s(L"DRAKENGARD_MEMORY_CARD", card.c_str());
+        _putenv_s("DRAKENGARD_VIRTUAL_PAD","1");
+        _putenv_s("DRAKENGARD_IOP_VIDEO_EVENTS","1");
+        _putenv_s("DRAKENGARD_IOP_RUNTIME_BUDGET","1000000");
+        if (!std::getenv("DRAKENGARD_INTERNAL_SCALE"))
+            _putenv_s("DRAKENGARD_INTERNAL_SCALE","1");
+        if (!std::getenv("DRAKENGARD_CPU_GS_WORKER"))
+            _putenv_s("DRAKENGARD_CPU_GS_WORKER","1");
+        if (!std::getenv("DRAKENGARD_GS_DIRECT_TINY"))
+            _putenv_s("DRAKENGARD_GS_DIRECT_TINY","1");
+        std::cerr.unsetf(std::ios_base::unitbuf);
+#endif
+    }
     if ((argc != 2 && argc != 3 && argc != 11 && argc != 12) ||
         (argc == 12 && std::string(argv[11]) != "--ee-firmware-init" &&
                        std::string(argv[11]) != "--ee-firmware-entry")) {
@@ -71,11 +117,16 @@ int main(int argc, char** argv) {
         // window. Raylib otherwise blocks EndDrawing while iconified, including
         // guest-stop/error propagation. This changes host event waiting only.
         const bool controlled=configureHostPadWindow();
-        if (!runtime->initialize("Drakengard Europe - diagnostic runtime")) return 3;
-        // Local lifetime ends before runtime destroys the already-open device.
-        // Binding precedes firmware execution, so no strict SPU frame is polled
-        // or skipped between the mixer and the host queue.
-        if(argc>=11) diagnostics.audio=std::make_unique<drakengard::HostAudioOutput>();
+        if (!runtime->initialize("Drakengard PAL RU | experimental")) return 3;
+        drakengard::initializeRasterDevice();
+        if (volume && !controlled) {
+            try {
+                diagnostics.audio = std::make_unique<drakengard::HostAudioOutput>(volume / 100.0f);
+                std::cerr << "[pal-audio] volume=" << volume << std::endl;
+            } catch (const std::exception& e) {
+                std::cerr << "[pal-audio] disabled: " << e.what() << std::endl;
+            }
+        } else std::cerr << "[pal-audio] disabled" << std::endl;
         if (controlled) {
             finishHostPadWindowConfiguration();
             if (!hostPadWindowRunsAlways())

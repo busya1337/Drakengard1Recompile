@@ -1,4 +1,12 @@
 #include "verify_input.h"
+#if __has_include("../../work/fingerprints.h")
+#include "../../work/fingerprints.h"
+#else
+// Synthetic builds can compile without private inputs. Verification fails closed.
+inline constexpr char LocalElfSha256[] = "";
+inline constexpr char LocalIsoSha256[] = "";
+inline constexpr char LocalBiosSha256[] = "";
+#endif
 #include <array>
 #include <fstream>
 #include <string>
@@ -58,9 +66,9 @@ bool verifyFileSha256(const char* path, const char* expected) {
 }
 
 bool verifyEuropeElf(const char* path) {
-    return verifyHash(path, "065a94591d295bb936a8dca92e722c3bd72cd05848c7274b26d572b0f782e918");
+    return verifyHash(path, LocalElfSha256);
 }
 
 bool verifyEuropeIso(const char* path) {
-    return verifyHash(path, "73d3a3e7261ecfb134efbcf84c1b47278817e927dc62b5982f9bf95802be4706");
+    return verifyHash(path, LocalIsoSha256);
 }

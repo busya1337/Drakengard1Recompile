@@ -1,6 +1,5 @@
 # Private inputs and all derived game data
 /CURRENT_STATE.md
-/AGENTS.md
 /game/
 /private/
 /work/
@@ -48,3 +47,12 @@ SLPS_*
 
 # Keep progress/handoff documentation local, outside the public tree.
 /docs/
+
+*.mec
+*.nvm
+*.p2s
+Drakengard.ini
+*.iso.*
+
+# Generated Graphify cache and reports
+/graphify-out/

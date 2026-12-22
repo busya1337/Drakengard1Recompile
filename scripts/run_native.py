@@ -1,4 +1,5 @@
 """Bounded diagnostic native launch for the exact verified Europe ELF."""
+from local_fingerprints import expected
 import argparse
 import json
 import os
@@ -6,9 +7,8 @@ from pathlib import Path
 import subprocess
 import sys
 from intake import ROOT, fingerprint
-from lift import ELF_SHA256
 
-ISO_SHA256 = "73d3a3e7261ecfb134efbcf84c1b47278817e927dc62b5982f9bf95802be4706"
+
 
 
 def parse_int0(text):
@@ -40,7 +40,7 @@ def main(argv=None):
                         help="Optional 32-bit arm value for --ee-write-watch")
     parser.add_argument("--iop-runtime-millions", type=int, choices=(256, 512, 1024, 2048), default=256,
                         help="Finite post-reboot IOP budget in millions; larger presets require --ee-firmware-entry")
-    parser.add_argument("--disc", type=Path, default=ROOT / "game/Drakengard (Europe) (En,Fr,De,Es,It).iso")
+    parser.add_argument("--disc", type=Path, default=ROOT / "game/DRAKENGARD_RUS.iso")
     args = parser.parse_args(argv)
     if not args.input_complete:
         parser.error("--input-complete is required")
@@ -69,8 +69,8 @@ def main(argv=None):
         if not 0 <= args.ee_write_watch_arm_value <= 0xFFFFFFFF:
             parser.error("EE write watch arm value must be a 32-bit unsigned integer")
     try:
-        elf = ROOT / "work/extracted-001/SLES_523.22"
-        if fingerprint(elf)["sha256"] != ELF_SHA256:
+        elf = ROOT / "work/local_input/boot.elf"
+        if fingerprint(elf)["sha256"] != expected("elf"):
             raise ValueError("Wrong boot ELF SHA-256")
         disc = args.disc.resolve()
         if not disc.is_file():
@@ -79,7 +79,7 @@ def main(argv=None):
         executable = fingerprint(exe)
         run = ROOT / "work" / f"native-run-{args.run:03d}"
         run.mkdir(parents=True, exist_ok=False)
-        result = {"elf_sha256": ELF_SHA256, "disc_expected_sha256": ISO_SHA256, "executable": executable,
+        result = {"elf_sha256": expected("elf"), "disc_expected_sha256": expected("iso"), "executable": executable,
                   "timeout_seconds": args.seconds, "timed_out": False,
                   "iop_runtime_budget_millions": args.iop_runtime_millions,
                   "note": "Diagnostic execution only; no playable-port claim"}

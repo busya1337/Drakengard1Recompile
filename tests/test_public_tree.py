@@ -12,12 +12,21 @@ from check_public_tree import allowed_path, content_errors, REVIEWED_IMAGES
 
 class SourceOnlyPublicTree(unittest.TestCase):
     def test_documentation_and_former_image_exceptions_are_closed(self):
-        for name in ("AGENTS.md", "docs/NEXT_MODEL_PROMPT.md", "docs/CONTINUE.md",
+        for name in ("docs/NEXT_MODEL_PROMPT.md", "docs/CONTINUE.md",
                      "docs/images/native-frame-before.png",
                      "docs/images/native-frame-after.png", "docs/other.md"):
             with self.subTest(name=name):
                 self.assertFalse(allowed_path(name))
 
+    def test_only_approved_project_documents_and_skill_are_allowed(self):
+        for name in ("AGENTS.md", "PROJECT_MAP.md", ".agents/skills/graphify/SKILL.md"):
+            with self.subTest(name=name):
+                self.assertTrue(allowed_path(name))
+        for name in (".agents/skills/other/SKILL.md", ".agents/skills/graphify/other.md",
+                     "graphify-out/GRAPH_REPORT.md", "graphify-out/graph.json",
+                     "native/../graphify-out/report.txt"):
+            with self.subTest(name=name):
+                self.assertFalse(allowed_path(name))
     def test_binary_paths_and_text_disguises_remain_closed(self):
         for name in ("native/image.png", "docs/images/game.iso", "work/frame.png"):
             self.assertFalse(allowed_path(name))

@@ -5,9 +5,9 @@
 // Initial boot, at most one guest reboot, then one post-reboot runtime phase. Counters
 // stay monotonic; an idle loop or device poll cannot renew the deadline.
 class IopExecutionBudget {
-    uint32_t begin{}, end{PhaseLimit};
+    uint64_t begin{}, end{PhaseLimit};
     bool rebootAllowed{}, rebootStarted{}, runtimeStarted{};
-    uint32_t runtimeLimit{RuntimeLimit};
+    uint64_t runtimeLimit{RuntimeLimit};
     bool runtimeConfigured{};
 public:
     static constexpr uint32_t PhaseLimit = 8000000;
@@ -16,13 +16,13 @@ public:
     static constexpr uint32_t RuntimeLimit = 256000000;
     static constexpr uint32_t MaxRuntimeLimit = 2048000000;
     static_assert(MaxRuntimeLimit <= UINT32_MAX - 2u * PhaseLimit);
-    uint32_t deadline() const { return end; }
+    uint64_t deadline() const { return end; }
     bool inReboot() const { return rebootStarted && !runtimeStarted; }
     bool inRuntime() const { return runtimeStarted; }
-    void configureRuntimeLimit(uint32_t limit) {
+    void configureRuntimeLimit(uint64_t limit) {
         if (runtimeConfigured || rebootStarted || runtimeStarted)
             throw std::runtime_error("IOP runtime budget requires one configuration before reboot entry");
-        if (limit != RuntimeLimit && limit != 512000000 && limit != 1024000000 && limit != MaxRuntimeLimit)
+        if (limit != RuntimeLimit && limit != 512000000 && limit != 1024000000 && limit != MaxRuntimeLimit && limit != 1000000000000ULL)
             throw std::runtime_error("Unsupported finite IOP runtime budget");
         runtimeLimit = limit;
         runtimeConfigured=true;
@@ -46,6 +46,6 @@ public:
         if (!rebootStarted || runtimeStarted || retired <= begin || retired > end)
             throw std::runtime_error("IOP runtime budget requires a single completed guest reboot");
         runtimeStarted = true;
-        end = retired + runtimeLimit;
+        end = uint64_t(retired) + runtimeLimit;
     }
 };

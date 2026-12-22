@@ -1,4 +1,5 @@
 """Generate an unpatched local lift for the exact verified European ELF."""
+from local_fingerprints import expected
 import argparse
 import csv
 from pathlib import Path
@@ -7,7 +8,6 @@ import subprocess
 import sys
 from intake import fingerprint, inspect_elf, ROOT
 
-ELF_SHA256 = "065a94591d295bb936a8dca92e722c3bd72cd05848c7274b26d572b0f782e918"
 TOOL_COMMIT = "eb8688b2fd191129f103a39543002c005b33409c"
 
 
@@ -38,9 +38,9 @@ def validate_map(path, metadata):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-complete", action="store_true")
-    parser.add_argument("--input", type=Path, default=ROOT / "work/extracted-001/SLES_523.22")
+    parser.add_argument("--input", type=Path, default=ROOT / "work/local_input/boot.elf")
     parser.add_argument("--map", type=Path, default=ROOT / "work/functions-ghidra-002.csv")
-    parser.add_argument("--run-id", default="lift-002")
+    parser.add_argument("--run-id", default="lift-011")
     args = parser.parse_args(argv)
     if not args.input_complete:
         parser.error("--input-complete is required before touching the ELF")
@@ -48,7 +48,7 @@ def main(argv=None):
         parser.error("run-id must be lift-NNN")
     try:
         metadata = inspect_elf(args.input)
-        if metadata["sha256"] != ELF_SHA256:
+        if metadata["sha256"] != expected("elf"):
             raise ValueError("Wrong ELF SHA-256; game bindings are revision-specific")
         source = ROOT / "tools/ps2recomp"
         actual = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
@@ -79,7 +79,7 @@ def main(argv=None):
         with (run / "recompiler.log").open("x", encoding="utf-8") as log:
             result = subprocess.run([str(exe), str(config)], stdout=log,
                                     stderr=subprocess.STDOUT, timeout=300, cwd=ROOT)
-        if fingerprint(args.input)["sha256"] != ELF_SHA256:
+        if fingerprint(args.input)["sha256"] != expected("elf"):
             raise ValueError("ELF changed during lift")
         print(f"Recompiler exit {result.returncode}; local log: {run / 'recompiler.log'}")
         return result.returncode

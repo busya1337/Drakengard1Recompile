@@ -69,6 +69,7 @@ class SpuIdleVoices {
     }
     static uint16_t directGain(uint16_t raw) { return uint16_t(uint32_t(raw)*2); }
 public:
+    uint32_t quietCycles() const noexcept { return enabled ? 767u - fraction : 767u; }
     struct Access { uint32_t address,physical; uint16_t value,previous; bool write; };
     SpuIdleVoices() { cores[0].mmix=0xff0; cores[1].mmix=0xffc; }
     void enable(uint64_t modeledCycle,const SpuRamWritePort* memory=nullptr) {
@@ -184,6 +185,14 @@ public:
                 if (!voice.started) { captureVoice(0);continue; }
                 uint8_t flags{};
                 if ((core.masks[1]&bit) || !validBlock(voice.addresses[2],&flags)) {
+                    // A released voice can point into sample RAM reused by the next scene.
+                    // Preserve active-stream diagnostics and require a fresh key-on.
+                    if (!voice.envelope.phase && !voice.envelope.value && !(core.masks[1]&bit)) {
+                        voice.started = false;
+                        voice.output = voice.interpolated = 0;
+                        captureVoice(0);
+                        continue;
+                    }
                     std::cerr << "[spu-unsupported-stream] core=" << (&core-cores.data()) << " voice=" << n
                               << " phase=" << voice.envelope.phase << " env=" << voice.envelope.value
                               << " pitch=0x" << std::hex << voice.parameters[2]

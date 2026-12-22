@@ -7,7 +7,7 @@
 namespace drakengard {
 
 inline Rectangle fitGamePicture(float width, float height) {
-    constexpr float aspect = 4.0f / 3.0f;
+    constexpr float aspect = 16.0f / 9.0f;
     const float pictureWidth = std::min(width, height * aspect);
     const float pictureHeight = pictureWidth / aspect;
     return {(width - pictureWidth) * 0.5f, (height - pictureHeight) * 0.5f,

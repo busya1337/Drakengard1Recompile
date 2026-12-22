@@ -22,7 +22,8 @@ struct HostAudioOutput::Impl {
     bool loaded{},ownsCallback{},callbackInstalled{},sourceBound{};
     bool reportedProduction{};
     uint64_t nextNonzeroReport{1};
-    Impl() {
+    explicit Impl(float volume) {
+        if (!IsAudioDeviceReady()) InitAudioDevice();
         if(!IsAudioDeviceReady()) throw std::runtime_error("SPU host audio device is unavailable");
         try {
             stream=LoadAudioStream(HostAudioQueue<>::SampleRate,16,2);loaded=stream.buffer!=nullptr;
@@ -34,6 +35,7 @@ struct HostAudioOutput::Impl {
             SetAudioStreamCallback(stream,audioCallback);callbackInstalled=true;
             setCooperativeAudioSink([shared=queue](std::array<int32_t,2> pcm) noexcept { shared->push(pcm); });
             sourceBound=true;
+            SetAudioStreamVolume(stream, volume);
             PlayAudioStream(stream);
             if(!IsAudioStreamPlaying(stream)) throw std::runtime_error("Cannot start SPU host audio stream");
             std::cerr<<"[host-spu-audio] rate=48000 sample_bits=16 channels=2 capacity_frames=16384\n";
@@ -65,7 +67,7 @@ struct HostAudioOutput::Impl {
             <<" writes_after_close="<<s.closedWrites<<" pending_at_stop="<<s.pending<<'\n';
     }
 };
-HostAudioOutput::HostAudioOutput():impl(std::make_unique<Impl>()) {}
+HostAudioOutput::HostAudioOutput(float volume):impl(std::make_unique<Impl>(volume)) {}
 HostAudioOutput::~HostAudioOutput()=default;
 HostAudioQueue<>::Stats HostAudioOutput::stats() const noexcept {return impl->queue->stats();}
 void HostAudioOutput::reportProgress() {

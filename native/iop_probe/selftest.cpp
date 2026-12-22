@@ -77,6 +77,13 @@ int main() {
         if (extendedBudget.deadline()!=512001000 || !extendedBudget.inRuntime())
             throw std::runtime_error("Configured extended runtime budget lost its deadline");
         rejects([&] { extendedBudget.retiredRebootCompletion(2000); },"single completed guest reboot");
+        IopExecutionBudget playBudget;
+        playBudget.configureRuntimeLimit(1000000000000ULL);
+        playBudget.enableGuestReboot();
+        playBudget.retiredRebootEntry(100);
+        playBudget.retiredRebootCompletion(1000);
+        if (playBudget.deadline()!=1000000001000ULL)
+            throw std::runtime_error("Truncated 64-bit runtime deadline");
         IopExecutionBudget invalidBudget;
         rejects([&] { invalidBudget.configureRuntimeLimit(0); },"Unsupported finite");
         rejects([&] { invalidBudget.configureRuntimeLimit(1024000001); },"Unsupported finite");

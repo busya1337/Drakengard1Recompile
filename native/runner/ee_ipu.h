@@ -29,7 +29,7 @@ class EeIpu {
     bool cscConverted{};
     std::array<int16_t,64> coefficients{};
     std::array<int,3> predictors{};
-    enum class BlockStage { Dc, Ac, Output, Drain, Check, Prefix, Top };
+    enum class BlockStage { Pattern, Dc, Ac, Output, Drain, Check, Prefix, Top };
     BlockStage blockStage{BlockStage::Dc};
     bool startCode{};
     unsigned codedPattern{};
@@ -74,6 +74,21 @@ class EeIpu {
     void processBlock() {
         while (true) {
             uint32_t bits{};
+            const bool intra = command & 0x08000000u;
+            if(blockStage==BlockStage::Pattern) {
+                if(!peekWord(bits)) return;
+                const auto cbp=ipuBlockPattern(bits);
+                if(!cbp.length) throw std::runtime_error("Invalid BDEC coded block pattern");
+                advance(cbp.length);
+                codedPattern=cbp.value;
+                blockStage=BlockStage::Dc;
+            }
+            if(!intra && blockStage==BlockStage::Dc) {
+                while(blockNumber<6 && !(codedPattern & (32u>>blockNumber))) ++blockNumber;
+                if(blockNumber==6) {blockStage=BlockStage::Output;continue;}
+                coefficients={}; coefficientIndex=64;
+                blockStage=BlockStage::Ac;
+            }
             if (blockStage==BlockStage::Dc) {
                 if (!peekWord(bits)) return;
                 const auto dc=decodeIpuDcSize(bits,blockNumber>=4);
@@ -92,21 +107,25 @@ class EeIpu {
             }
             if (blockStage==BlockStage::Ac) {
                 if (!peekWord(bits)) return;
-                const auto ac=decodeIpuIntraAc(bits);
+                const auto ac=intra ? decodeIpuIntraAc(bits) : ipuResidualCode(bits,coefficientIndex==64);
                 if (!ac.length) throw std::runtime_error("Malformed BDEC AC prefix");
                 if (ac.end) {
                     advance(ac.length);
-                    const auto pixels=ipuInverseDct(coefficients);
+                    std::array<int16_t,64> pixels{};
+                    if(intra) {
+                        auto lumaPixels=ipuInverseDct(coefficients);
+                        std::copy(lumaPixels.begin(),lumaPixels.end(),pixels.begin());
+                    } else pixels=ipuInverseDct<true>(coefficients);
                     const bool luma=blockNumber<4;
                     const unsigned stride=luma?((command&0x02000000u)?32:16):8;
                     const unsigned base=luma?(blockNumber%2)*8+(blockNumber/2)*((command&0x02000000u)?16:128):
                         256+(blockNumber-4)*64;
                     for (unsigned y=0;y<8;++y) for (unsigned x=0;x<8;++x) {
                         const unsigned destination=(base+y*stride+x)*2;
-                        macroblock[destination]=pixels[y*8+x]; macroblock[destination+1]=0;
+                        macroblock[destination]=pixels[y*8+x]; macroblock[destination+1]=uint16_t(pixels[y*8+x])>>8;
                     }
                     if (++blockNumber<6) { blockStage=BlockStage::Dc; continue; }
-                    codedPattern=63; blockStage=BlockStage::Output; continue;
+                    if(intra) codedPattern=63; blockStage=BlockStage::Output; continue;
                 }
                 unsigned run=ac.run, consumed=ac.length+1;
                 int level=static_cast<int>(ac.level);
@@ -116,13 +135,14 @@ class EeIpu {
                     level=raw&2048?int(raw)-4096:int(raw); consumed=24;
                     if (!level || level==-2048) throw std::runtime_error("Forbidden MPEG2 BDEC escape level");
                 } else if ((bits>>(31-ac.length))&1) level=-level;
-                const unsigned next=coefficientIndex+run+1;
+                const unsigned next=coefficientIndex==64?run:coefficientIndex+run+1;
                 if (next>=64) throw std::runtime_error("BDEC coefficient run exceeds block");
                 const unsigned scale=ipuQuantizerScale((command>>16)&31,(configuration&0x00400000u)!=0);
                 const int product=level*int(scale)*int(matrices[0][next]);
                 // Normal VLC sign is applied after magnitude truncation. Escape
                 // levels use the IPU signed arithmetic shift, including negatives.
-                const int quantized=ac.escape?(product>=0?product/16:-((-product+15)/16)):product/16;
+                const int residual=(2*level+(level<0?-1:1))*int(scale)*int(matrices[1][next]);
+                const int quantized=!intra ? residual/32 : ac.escape?(product>=0?product/16:-((-product+15)/16)):product/16;
                 coefficients[ipuZigzag(next)]=static_cast<int16_t>(std::clamp(quantized,-2048,2047));
                 coefficientIndex=next; advance(consumed); continue;
             }
@@ -275,7 +295,7 @@ public:
             throw std::runtime_error("Unsupported IPU VDEC table: value="+std::to_string(value)+
                                      " CTRL="+std::to_string(read(Control))+
                                      " PCT="+std::to_string((configuration>>24)&7u));
-        if (opcode==2 && (!(value&0x08000000u) || (configuration&0x00900000u) || !(configuration&0x00200000u)))
+        if (opcode==2 && ((configuration&0x00900000u) || ((value&0x08000000u) && !(configuration&0x00200000u))))
             throw std::runtime_error("Unsupported BDEC mode (requires MPEG2 intra, IVF1, normal scan): value="+
                                      std::to_string(value)+" CTRL="+std::to_string(read(Control))+
                                      " PCT="+std::to_string((configuration>>24)&7u));
@@ -287,7 +307,9 @@ public:
         command=value; tablePosition=0; vlcDecoded=errorCode=startCode=false;
         if (opcode==2) {
             if (outputSize) throw std::runtime_error("BDEC replaced undrained output");
-            blockNumber=coefficientIndex=outputPosition=0; blockStage=BlockStage::Dc;
+            blockNumber=coefficientIndex=outputPosition=0;
+            blockStage=(value&0x08000000u)?BlockStage::Dc:BlockStage::Pattern;
+            macroblock.fill(0);
             if (value&0x04000000u) predictors.fill(128<<((configuration>>16)&3));
             top=0; topBusy=true;
         }

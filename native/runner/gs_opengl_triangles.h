@@ -785,7 +785,8 @@ ivec4 lerpTexels(ivec4 first, ivec4 last, int weight) {
 
 ivec4 sampleTexture(vec2 position, ivec2 size) {
     if (colorSourceLayout.w != 0) position *= float(colorSourceLayout.w);
-    if ((modes.w & 4) == 0)
+    // Preserve sprite, framebuffer and fixed-UV sampling. Filter perspective geometry.
+    if ((modes.w & 4) == 0 && (sprite != 0 || modes.z != 0 || colorSourceLayout.w != 0))
         return readTexel(ivec2(colorSourceLayout.w != 0 ? floor(position) : position), size);
     vec2 centered = position - 0.5;
     ivec2 origin = ivec2(floor(centered));

@@ -75,7 +75,7 @@ public:
         std::optional<SpuRamWritePort::Access> ramAccess;
     };
     IopDataBus(Memory& memory, const IopDevices& devices) : memory(memory), devices(devices) {}
-    Effects prepare(const Cpu& cpu, uint32_t instruction, uint32_t steps) {
+    Effects prepare(const Cpu& cpu, uint32_t instruction, uint64_t steps) {
         using ps2x::iop::detail::IopMemory;
         const auto& [hardware, cache, interrupts, dma, exceptions, cdvd, timers, rom, sif, sif0, pio, sio2, ramCode, cdvdDma, spdif, volumes, spuControl, voices, reverb, spuRam] = devices;
         const uint32_t opcode = instruction >> 26;

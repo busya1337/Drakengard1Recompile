@@ -563,6 +563,8 @@ drakengard_replace_pinned(graphics_clut_measured
 include("${CMAKE_CURRENT_LIST_DIR}/gs_p8_sprite.cmake")
 drakengard_prepare_p8_sprites(graphics_clut_measured)
 drakengard_fifo_backend(graphics_clut_measured)
+include("${CMAKE_CURRENT_LIST_DIR}/gpu_raster.cmake")
+drakengard_gpu_raster(graphics_clut_measured)
 file(CONFIGURE OUTPUT "${graphics_file}"
     CONTENT "#include \"caim_vif_trace.h\"\n#include \"gs_production_metrics.h\"\n#include \"gs_bilinear.h\"\n#include \"gs_scanout.h\"\n#include \"gs_vblank_capture.h\"\n#include \"gs_cpu_fastpath.h\"\n#include \"gs_cpu_rows.h\"\n#include \"gs_gouraud_uv.h\"\n#include \"capture/gs_color_diagnostic.h\"\n${graphics_clut_measured}" @ONLY)
 set_source_files_properties("${graphics_file}" TARGET_DIRECTORY ps2_runtime PROPERTIES

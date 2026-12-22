@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gs_gpu_context.h"
 #include "gs_opengl_triangles.h"
 #include "gs_scanout.h"
 #include "gs_vblank_capture.h"
@@ -16,11 +17,12 @@
 
 namespace drakengard {
 
-// Runs on the window thread. The CPU GS remains authoritative for guest VRAM
-// and provides the same scanout whenever a frame cannot be replayed.
+// Replay scaling is limited to the explicit CPU reference mode
+// because the primary compute backend already rasterizes the guest draws.
 class GsLivePresenter {
 public:
     GsLivePresenter() {
+        if (useGpuRaster()) return;
         const auto* requested = std::getenv("DRAKENGARD_INTERNAL_SCALE");
         if (!requested || !*requested || std::string_view(requested) == "1") return;
         const std::string_view value(requested);
@@ -41,7 +43,7 @@ public:
 
     void beforeLatch() {
         activeRows = 0;
-        if (!std::getenv("DRAKENGARD_GS_REPLAY_TICK") && ++checkTick % 5 == 0) {
+        if (!useGpuRaster() && !std::getenv("DRAKENGARD_GS_REPLAY_TICK") && ++checkTick % 5 == 0) {
             std::ifstream file("gs-live-scale.txt");
             if (!file.is_open()) file.open("../../gs-live-scale.txt");
             if (file.is_open()) {
@@ -68,6 +70,30 @@ public:
     }
 
     void afterLatch() {
+        if (!scale) {
+            if (std::getenv("DRAKENGARD_PROFILE")) measureNativePhases.store(true, std::memory_order_relaxed);
+            // UploadFrame calls this only when it has latched a fresh VBlank.
+            const auto now = std::chrono::steady_clock::now();
+            if (latches == 0) latchStart = now;
+            if (++latches == 61) {
+                const double elapsed = std::chrono::duration<double>(now - latchStart).count();
+                if (elapsed > 0) {
+                    const auto hz = std::to_string(60.0 / elapsed);
+                    SetWindowTitle(("Drakengard PAL RU | " + hz.substr(0,hz.find('.')+2) + " latches/s").c_str());
+                    std::cerr << "[pal-latch] rate=" << hz << std::endl;
+                    if (measureNativePhases.load(std::memory_order_relaxed)) {
+                        const NativePhaseSnapshot current{};
+                        std::cerr << "[pal-profile] seconds=" << elapsed
+                                  << " iop=" << (current.iop - lastPhases.iop) / 1e9
+                                  << " vif1=" << (current.vif1 - lastPhases.vif1) / 1e9
+                                  << " latch=" << (current.latch - lastPhases.latch) / 1e9 << std::endl;
+                        lastPhases = current;
+                    }
+                }
+                latches = 1;
+                latchStart = now;
+            }
+        } else latches = 0;
         if (!recording) return;
         auto frame = gsFrameReplayCapture.take();
         if (!frame) return;
@@ -174,6 +200,17 @@ public:
                 if (vif1Session) firstVif1 = lastVif1;
             }
             ++presented;
+            // Count distinct GS presentations only, regardless of UI refresh.
+            if (presented == 1) sampleStart = lastPresented;
+            if (presented > 1 && (presented - 1) % 60 == 0) {
+                const double elapsed = std::chrono::duration<double>(lastPresented - sampleStart).count();
+                if (elapsed > 0) {
+                    const auto fps = std::to_string(60.0 / elapsed);
+                    SetWindowTitle(("Drakengard PAL RU | " + fps.substr(0, fps.find('.') + 2) + " FPS").c_str());
+                    std::cerr << "[pal-present] 60 intervals, fps=" << fps << '\n';
+                }
+                sampleStart = lastPresented;
+            }
             presentedWideZ16Sprites += frameWideZ16Sprites;
             presentedDrawCommands += drawCount;
             totalOverlap.addCompletedFrame(currentOverlap);
@@ -304,6 +341,9 @@ private:
     std::string lastError;
     int scale{}, activeRows{};
     bool recording{};
+    std::chrono::steady_clock::time_point sampleStart{};
+    unsigned latches{};
+    std::chrono::steady_clock::time_point latchStart{};
     bool reportedDepth{};
     uint64_t tick{}, lastPresentedTick{}, presented{}, renderRejected{}, checkTick{}, dumpTick{};
     std::size_t drawCount{};

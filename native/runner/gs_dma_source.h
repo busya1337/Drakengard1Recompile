@@ -26,38 +26,41 @@ struct GsDmaSourceStore {
     std::array<GsDmaSource,8> queued{};
     size_t next{};
 };
-inline thread_local std::unique_ptr<GsDmaSourceStore> gsDmaSourceStore;
+inline std::unique_ptr<GsDmaSourceStore>& gsDmaSourceStore() {
+    static thread_local std::unique_ptr<GsDmaSourceStore> store;
+    return store;
+}
 inline thread_local const GsDmaSource* gsCurrentDmaSource{};
 inline thread_local uint32_t gsCurrentGifDataOffset{};
 inline void beginGsDmaSource(bool enabled,uint32_t tadr,uint32_t chcr) {
     if (!enabled) return;
-    if (!gsDmaSourceStore) gsDmaSourceStore=std::make_unique<GsDmaSourceStore>();
-    auto& b=gsDmaSourceStore->builder;
+    if (!gsDmaSourceStore()) gsDmaSourceStore()=std::make_unique<GsDmaSourceStore>();
+    auto& b=gsDmaSourceStore()->builder;
     b.active=true; b.overflow=false; b.count=0; b.bytes=0; b.tadr=tadr; b.chcr=chcr;
     b.cpu=gsDmaCpuContext;
 }
 inline void markGsDmaTag(uint32_t tag) {
-    if (gsDmaSourceStore) gsDmaSourceStore->builder.currentTag=tag;
+    if (gsDmaSourceStore()) gsDmaSourceStore()->builder.currentTag=tag;
 }
 inline void appendGsDmaSource(size_t offset,uint32_t source,uint32_t bytes,bool scratch) {
-    if (!gsDmaSourceStore) return;
-    auto& b=gsDmaSourceStore->builder;
+    if (!gsDmaSourceStore()) return;
+    auto& b=gsDmaSourceStore()->builder;
     if (!b.active) return;
     b.bytes=offset+bytes;
     if (b.count==b.spans.size() || offset>UINT32_MAX) { b.overflow=true; return; }
     b.spans[b.count++]={uint32_t(offset),source,bytes,b.currentTag,scratch};
 }
 inline void queueGsDmaSource(const void* key,size_t bytes) {
-    if (!gsDmaSourceStore) return;
-    auto& store=*gsDmaSourceStore; auto& b=store.builder;
+    if (!gsDmaSourceStore()) return;
+    auto& store=*gsDmaSourceStore(); auto& b=store.builder;
     if (!b.active) return;
     auto& slot=store.queued[store.next++%store.queued.size()];
     slot=b; slot.key=key; slot.bytes=bytes; b.active=false;
 }
 inline GsDmaSource* findGsDmaSource(const void* key,size_t bytes) {
-    if (!gsDmaSourceStore) return nullptr;
+    if (!gsDmaSourceStore()) return nullptr;
     GsDmaSource* result=nullptr;
-    for (auto& slot:gsDmaSourceStore->queued)
+    for (auto& slot:gsDmaSourceStore()->queued)
         if (slot.active && slot.key==key && slot.bytes==bytes) {
             if (result) return nullptr;
             result=&slot;

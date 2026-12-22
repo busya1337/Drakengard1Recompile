@@ -6,11 +6,11 @@
 #include "iop_diagnostics.h"
 #include "execution_budget.h"
 
-struct BareCallResult { uint32_t value{}, instructions{}; bool completed{true}; };
+struct BareCallResult { uint32_t value{}; uint64_t instructions{}; bool completed{true}; };
 struct BareCallState {
     ps2x::iop::detail::IopCpuState cpu;
     const ps2x::iop::detail::IopMemory* memory{};
-    uint32_t instructions{}, codeBegin{}, codeEnd{}, entry{}, gp{}, argument{};
+    uint64_t instructions{}; uint32_t codeBegin{}, codeEnd{}, entry{}, gp{}, argument{};
     IopExecutionBudget budget;
 };
 
@@ -44,7 +44,7 @@ inline BareCallResult bareCall(ps2x::iop::detail::IopMemory& memory, uint32_t en
                state.entry != entry || state.gp != gp || state.argument != argument) {
         throw std::runtime_error("IOP resume context changed its memory or call contract");
     }
-    const uint32_t sliceBegin = state.instructions;
+    const uint64_t sliceBegin = state.instructions;
     for (auto& steps = state.instructions; steps < state.budget.deadline() && steps - sliceBegin < sliceInstructions; ++steps) {
         if (cpu.pc == ReturnBoundary) return {cpu.gpr[2], steps};
         if ((state.budget.inReboot() || state.budget.inRuntime()) && steps % 1000000 == 0)
@@ -93,6 +93,30 @@ inline BareCallResult bareCall(ps2x::iop::detail::IopMemory& memory, uint32_t en
         const uint32_t previous = cpu.pc;
         const bool running = core.executeInstruction(cpu);
         bus.complete(cpu, effects);
+        // A retired NOP after a jump to itself leaves the R3000 at the same PC.
+        // Consume whole pairs only inside a quiet interval. Leave the next device
+        // edge to the regular path, including the first sample and every IRQ.
+        if (previous == 0xbba0u && cpu.pc == 0xbb9cu && instruction == 0 &&
+            running && !cpu.exception && !cpu.pendingLoad && !cpu.branchPending &&
+            !cpu.stopped && !cpu.yielded && state.budget.inRuntime() &&
+            devices.timers && devices.voices && interrupts && !interrupts->pending(memory) &&
+            memory.read32(cpu.pc) == 0x08002ee7u && memory.read32(previous) == 0 &&
+            (!(memory.read32(0x1f8010c8u) & 0x01000000u) ||
+                (devices.dma && devices.dma->spuWaitingForSample(0))) &&
+            (!(memory.read32(0x1f801508u) & 0x01000000u) ||
+                (devices.dma && devices.dma->spuWaitingForSample(1))) &&
+            !((memory.read32(0x1f8010b8u) | memory.read32(0x1f801548u) |
+               memory.read32(0x1f801558u)) & 0x01000000u)) {
+            const auto span = (std::min<uint64_t>)({state.budget.deadline() - steps - 1u,
+                sliceInstructions - (steps - sliceBegin) - 1u,
+                devices.timers->quietCycles(), devices.voices->quietCycles()}) & ~uint64_t{1};
+            if (span) {
+                if (devices.timers->advance(static_cast<uint32_t>(span)))
+                    throw std::runtime_error("Unexpected IOP timer edge during idle interval");
+                steps += span;
+                bus.complete(cpu, IopDataBus::Effects{});
+            }
+        }
         if (!cpu.exception && effects.bootEndRise && state.budget.inReboot() &&
             devices.sif->observedBootEnds() == 2) {
             state.budget.retiredRebootCompletion(steps + 1);

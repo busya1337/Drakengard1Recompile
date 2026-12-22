@@ -45,7 +45,7 @@ class KernelImageTests(unittest.TestCase):
     def test_wrong_elf_cannot_create_translation_image(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            elf = root / 'work/extracted-001/SLES_523.22'
+            elf = root / 'work/local_input/boot.elf'
             elf.parent.mkdir(parents=True)
             elf.write_bytes(elf_bytes())
             with patch.object(kernel_image, 'ROOT', root), self.assertRaises(ValueError):

@@ -2,6 +2,14 @@
 #include "sparse_dispatch.h"
 #include "iop_bridge.h"
 #include "verify_input.h"
+#if __has_include("../../work/fingerprints.h")
+#include "../../work/fingerprints.h"
+#else
+// Synthetic builds can compile without private inputs. Verification fails closed.
+inline constexpr char LocalElfSha256[] = "";
+inline constexpr char LocalIsoSha256[] = "";
+inline constexpr char LocalBiosSha256[] = "";
+#endif
 #include "strict_device_error.h"
 #include <algorithm>
 #include <cstring>
@@ -32,7 +40,7 @@ void verifyFirmwareInstructions(const uint8_t* ram, uint32_t address) {
             throw std::runtime_error("Firmware instruction bytes changed");
 }
 void runFirmwareInitialization(PS2Runtime& runtime, const char* path) {
-    if (!verifyFileSha256(path, "ee7ae4cc152588b7da1dab17494a321ceafafaf799769baea4e8a28afa5044b1"))
+    if (!verifyFileSha256(path, LocalBiosSha256))
         throw std::runtime_error("EE firmware requires the exact reviewed BIOS SHA-256");
     std::ifstream input(path, std::ios::binary);
     input.seekg(FirmwareRomOffset);

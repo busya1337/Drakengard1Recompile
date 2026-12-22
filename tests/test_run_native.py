@@ -22,8 +22,8 @@ class NativeLaunchGuards(unittest.TestCase):
                 disc.write_bytes(b"synthetic launcher fixture; never executed")
                 (root / "work").mkdir()
                 def fingerprint(path):
-                    return {"size": 1, "sha256": run_native.ELF_SHA256 if path.name == "SLES_523.22" else "0" * 64}
-                with patch.object(run_native, "ROOT", root), patch.object(run_native, "fingerprint", side_effect=fingerprint), \
+                    return {"size": 1, "sha256": "1" * 64 if path.name == "boot.elf" else "0" * 64}
+                with patch.object(run_native, "expected", return_value="1" * 64), patch.object(run_native, "ROOT", root), patch.object(run_native, "fingerprint", side_effect=fingerprint), \
                      patch.object(run_native.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as child, \
                      patch.dict(run_native.os.environ, {"DRAKENGARD_GS_METRICS_OUTPUT": "unrelated-existing-file"}), \
                      contextlib.redirect_stdout(io.StringIO()):

@@ -1,6 +1,14 @@
 #include "iop_boot.h"
 #include "native_phase_time.h"
 #include "verify_input.h"
+#if __has_include("../../work/fingerprints.h")
+#include "../../work/fingerprints.h"
+#else
+// Synthetic builds can compile without private inputs. Verification fails closed.
+inline constexpr char LocalElfSha256[] = "";
+inline constexpr char LocalIsoSha256[] = "";
+inline constexpr char LocalBiosSha256[] = "";
+#endif
 #include "bootstrap_session.h"
 #include "strict_device_error.h"
 #include <fstream>
@@ -37,7 +45,7 @@ struct IopBoot::Impl {
         auto bundle = checked(inputs.bundle, inputs.bundleHash, 512 * 1024);
         auto seed = checked(inputs.hardware, inputs.hardwareHash, 28);
         auto rom = checked(inputs.rom, inputs.romHash, 0x400000);
-        reviewedRom = inputs.romHash == "ee7ae4cc152588b7da1dab17494a321ceafafaf799769baea4e8a28afa5044b1";
+        reviewedRom = inputs.romHash == LocalBiosSha256;
         romPath = inputs.rom;
         auto mecha = checked(inputs.mecha, inputs.mechaHash, 4);
         if (mecha.size() != 4) throw std::runtime_error("Mecha profile must contain four bytes");
@@ -78,15 +86,15 @@ void IopBoot::enableEntryDevices() {
             (status.type() != std::filesystem::file_type::not_found))
             throw StrictDeviceError("Reference absent-ROM1 profile requires both ROM1 companions to be absent");
     }
-    uint32_t runtimeLimit = IopExecutionBudget::RuntimeLimit;
+    uint64_t runtimeLimit = IopExecutionBudget::RuntimeLimit;
     if (const char* value = std::getenv("DRAKENGARD_IOP_RUNTIME_BUDGET")) {
         uint32_t millions{};
         const std::string_view text(value);
         const auto parsed = std::from_chars(text.data(), text.data() + text.size(), millions);
         if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
-            (millions != 256 && millions != 512 && millions != 1024 && millions != 2048))
+            (millions != 256 && millions != 512 && millions != 1024 && millions != 2048 && millions != 1000000))
             throw StrictDeviceError("Invalid DRAKENGARD_IOP_RUNTIME_BUDGET preset");
-        runtimeLimit = millions * 1000000u;
+        runtimeLimit = millions * 1000000ULL;
     }
     impl->session->configureRuntimeBudget(runtimeLimit);
     std::cerr << "[iop-runtime-budget] instructions=" << runtimeLimit << "; fixed, never renewed by device polls\n";

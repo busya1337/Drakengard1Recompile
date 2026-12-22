@@ -1,11 +1,12 @@
 """Prepare private compiler units and exact sparse bindings for a kernel lift."""
+from local_fingerprints import expected
 import csv
 from pathlib import Path
 import re
 import sys
 from intake import ROOT, inspect_elf
-from lift import ELF_SHA256, validate_map
-from kernel_image import KERNEL_IMAGE_SHA256
+from lift import validate_map
+
 import json
 
 
@@ -15,16 +16,16 @@ def write_changed(path, text):
 
 
 def prepare(output):
-    source = ROOT / 'generated/kernel-004'
+    source = ROOT / 'generated/kernel-005'
     image_dir = ROOT / 'work/kernel-image-002'
     image = image_dir / 'kernel.elf'
     provenance = json.loads((image_dir / 'provenance.json').read_text())
     metadata = inspect_elf(image)
-    if (provenance['source_sha256'] != ELF_SHA256 or
+    if (provenance['source_sha256'] != expected("elf") or
             provenance['image']['sha256'] != metadata['sha256'] or
-            metadata['sha256'] != KERNEL_IMAGE_SHA256):
+            metadata['sha256'] != expected("kernel_image")):
         raise ValueError('Kernel provenance mismatch')
-    validate_map(image_dir / 'functions-002.csv', metadata)
+    validate_map(image_dir / 'functions-005.csv', metadata)
     output = output.resolve()
     if not output.is_relative_to(ROOT / 'build'):
         raise ValueError('Compiler units must remain private in build/')
@@ -58,7 +59,7 @@ def prepare(output):
     content.append('};')
     regions = []
     image_bytes = image.read_bytes()
-    for index, row in enumerate(csv.DictReader((image_dir / 'functions-002.csv').open())):
+    for index, row in enumerate(csv.DictReader((image_dir / 'functions-005.csv').open())):
         start, end = int(row['Start'], 0), int(row['End'], 0)
         segment = next(s for s in metadata['load_segments']
                        if s['vaddr'] <= start and end <= s['vaddr'] + s['filesz'])

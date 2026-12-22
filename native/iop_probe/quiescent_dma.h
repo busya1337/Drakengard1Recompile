@@ -22,6 +22,9 @@ public:
     template<class Memory> std::array<int32_t,2> readSpuInput(Memory& memory,unsigned core,uint64_t sample) {
         return spuWriter?spuWriter->readInput(memory,core,sample):std::array<int32_t,2>{};
     }
+    bool spuWaitingForSample(unsigned core) const noexcept {
+        return spuWriter && spuWriter->waitingForSample(core);
+    }
     void enableCdvdReceiver() { m_cdvdReceiver = true; }
     void enableSif1Receiver() { m_sif1Receiver = true; }
     void enableSif0Sender() { m_sif0Sender = true; }

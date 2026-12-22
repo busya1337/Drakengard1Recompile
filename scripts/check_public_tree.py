@@ -4,8 +4,9 @@ import hashlib
 import subprocess
 import sys
 
-ROOT_FILES = {"README.md", "LICENSE",
+ROOT_FILES = {"README.md", "LICENSE", "AGENTS.md", "PROJECT_MAP.md",
               ".gitignore", ".gitattributes"}
+EXACT_SOURCE_FILES = {".agents/skills/graphify/SKILL.md"}
 # Explicitly requested and visually reviewed progress images.
 REVIEWED_IMAGES = {
     "assets/screenshots/chapter-i-approach.png":
@@ -26,7 +27,11 @@ EXTENSIONS = {"scripts": {".py", ".java"}, "tests": {".py"},
 
 def allowed_path(name):
     path = PurePosixPath(name)
-    return name in ROOT_FILES or name in REVIEWED_IMAGES or (
+    if not path.parts or path.is_absolute() or '..' in path.parts or path.as_posix() != name:
+        return False
+    if path.parts[0] in {'graphify-out', 'generated', 'work', 'tools', 'build', 'out', 'run'}:
+        return False
+    return name in ROOT_FILES or name in EXACT_SOURCE_FILES or name in REVIEWED_IMAGES or (
         len(path.parts) > 1 and path.parts[0] in EXTENSIONS
         and path.suffix in EXTENSIONS[path.parts[0]])
 

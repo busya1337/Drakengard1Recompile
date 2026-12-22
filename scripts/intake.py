@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import struct
@@ -10,6 +11,14 @@ from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_BOOT = "SLES_523.22"
+
+
+def relative_label(path, base):
+    """Return a relative path, or None when drives differ on Windows."""
+    try:
+        return Path(os.path.relpath(path, base)).as_posix()
+    except ValueError:
+        return None
 
 
 def fingerprint(path):
@@ -136,8 +145,10 @@ def main(argv=None):
             report = fingerprint(args.input)
         else:
             report = inspect_tree(args.input)
+        label = relative_label(args.input.resolve(), ROOT)
+        if label is not None:
+            report["input"] = label
         report.update({"schema_version": 1, "mode": args.mode,
-                       "input": str(args.input.resolve()),
                        "created_utc": datetime.now(timezone.utc).isoformat(),
                        "note": "Metadata only; not proof of authenticity or runtime support"})
         output.parent.mkdir(parents=True, exist_ok=True)

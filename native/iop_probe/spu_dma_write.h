@@ -144,6 +144,12 @@ public:
             throw std::runtime_error("Active SPU DMA rearm unsupported");
         length(memory,core,value);
     }
+    // After pump validated this channel, only a consumer sample or a new
+    // register write can change a running automatic transfer.
+    bool waitingForSample(unsigned core) const noexcept {
+        const auto& t = transfers[core];
+        return t.active && t.automatic && !t.disarmed && sampleClockBound;
+    }
     template<class Memory> void pump(Memory& memory) {
         for (unsigned core=0;core<2;++core) {
             auto& transfer=transfers[core]; const auto base=channelBase(core);
