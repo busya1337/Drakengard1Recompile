@@ -144,10 +144,12 @@ bool GameConfig::writeVerified(const QString& file, const QString& isoPath,
         }
     }
 
-    QFile current(file);
-    if (!current.open(QIODevice::ReadOnly) || current.readAll() != originalBytes) {
-        if (error) *error = "Drakengard.ini is missing or changed since it was read";
-        return false;
+    {
+        QFile current(file);
+        if (!current.open(QIODevice::ReadOnly) || current.readAll() != originalBytes) {
+            if (error) *error = "Drakengard.ini is missing or changed since it was read";
+            return false;
+        }
     }
     QByteArray data;
     for (qsizetype i = 0; i < updated.size(); ++i) {

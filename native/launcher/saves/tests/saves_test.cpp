@@ -512,8 +512,10 @@ private slots:
             QVERIFY(!manager.restoreBackup(malicious, dir.filePath("active.ps2")).ok);
         }
         const auto linkPath = dir.filePath("link.ps2");
-        if (!QFile::link(card, linkPath))
+        if (!QFile::link(card, linkPath) || !QFileInfo(linkPath).isSymLink()) {
+            QFile::remove(linkPath);
             QSKIP("Cannot create symlinks in this environment");
+        }
         QVERIFY(!SavesManager::validateCard(linkPath).ok);
         QVERIFY(!manager.exportCard(card, linkPath, true).ok);
         QVERIFY(!manager.createNewCard(linkPath).ok);

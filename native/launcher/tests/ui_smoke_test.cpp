@@ -907,7 +907,9 @@ private slots:
         QVERIFY(!restarted.activeCardPath().contains("/saves/backups/"));
     }
     void audioPersistenceFailureLeavesVolumeUntouched() {
-#if !defined(Q_OS_WIN)
+#if defined(Q_OS_WIN)
+        QSKIP("POSIX permission semantics");
+#else
         if (geteuid() == 0) QSKIP("root bypasses directory write permissions");
 #endif
         Fixture f;
