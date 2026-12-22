@@ -12,7 +12,7 @@ This source fork of [k1gs/Drakengard1Recompile](https://github.com/k1gs/Drakenga
 | Graphics | Experimental OpenGL compute backend processes GS commands; raylib handles presentation | GS memory synchronization, textures, depth, blending, video and HUD |
 | Audio and input | Host audio and controller paths are implemented | Continuous audio and broader in-game input verification |
 | Saves | A copied card has loaded successfully | New save and subsequent reload on an isolated copy |
-| Checks | Current Python suite contains 80 tests | Full runtime and visual validation remain ongoing |
+| Checks | Current Python suite contains 83 tests | Full runtime and visual validation remain ongoing |
 
 The private `tests/cpu_mission17` run used an earlier `Drakengard-CPU.exe` build with the stack delay fix. Cross input reached SIO2 and the reticle appeared visually. Movement, combat, GPU behavior and save writes were not verified in that run.
 
@@ -46,7 +46,7 @@ The default is the experimental GPU backend. The 16:9 camera and draw-distance a
 | --- | --- | --- |
 | GPU5 card screen | 4.74 latches/s in one logged interval | RTX 4070 Ti, OpenGL compute backend, GPU5 build |
 | Subsequent GPU5 intervals | 4.68, 4.60 and 4.65 latches/s | Same run |
-| Public Python checks | 79 tests passed with Clang available after fingerprint changes | Local test environment |
+| Public Python checks | 83 tests passed | Local test environment |
 
 Latch rates include repeated frames and cannot establish unique FPS or simulation speed. Concurrent system load was not recorded. These intervals do not establish a controlled CPU/GPU comparison or a gameplay benchmark. Set `DRAKENGARD_PROFILE=1` to log wall times every 60 latches.
 

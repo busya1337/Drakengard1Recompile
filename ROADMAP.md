@@ -41,7 +41,7 @@ The target is the Russian PAL SLES-52322 1.01 Windows build. Other revisions rem
 
 ## 7. QA and integration
 
-- Maintain synthetic regression tests for generators and runtime fixes. The current baseline is 80 tests. Run public checks without game inputs in CI.
+- Maintain synthetic regression tests for generators and runtime fixes. The current baseline is 83 tests. Run public checks without game inputs in CI.
 - Maintain a private manual checklist for startup, chapter loading, mission transition, gameplay, saving and reloading, audio and visuals. Record build and input conditions with results.
 - Use `main` for stable releases and `develop` for integration. Refresh `features` from `develop` and branch `feature/<short-name>` for reviewed pull requests to `develop`. Refresh `hotfix` from `main` and branch `hotfix-<short-name>` for reviewed fixes to `main`, then merge fixes into `develop`.
 - Acceptance requires passing CI, review of the public tree and documented remaining limitations before a release pull request from `develop` to `main`.
