@@ -62,7 +62,7 @@ Preparation lives in `scripts/build_pal.py`, `scripts/translate_pal.py` and rela
 
 ## Git workflow
 
-Use `main` for stable releases and `develop` for integration. Create feature branches from `develop` using `feature/<short-name>` and open a pull request back to `develop` for review. Create urgent fixes from `main` using `hotfix/<short-name>`. Review and merge hotfix pull requests into `main`, then merge the fix into `develop` as well. When integration is ready for release, open a pull request from `develop` to `main` for review.
+Use `main` for stable releases and `develop` for integration. Keep `features` and `hotfix` as starter branches based on `develop` and `main`, respectively. Refresh each starter from its base before use. Create `feature/<short-name>` from `features` and open a pull request to `develop` for review. Create `hotfix-<short-name>` from `hotfix`, then review and merge the pull request into `main`. Merge the fix into `develop` as well. When integration is ready for release, open a pull request from `develop` to `main` for review.
 
 Run public checks without game inputs.
 
@@ -72,3 +72,4 @@ python scripts/check_public_tree.py
 ```
 
 Before publication, review the diff. ISO, BIOS, extracted game files, generated code, saves and raw traces are private. Keep local inputs and derived data out of Git, including data under `generated`, `work`, `tools`, `build` and `out`. Keep upstream attribution and the [MIT license](LICENSE).
+
