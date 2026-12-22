@@ -1,4 +1,5 @@
 """Exercise the production footprint implementation without OpenGL or game data."""
+import os
 import pathlib
 import shutil
 import subprocess
@@ -82,11 +83,30 @@ int main() {
 """
 
 
+def find_compiler():
+    configured = os.environ.get("DRAKENGARD_TEST_CXX")
+    candidates = [configured] if configured else [shutil.which(n) for n in ("clang++", "g++", "c++")]
+    probe = "#include <bitset>\n#include <cstdint>\nint main() { std::bitset<8> b; return int(b.count()); }\n"
+    for candidate in dict.fromkeys(c for c in candidates if c):
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                src = pathlib.Path(tmp) / "probe.cpp"
+                exe = pathlib.Path(tmp) / ("probe.exe" if os.name == "nt" else "probe")
+                src.write_text(probe, encoding="utf-8")
+                result = subprocess.run([candidate, "-std=c++20", str(src), "-o", str(exe)],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if result.returncode == 0:
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
 class GpuFootprintTests(unittest.TestCase):
     def test_production_footprint(self):
-        compiler = next((p for name in ("clang++", "g++", "c++") if (p := shutil.which(name))), None)
+        compiler = find_compiler()
         if compiler is None:
-            self.skipTest("C++ compiler unavailable")
+            self.skipTest("No compatible C++ compiler available")
         source = (ROOT / "native/runner/gs_gpu.h").read_text(encoding="utf-8")
         start = source.index("struct Footprint {")
         end = source.index("inline Footprint pendingFootprint;", start)
