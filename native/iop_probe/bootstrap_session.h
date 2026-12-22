@@ -48,11 +48,9 @@ public:
     void enableVirtualPad() { sio2.enableVirtualPad(); dma.enableSio2(sio2Dma); }
     void attachCard(const std::filesystem::path& image, bool writable) {
         sio2.attachCard(image,writable);
-#ifdef _WIN32
         cardAuth.emplace();
         sio2.bindCardAuth(*cardAuth);
         cdvd.bindCardAuth(*cardAuth);
-#endif
     }
     void configureRuntimeBudget(uint64_t limit) { state.budget.configureRuntimeLimit(limit); }
     void publishPadInput(const VirtualPadInput& input) { sio2.publishInput(input); }

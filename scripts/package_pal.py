@@ -1,5 +1,6 @@
 """Package a private native build. Never publish this output directory."""
 from local_fingerprints import expected
+from build_paths import runner_executable
 
 import argparse
 import os
@@ -20,6 +21,9 @@ def main():
     iso = args.iso.resolve()
     if fingerprint(iso)["sha256"] != expected("iso"):
         parser.error("Wrong ISO")
+    runner = runner_executable(ROOT)
+    if not runner.is_file():
+        parser.error("Build the native runner first: " + str(runner))
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     data = out / "data"
@@ -49,16 +53,17 @@ def main():
         setting = out / name
         if not setting.exists():
             setting.write_text(value + "\n", encoding="ascii")
-    build = ROOT / "build/native/ps2xRuntime"
-    for dll in build.glob("*.dll"):
-        shutil.copyfile(dll, out / dll.name)
-    if args.clang_bin:
-        for name in ["libc++.dll", "libunwind.dll", "libwinpthread-1.dll"]:
-            source = args.clang_bin / name
-            if source.is_file():
-                shutil.copyfile(source, out / name)
-    shutil.copyfile(build / "ps2EntryRunner.exe", out / "Drakengard.exe")
-    print(out / "Drakengard.exe")
+    if runner.suffix.lower() == ".exe":
+        for dll in runner.parent.glob("*.dll"):
+            shutil.copyfile(dll, out / dll.name)
+        if args.clang_bin:
+            for name in ["libc++.dll", "libunwind.dll", "libwinpthread-1.dll"]:
+                source = args.clang_bin / name
+                if source.is_file():
+                    shutil.copyfile(source, out / name)
+    target = out / ("Drakengard.exe" if runner.suffix.lower() == ".exe" else "Drakengard")
+    shutil.copy2(runner, target)
+    print(target)
 
 
 if __name__ == "__main__":

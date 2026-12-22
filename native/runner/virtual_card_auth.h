@@ -3,6 +3,8 @@
 #include <array>
 #include <cstdint>
 #include <span>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <vector>
 
@@ -12,6 +14,10 @@
 #endif
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include <openssl/evp.h>
+#include <openssl/provider.h>
+#include <openssl/rand.h>
 #endif
 
 namespace drakengard {
@@ -51,6 +57,8 @@ class VirtualCardAuth {
 #ifdef _WIN32
         if (BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()),
                             BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0) return;
+#else
+        if (RAND_bytes(bytes.data(), static_cast<int>(bytes.size())) == 1) return;
 #endif
         throw std::runtime_error("Virtual memory card authentication needs a host random source");
     }
@@ -77,6 +85,27 @@ class VirtualCardAuth {
                           output.data(), static_cast<ULONG>(output.size()), &written, 0) >= 0 &&
                 written == output.size()) return output;
         }
+#else
+        static std::once_flag providers;
+        std::call_once(providers, [] {
+            OSSL_PROVIDER_load(nullptr, "default");
+            OSSL_PROVIDER_load(nullptr, "legacy"); // DES-EDE lives outside the default provider in OpenSSL 3.
+        });
+        using CipherPtr = std::unique_ptr<EVP_CIPHER, decltype(&EVP_CIPHER_free)>;
+        CipherPtr cipher(EVP_CIPHER_fetch(nullptr, "DES-EDE-ECB", nullptr), EVP_CIPHER_free);
+        struct Context {
+            EVP_CIPHER_CTX* value{EVP_CIPHER_CTX_new()};
+            ~Context() { if (value) EVP_CIPHER_CTX_free(value); }
+        } context;
+        Block output;
+        int written{};
+        if (cipher && context.value &&
+            EVP_CipherInit_ex(context.value, cipher.get(), nullptr, key.data(), nullptr,
+                              decrypt ? 0 : 1) == 1 &&
+            EVP_CIPHER_CTX_set_padding(context.value, 0) == 1 &&
+            EVP_CipherUpdate(context.value, output.data(), &written, input.data(),
+                             static_cast<int>(input.size())) == 1 &&
+            written == static_cast<int>(output.size())) return output;
 #endif
         throw std::runtime_error("Virtual memory card authentication needs the host 3DES provider");
     }
@@ -108,7 +137,7 @@ public:
         randomBytes(rootKey);
         randomBytes(challengeIv);
         randomBytes(identity);
-        // Fail at attachment if the Windows provider cannot execute 3DES.
+        // Fail at attachment if the host provider cannot execute 3DES.
         (void)crypt(rootKey, challengeIv);
     }
     void reset() {
