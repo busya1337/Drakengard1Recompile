@@ -48,6 +48,7 @@ public:
     OperationResult createBackup(const QString& cardPath, BackupReason reason,
                                  const QString& customName = {}, bool manual = false,
                                  int autoLimit = 10);
+    OperationResult deleteBackup(const BackupEntry& entry);
     QVector<BackupEntry> listBackups(QStringList* warnings = nullptr) const;
     OperationResult restoreBackup(const BackupEntry& backup, const QString& activeCardPath);
     OperationResult importCard(const QString& sourcePath, const QString& activeCardPath);
@@ -55,6 +56,8 @@ public:
                                bool overwrite = false);
     // Creates an erased (0xFF-filled), unformatted raw image; the game must format it before use.
     OperationResult createNewCard(const QString& path);
+    // Missing or otherwise unopenable lease sidecars report false; only a held lock reports true.
+    static bool isCardInUse(const QString& cardPath);
 
 private:
     QString m_backupsDir;

@@ -17,6 +17,19 @@
 #include <memory>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace launcher {
 namespace {
 constexpr qint64 kCardBytes = 528LL * 16384;
@@ -468,6 +481,63 @@ OperationResult backupRaw(const QString& source, const QString& backupsDir, Back
     return result;
 }
 
+bool removeStagedPair(const BackupEntry& entry, QString* warning)
+{
+    const QString stagedMetadata = entry.metadataPath + QStringLiteral(".deleting");
+    const QString stagedBackup = entry.backupPath + QStringLiteral(".deleting");
+    auto rollback = [](const QString& staged, const QString& original) {
+        return !QFileInfo::exists(staged) ||
+               (!occupied(original) && QFile::rename(staged, original));
+    };
+    auto fail = [&] {
+        if (!warning->isEmpty()) *warning += QStringLiteral("; ");
+        *warning += QStringLiteral("Не удалось безопасно удалить копию «%1»").arg(entry.id);
+        return false;
+    };
+    QFile metadata(entry.metadataPath);
+    if (!metadata.open(QIODevice::ReadOnly))
+        return fail();
+    const QByteArray metadataBytes = metadata.readAll();
+    const bool readFailed = metadata.error() != QFileDevice::NoError;
+    metadata.close();
+    if (readFailed)
+        return fail();
+    if (!QFile::rename(entry.metadataPath, stagedMetadata))
+        return fail();
+    if (!QFile::rename(entry.backupPath, stagedBackup)) {
+        const bool restored = rollback(stagedMetadata, entry.metadataPath);
+        fail();
+        if (!restored) *warning += QStringLiteral(" (метаданные остались во временном файле)");
+        return false;
+    }
+    if (!QFile::remove(stagedMetadata)) {
+        const bool metadataRestored = rollback(stagedMetadata, entry.metadataPath);
+        const bool backupRestored = rollback(stagedBackup, entry.backupPath);
+        fail();
+        if (!metadataRestored || !backupRestored)
+            *warning += QStringLiteral(" (не все файлы удалось вернуть на место)");
+        return false;
+    }
+    if (!QFile::remove(stagedBackup)) {
+        const bool backupRestored = rollback(stagedBackup, entry.backupPath);
+        bool metadataRestored = false;
+        if (backupRestored) {
+            QSaveFile restoreMetadata(entry.metadataPath);
+            restoreMetadata.setDirectWriteFallback(false);
+            metadataRestored = restoreMetadata.open(QIODevice::WriteOnly) &&
+                               restoreMetadata.write(metadataBytes) == metadataBytes.size() &&
+                               restoreMetadata.commit();
+            if (!metadataRestored)
+                restoreMetadata.cancelWriting();
+        }
+        fail();
+        if (!backupRestored || !metadataRestored)
+            *warning += QStringLiteral(" (не все файлы удалось вернуть на место)");
+        return false;
+    }
+    return true;
+}
+
 void prune(const QString& backupsDir, int autoLimit, const QSet<QString>& protectedIds, QString* warning)
 {
     auto entries = SavesManager(backupsDir).listBackups();
@@ -477,67 +547,10 @@ void prune(const QString& backupsDir, int autoLimit, const QSet<QString>& protec
             automatic.append(item);
     int excess = automatic.size() - autoLimit;
     for (qsizetype i = automatic.size() - 1; i >= 0 && excess > 0; --i) {
-        const auto& entry = automatic[i];
-        if (protectedIds.contains(entry.id))
+        if (protectedIds.contains(automatic[i].id))
             continue;
-        const QString stagedMetadata = entry.metadataPath + QStringLiteral(".deleting");
-        const QString stagedBackup = entry.backupPath + QStringLiteral(".deleting");
-        auto stopWithWarning = [&] {
-            if (!warning->isEmpty()) *warning += QStringLiteral("; ");
-            *warning += QStringLiteral("Не удалось безопасно удалить старую копию «%1»").arg(entry.id);
-        };
-        auto rollback = [](const QString& staged, const QString& original) {
-            return !QFileInfo::exists(staged) ||
-                   (!occupied(original) && QFile::rename(staged, original));
-        };
-        QFile metadata(entry.metadataPath);
-        if (!metadata.open(QIODevice::ReadOnly)) {
-            stopWithWarning();
+        if (!removeStagedPair(automatic[i], warning))
             break;
-        }
-        const QByteArray metadataBytes = metadata.readAll();
-        const bool readFailed = metadata.error() != QFileDevice::NoError;
-        metadata.close();
-        if (readFailed) {
-            stopWithWarning();
-            break;
-        }
-        if (!QFile::rename(entry.metadataPath, stagedMetadata)) {
-            stopWithWarning();
-            break;
-        }
-        if (!QFile::rename(entry.backupPath, stagedBackup)) {
-            const bool restored = rollback(stagedMetadata, entry.metadataPath);
-            stopWithWarning();
-            if (!restored && !warning->isEmpty())
-                *warning += QStringLiteral(" (метаданные остались во временном файле)");
-            break;
-        }
-        if (!QFile::remove(stagedMetadata)) {
-            const bool metadataRestored = rollback(stagedMetadata, entry.metadataPath);
-            const bool backupRestored = rollback(stagedBackup, entry.backupPath);
-            stopWithWarning();
-            if ((!metadataRestored || !backupRestored) && !warning->isEmpty())
-                *warning += QStringLiteral(" (не все файлы удалось вернуть на место)");
-            break;
-        }
-        if (!QFile::remove(stagedBackup)) {
-            const bool backupRestored = rollback(stagedBackup, entry.backupPath);
-            bool metadataRestored = false;
-            if (backupRestored) {
-                QSaveFile restoreMetadata(entry.metadataPath);
-                restoreMetadata.setDirectWriteFallback(false);
-                metadataRestored = restoreMetadata.open(QIODevice::WriteOnly) &&
-                                   restoreMetadata.write(metadataBytes) == metadataBytes.size() &&
-                                   restoreMetadata.commit();
-                if (!metadataRestored)
-                    restoreMetadata.cancelWriting();
-            }
-            stopWithWarning();
-            if ((!backupRestored || !metadataRestored) && !warning->isEmpty())
-                *warning += QStringLiteral(" (не все файлы удалось вернуть на место)");
-            break;
-        }
         --excess;
     }
 }
@@ -561,6 +574,44 @@ void importCandidates(const QString& folder, QStringList* valid)
 SavesManager::SavesManager(QString backupsDir) : m_backupsDir(QDir::cleanPath(std::move(backupsDir))) {}
 
 qint64 SavesManager::cardBytes() { return kCardBytes; }
+
+bool SavesManager::isCardInUse(const QString& cardPath)
+{
+    const QFileInfo cardInfo(cardPath);
+    const QString canonical = cardInfo.canonicalFilePath();
+    const QString base = QDir::cleanPath(canonical.isEmpty() ? cardInfo.absoluteFilePath() : canonical);
+    const QString lockPath = base + QStringLiteral(".drakengard.lock");
+#ifdef _WIN32
+    const QString native = QDir::toNativeSeparators(lockPath);
+    HANDLE handle = CreateFileW(reinterpret_cast<const wchar_t*>(native.utf16()),
+                                GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle != INVALID_HANDLE_VALUE) {
+        CloseHandle(handle);
+        return false;
+    }
+    const DWORD error = GetLastError();
+    return error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION;
+#else
+    const QByteArray native = QFile::encodeName(lockPath);
+    const int fd = ::open(native.constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+        return errno != ENOENT;
+    struct stat status {};
+    if (::fstat(fd, &status) != 0 || !S_ISREG(status.st_mode)) {
+        ::close(fd);
+        return true;
+    }
+    if (::flock(fd, LOCK_EX | LOCK_NB) == 0) {
+        ::flock(fd, LOCK_UN);
+        ::close(fd);
+        return false;
+    }
+    const int error = errno;
+    ::close(fd);
+    return error == EWOULDBLOCK || error == EAGAIN;
+#endif
+}
 
 CardCheck SavesManager::validateCard(const QString& path)
 {
@@ -623,6 +674,38 @@ OperationResult SavesManager::createBackup(const QString& cardPath, BackupReason
     if (!locks.acquire({m_backupsDir}, &result.error))
         return result;
     result = backupRaw(cardPath, m_backupsDir, reason, customName, autoLimit, false, true);
+    return result;
+}
+
+OperationResult SavesManager::deleteBackup(const BackupEntry& entry)
+{
+    OperationResult result;
+    static const QRegularExpression safeId(QStringLiteral("^[0-9]{8}T[0-9]{6}Z-[a-z-]+(?:-[0-9]+)?$"));
+    if (!safeId.match(entry.id).hasMatch() || entry.backupPath.isEmpty() ||
+        entry.metadataPath.isEmpty()) {
+        result.error = QStringLiteral("Недопустимый идентификатор или путь резервной копии");
+        return result;
+    }
+    MutationLocks locks;
+    if (!locks.acquire({m_backupsDir}, &result.error))
+        return result;
+    BackupEntry verified;
+    if (!verifyEntry(m_backupsDir, entry, &verified, &result.error))
+        return result;
+    if (verified.id != entry.id || verified.sha256 != entry.sha256 || verified.size != entry.size ||
+        verified.created != entry.created || verified.reason != entry.reason ||
+        verified.name != entry.name || verified.manual != entry.manual ||
+        verified.validCard != entry.validCard) {
+        result.error = QStringLiteral("Данные резервной копии изменились");
+        return result;
+    }
+    if (!removeStagedPair(verified, &result.warning)) {
+        result.error = result.warning;
+        result.warning.clear();
+        return result;
+    }
+    result.ok = true;
+    result.backup = verified;
     return result;
 }
 

@@ -10,6 +10,13 @@
 #include <QtTest>
 #include <algorithm>
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 using namespace launcher;
 
 class SavesTest final : public QObject {
@@ -176,6 +183,102 @@ private slots:
             entry.manual ? ++manual : ++automatic;
         QCOMPARE(manual, 1);
         QCOMPARE(automatic, 10);
+    }
+
+    void deleteManualAndAutomaticBackups()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto card = dir.filePath("card.ps2");
+        QVERIFY(makeFile(card, SavesManager::cardBytes(), 'd'));
+        SavesManager manager(dir.filePath("backups"));
+        const auto manual = manager.createBackup(card, BackupReason::Manual);
+        QVERIFY(manual.ok);
+        QVERIFY(makeFile(card, SavesManager::cardBytes(), 'e'));
+        const auto automatic = manager.createBackup(card, BackupReason::AutoLaunch);
+        QVERIFY(automatic.ok);
+        for (const auto& entry : {manual.backup, automatic.backup}) {
+            const auto deleted = manager.deleteBackup(entry);
+            QVERIFY2(deleted.ok, qPrintable(deleted.error));
+            QCOMPARE(deleted.backup.id, entry.id);
+            QVERIFY(!QFileInfo::exists(entry.backupPath));
+            QVERIFY(!QFileInfo::exists(entry.metadataPath));
+        }
+        QVERIFY(manager.listBackups().isEmpty());
+    }
+
+    void deleteBackupRejectsInvalidOrChangedEntriesAndRollsBack()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto card = dir.filePath("card.ps2");
+        QVERIFY(makeFile(card, SavesManager::cardBytes(), 'r'));
+        SavesManager manager(dir.filePath("backups"));
+        const auto created = manager.createBackup(card, BackupReason::AutoLaunch);
+        QVERIFY(created.ok);
+
+        auto invalid = created.backup;
+        invalid.id = QStringLiteral("../escape");
+        QVERIFY(!manager.deleteBackup(invalid).ok);
+        auto changed = created.backup;
+        changed.name += QStringLiteral(" changed");
+        QVERIFY(!manager.deleteBackup(changed).ok);
+        QVERIFY(QFileInfo::exists(created.backup.backupPath));
+        QVERIFY(QFileInfo::exists(created.backup.metadataPath));
+
+        QVERIFY(QDir().mkpath(created.backup.backupPath + QStringLiteral(".deleting")));
+        const auto rollback = manager.deleteBackup(created.backup);
+        QVERIFY(!rollback.ok);
+        QVERIFY(QFileInfo::exists(created.backup.backupPath));
+        QVERIFY(QFileInfo::exists(created.backup.metadataPath));
+        QCOMPARE(manager.listBackups().size(), 1);
+    }
+
+    void deleteBackupRejectsMissingImage()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto card = dir.filePath("card.ps2");
+        QVERIFY(makeFile(card, SavesManager::cardBytes(), 'm'));
+        SavesManager manager(dir.filePath("backups"));
+        const auto created = manager.createBackup(card, BackupReason::Manual);
+        QVERIFY(created.ok);
+        QVERIFY(QFile::remove(created.backup.backupPath));
+        QVERIFY(!manager.deleteBackup(created.backup).ok);
+        QVERIFY(QFileInfo::exists(created.backup.metadataPath));
+    }
+
+    void cardWriterLeaseProbe()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto card = dir.filePath("card.ps2");
+        QVERIFY(makeFile(card, 32, 'c'));
+        const QString canonical = QFileInfo(card).canonicalFilePath();
+        const QString lockPath = canonical + QStringLiteral(".drakengard.lock");
+        QVERIFY(!SavesManager::isCardInUse(card));
+        QVERIFY(!QFileInfo::exists(lockPath));
+#ifndef _WIN32
+        const QByteArray native = QFile::encodeName(lockPath);
+        const int fd = ::open(native.constData(), O_CREAT | O_RDWR, 0600);
+        QVERIFY(fd >= 0);
+        QVERIFY(::flock(fd, LOCK_EX | LOCK_NB) == 0);
+        QVERIFY(SavesManager::isCardInUse(card));
+        QVERIFY(::flock(fd, LOCK_UN) == 0);
+        ::close(fd);
+        QVERIFY(!SavesManager::isCardInUse(card));
+        QVERIFY(::unlink(native.constData()) == 0);
+        QVERIFY(::mkfifo(native.constData(), 0600) == 0);
+        QVERIFY(SavesManager::isCardInUse(card));
+        QVERIFY(::unlink(native.constData()) == 0);
+        QVERIFY(::mkdir(native.constData(), 0700) == 0);
+        QVERIFY(SavesManager::isCardInUse(card));
+        QVERIFY(::rmdir(native.constData()) == 0);
+        const QByteArray missingTarget = QFile::encodeName(dir.filePath("missing"));
+        QVERIFY(::symlink(missingTarget.constData(), native.constData()) == 0);
+        QVERIFY(SavesManager::isCardInUse(card));
+        QVERIFY(::unlink(native.constData()) == 0);
+#endif
     }
 
     void pruneStagingFailureRollsBackAndStops()
