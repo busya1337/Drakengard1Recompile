@@ -8,11 +8,13 @@ This source fork of [k1gs/Drakengard1Recompile](https://github.com/k1gs/Drakenga
 | --- | --- | --- |
 | Preparation | Local read-only input verification and experimental translation pipeline | Function discovery and translation coverage |
 | Runtime | Windows build and EE/IOP startup have been exercised | Runtime coverage and timing across later transitions |
-| Presentation | Title screen and Chapter 3 save loading observed in earlier tests | Mission transition, visual accuracy and sustained execution |
+| Presentation | CPU reference reached Chapter 3 Verse 2 aerial scene with dragon, radar and objective using a separate card | Sustained gameplay and GPU mission transition |
 | Graphics | Experimental OpenGL compute backend processes GS commands; raylib handles presentation | GS memory synchronization, textures, depth, blending, video and HUD |
 | Audio and input | Host audio and controller paths are implemented | Continuous audio and broader in-game input verification |
 | Saves | A copied card has loaded successfully | New save and subsequent reload on an isolated copy |
-| Checks | Current Python suite contains 79 tests | Full runtime and visual validation remain ongoing |
+| Checks | Current Python suite contains 80 tests | Full runtime and visual validation remain ongoing |
+
+The private `tests/cpu_mission17` run used an earlier `Drakengard-CPU.exe` build with the stack delay fix. Cross input reached SIO2 and the reticle appeared visually. Movement, combat, GPU behavior and save writes were not verified in that run.
 
 The GPU path is experimental. GPU execution alone does not establish a performance improvement or visual equivalence. The title's latch counter counts buffer updates, including repeats, and does not measure game FPS. Stable 60 FPS and sustained gameplay are unverified.
 

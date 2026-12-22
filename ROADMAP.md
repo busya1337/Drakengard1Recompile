@@ -10,7 +10,8 @@ The target is the Russian PAL SLES-52322 1.01 Windows build. Other revisions rem
 
 ## 2. Mission transition and saves
 
-- The title screen and Chapter 3 save loaded in earlier tests. The mission transition remains unverified.
+- The private `tests/cpu_mission17` run reached the Chapter 3 Verse 2 aerial scene with dragon, radar and objective using an earlier CPU reference build with the stack delay fix and a separate card. Cross input reached SIO2 and the reticle appeared visually.
+- Movement, combat, GPU mission transition and save writes remain unverified. The CPU reference observation does not establish sustained gameplay.
 - Reproduce the transition with a copied card, fixed inputs and recorded simulation checkpoints. Check stack balance near 0x130820 and the delayed stack adjustments at split boundaries. Preserve the failing and corrected logs privately.
 - Acceptance requires repeatable passage into the mission without a crash and matching state at the comparison point against the reference where available. Record any remaining differences and assumptions.
 - Save to a separate card copy, exit, then reload in a fresh process. Verify the saved state and card integrity. Never share a writable card between processes.
