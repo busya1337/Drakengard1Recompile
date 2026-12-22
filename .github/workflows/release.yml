@@ -1,0 +1,75 @@
+name: Release public tools
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+
+jobs:
+  recompiler:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zlib1g-dev
+      - name: Clone pinned PS2Recomp
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone https://github.com/ran-j/PS2Recomp.git tools/ps2recomp
+          git -C tools/ps2recomp checkout --detach eb8688b2fd191129f103a39543002c005b33409c
+      - name: Build ps2_recomp
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S tools/ps2recomp -B build/ps2recomp-tools -DCMAKE_BUILD_TYPE=Release \
+            -DPS2X_BUILD_TEST=OFF -DPS2X_BUILD_STUDIO=OFF -DPS2X_BUILD_ANALYZER=OFF -DPS2X_BUILD_RUNTIME=OFF
+          cmake --build build/ps2recomp-tools --config Release --target ps2_recomp -j 4
+      - name: Stage public tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          if [ -f build/ps2recomp-tools/ps2xRecomp/ps2_recomp.exe ]; then
+            cp build/ps2recomp-tools/ps2xRecomp/ps2_recomp.exe dist/
+          elif [ -f build/ps2recomp-tools/ps2xRecomp/Release/ps2_recomp.exe ]; then
+            cp build/ps2recomp-tools/ps2xRecomp/Release/ps2_recomp.exe dist/
+          elif [ -f build/ps2recomp-tools/ps2xRecomp/ps2_recomp ]; then
+            cp build/ps2recomp-tools/ps2xRecomp/ps2_recomp dist/
+          else
+            cp build/ps2recomp-tools/ps2xRecomp/Release/ps2_recomp dist/
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ps2recomp-${{ matrix.os }}
+          path: dist/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: recompiler
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ps2recomp-*
+          merge-multiple: true
+          path: dist
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
+          fi

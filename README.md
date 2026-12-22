@@ -71,6 +71,8 @@ Read [PROJECT_MAP.md](PROJECT_MAP.md) and [AGENTS.md](AGENTS.md) before investig
 
 Preparation lives in `scripts/build_pal.py`, `scripts/translate_pal.py` and related scripts. The runner overlays live in `native/runner/overlay.cmake` and `native/runner/cmake`. Fix generators or overlays so changes survive rebuilding.
 
+GitHub Actions runs the public Python tests, native smoke tests and pinned recompiler build on Linux and Windows. Game packaging is not run there because it requires private inputs and must stay local.
+
 ## Git workflow
 
 Use `main` for stable releases and `develop` for integration. Keep `features` and `hotfix` as starter branches based on `develop` and `main`, respectively. Refresh each starter from its base before use. Create `feature/<short-name>` from `features` and open a pull request to `develop` for review. Create `hotfix-<short-name>` from `hotfix`, then review and merge the pull request into `main`. Merge the fix into `develop` as well. When integration is ready for release, open a pull request from `develop` to `main` for review.
