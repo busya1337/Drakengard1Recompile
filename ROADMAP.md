@@ -22,6 +22,15 @@ The target is the Russian PAL SLES-52322 1.01 Windows build. Other revisions rem
 - Compare identical frames with the reference, documenting differences in text, textures, HUD and video separately.
 - Acceptance requires evidence of GPU execution and matching results for each tested operation. Keep logic and physics independent of rendering.
 
+### Persistent VRAM investigation
+
+- Baseline the eager path with `DRAKENGARD_GS_OWNERSHIP_PROFILE=1`. Record uploaded and downloaded bytes, CPU access overlap, flush count and wall time at the same scene. Page overlap is a conservative estimate.
+- Audit `UploadImageImmediate` for transfer cursor, packed formats and partial page writes. Submit overlapping queued GPU reads and writes before CPU writes, publish GPU-newer pages before partial writes, then mark host-newer pages.
+- Audit `ReadVram`, `LoadClutImmediate`, local-to-local and local-to-host transfers for page-scoped publication. Publish all pages for `SnapshotVram`, `CopyFrameToHostRgba`, `Present` and `PresentFromLocalMemory` until capture and presenter span lifetimes are verified.
+- Check initialization, reset, `ReleaseCpuBacking`, destruction and backend switches. Publish and complete outstanding work before backing reuse. Invalidate the mirror when the GL buffer or context changes.
+- Implement persistent ownership in stages using the standalone model. Upload exact runs without crossing GPU-newer gaps. Preserve shader-storage and buffer-update barriers for RAW, WAR and WAW, and stop on failed transfers.
+- Compare eager and persistent results with synthetic partial writes, wrapped pages, owner switches and identical frame captures. Measure transfer volume and frame time before enabling persistent mode by default.
+
 ## 4. Measure performance
 
 - The observed GPU5 card screen ran around 4.7 latches/s. Latches include repeats and do not measure game FPS. This observation is not a controlled benchmark.
