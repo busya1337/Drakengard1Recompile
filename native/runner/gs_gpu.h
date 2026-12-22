@@ -56,6 +56,19 @@ template<class Signature> auto load(const char* name) {
     }
  };
  inline Footprint pendingFootprint;
+ // Commands with disjoint GS pages can execute without a shader-storage
+ // barrier between them. Track all accesses since the last barrier.
+ struct DispatchHazards {
+    std::bitset<512> accessed;
+    bool before(const Command& c) {
+        Footprint current;
+        current.command(c);
+        bool conflict=(accessed & current.bits).any();
+        if(conflict)accessed.reset();
+        accessed|=current.bits;
+        return conflict;
+    }
+ };
  struct Device {
     static constexpr U ssbo=0x90d2, size=4194304;
     U program{},buffers[3]{};
@@ -139,7 +152,7 @@ template<class Signature> auto load(const char* name) {
         }
     };
     void (*update)(U,ptrdiff_t,ptrdiff_t,const void*)=load<void(U,ptrdiff_t,ptrdiff_t,const void*)>("glBufferSubData");
-    uint64_t writes{},reads{},syncNs{},drawCount{};
+    uint64_t writes{},reads{},syncNs{},drawCount{},dispatchBarriers{};
     void submit(){
         auto started=std::chrono::steady_clock::now();
         Pages sources,destinations;
@@ -159,20 +172,22 @@ template<class Signature> auto load(const char* name) {
         static auto base=load<void(U,U,U)>("glBindBufferBase");
         for(U i=0;i<3;i++)base(ssbo,i,buffers[i]);
         U start=0;
+        DispatchHazards hazards;
         for(auto& c:cmds){
+            if(hazards.before(c)){barrier(0x2000);++dispatchBarriers;}
             uniform(0,start);
             dispatch((c[30]-c[0]+8)/8,(c[31]-c[1]+8)/8,1);
-            barrier(0x2000);
             start+=c.size();
         }
-        barrier(0x200);
+        barrier(0x2200);
         bind(ssbo,buffers[0]);
         reads+=destinations.each([&](U pos,U len){read(ssbo,pos,len,vram+pos);});
         syncNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started).count();
         if(auto e=error())throw std::runtime_error("GS GPU GL error "+std::to_string(e));
         static U n=0;
         if(++n<=3||n%256==0)std::cerr<<"[gs-gpu] flush="<<n<<" draws="<<drawCount
-            <<" uploaded="<<writes<<" downloaded="<<reads<<" submit_ms="<<syncNs*1e-6<<std::endl;
+            <<" uploaded="<<writes<<" downloaded="<<reads<<" dispatch_barriers="<<dispatchBarriers
+            <<" submit_ms="<<syncNs*1e-6<<std::endl;
     }
 };
 }

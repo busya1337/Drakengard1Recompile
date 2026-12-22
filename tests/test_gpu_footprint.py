@@ -16,7 +16,22 @@ HARNESS = r"""
 using U = uint32_t;
 using Command = std::array<U, 320>;
 FOOTPRINT
+HAZARDS
 int main() {
+    {
+        DispatchHazards h;
+        Command a{}, b{}, c{};
+        a[3] = b[3] = c[3] = 1;
+        a[6] = 32 * 100;
+        b[2] = 32 * 10; b[6] = 32 * 110;
+        c[2] = 32 * 10; c[6] = 32 * 120;
+        assert(!h.before(a));
+        assert(!h.before(b));
+        assert(h.before(c));
+        // The barrier clears earlier accesses, while retaining this command.
+        assert(!h.before(a));
+        assert(h.before(c));
+    }
     {
         Footprint a, b;
         a.rectangle(0, 4, 0, 0, 0, 63, 31);
@@ -90,7 +105,11 @@ class GpuFootprintTests(unittest.TestCase):
         source = (ROOT / "native/runner/gs_gpu.h").read_text(encoding="utf-8")
         start = source.index("struct Footprint {")
         end = source.index("inline Footprint pendingFootprint;", start)
-        harness = HARNESS.replace("FOOTPRINT", source[start:end])
+        hazard_start = source.index("struct DispatchHazards {")
+        hazard_end = source.index("struct Device {", hazard_start)
+        harness = HARNESS.replace("FOOTPRINT", source[start:end]).replace(
+            "HAZARDS", source[hazard_start:hazard_end]
+        )
         with tempfile.TemporaryDirectory() as directory:
             directory = pathlib.Path(directory)
             cpp = directory / "footprint.cpp"

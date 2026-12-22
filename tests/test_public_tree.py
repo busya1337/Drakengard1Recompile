@@ -19,7 +19,7 @@ class SourceOnlyPublicTree(unittest.TestCase):
                 self.assertFalse(allowed_path(name))
 
     def test_only_approved_project_documents_and_skill_are_allowed(self):
-        for name in ("AGENTS.md", "PROJECT_MAP.md", ".agents/skills/graphify/SKILL.md"):
+        for name in ("AGENTS.md", "PROJECT_MAP.md", "ROADMAP.md", ".agents/skills/graphify/SKILL.md"):
             with self.subTest(name=name):
                 self.assertTrue(allowed_path(name))
         for name in (".agents/skills/other/SKILL.md", ".agents/skills/graphify/other.md",

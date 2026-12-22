@@ -56,6 +56,8 @@ Keyboard controls include J/L and I/K for the right stick, Q/E for L1/R1, 1/3 fo
 
 ## Development
 
+See the [development roadmap](ROADMAP.md) for milestones and acceptance criteria.
+
 Read [PROJECT_MAP.md](PROJECT_MAP.md) and [AGENTS.md](AGENTS.md) before investigating. Use the local Graphify graph in `graphify-out` when available and current. If it is stale or absent, inspect the source directly. Graphify output is generated locally and excluded from Git.
 
 Preparation lives in `scripts/build_pal.py`, `scripts/translate_pal.py` and related scripts. The runner overlays live in `native/runner/overlay.cmake` and `native/runner/cmake`. Fix generators or overlays so changes survive rebuilding.
