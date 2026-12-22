@@ -17,13 +17,15 @@
 #include <fstream>
 #include <array>
 #include <cstdlib>
+#include <string>
 
 int main(int argc, char** argv) {
+    const auto base = std::filesystem::absolute(argv[0]).parent_path();
+    configureHostPadControls((base / "config" / "controls.ini").string());
     std::array<std::string,12> params;
     std::array<char*,13> args{};
     int volume = 0;
     if (argc == 1) {
-        const auto base = std::filesystem::absolute(argv[0]).parent_path();
         std::ifstream config(base / "Drakengard.ini");
         params[0] = argv[0];
         std::ifstream settings(base / "volume.txt");

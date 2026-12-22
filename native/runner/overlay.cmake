@@ -47,6 +47,8 @@ function(drakengard_configure_runner)
     target_sources(ps2EntryRunner PRIVATE
         "${REPO_ROOT}/native/runner/main.cpp"
         "${REPO_ROOT}/native/runner/host_pad_input.cpp"
+        "${REPO_ROOT}/native/controls/ControlSettings.cpp"
+        "${REPO_ROOT}/native/controls/ControlMapper.cpp"
         "${REPO_ROOT}/native/runner/host_audio_output.cpp"
         "${REPO_ROOT}/native/runner/pad_control_file.cpp"
         "${REPO_ROOT}/native/runner/host_arrow_input.cpp" ${guest_sources})
@@ -110,6 +112,8 @@ function(drakengard_configure_runner)
         INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib")
     target_include_directories(ps2EntryRunner PRIVATE "${kernel_units}")
     target_include_directories(ps2EntryRunner PRIVATE "${GENERATED_DIR}")
+    target_include_directories(ps2EntryRunner PRIVATE "${REPO_ROOT}/native/controls")
+    target_compile_features(ps2EntryRunner PRIVATE cxx_std_20)
     set_target_properties(ps2EntryRunner PROPERTIES
         UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 16 INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF)
     if(MSVC)
