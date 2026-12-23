@@ -183,45 +183,8 @@ jobs:
           path: dist/canary
           if-no-files-found: error
 
-  kit:
-    runs-on: windows-latest
-    needs: [preparation, build]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: '3.12'
-      - name: Clone pinned PS2Recomp
-        shell: bash
-        run: |
-          set -euo pipefail
-          git clone https://github.com/ran-j/PS2Recomp.git tools/ps2recomp
-          git -C tools/ps2recomp checkout --detach eb8688b2fd191129f103a39543002c005b33409c
-      - name: Clone raylib 5.5
-        shell: bash
-        run: git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git prepare/raylib
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: canary-windows-x64
-          path: prepare/canary
-      - name: Assemble Windows canary kit
-        shell: bash
-        run: |
-          set -euo pipefail
-          python scripts/make_release_kit.py \
-            --out dist/kit --work prepare/work --cache prepare/cache \
-            --source-root . --target windows-x64 --ps2recomp tools/ps2recomp \
-            --raylib prepare/raylib --launcher prepare/canary/launcher \
-            --recompiler prepare/canary/ps2_recomp.exe \
-            --version "canary-${GITHUB_SHA}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: canary-kit-windows-x64
-          path: dist/kit/*
-          if-no-files-found: error
-
   artifacts:
-    needs: [preparation, build, kit]
+    needs: [preparation, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
