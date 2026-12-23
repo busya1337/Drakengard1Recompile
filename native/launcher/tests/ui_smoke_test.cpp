@@ -19,10 +19,12 @@
 namespace {
 QStringList qmlProblems;
 void messageHandler(QtMsgType type, const QMessageLogContext&, const QString& message) {
-    // Ignore Qt's expected missing-font warnings on offscreen platforms.
+    // QtQuick.Dialogs' offscreen FolderListModel warning is internal to Qt, not launcher QML.
     if (type == QtWarningMsg &&
         (message.contains("QFontDatabase: Cannot find font directory") ||
-         message.contains("Note that Qt no longer ships fonts")))
+         message.contains("Note that Qt no longer ships fonts") ||
+         message.contains("endResetModel called on QQuickFolderListModel") &&
+             message.contains("without calling beginResetModel first")))
         return;
     if (type == QtWarningMsg || type == QtCriticalMsg || type == QtFatalMsg)
         qmlProblems.push_back(message);
