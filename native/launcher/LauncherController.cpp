@@ -373,7 +373,7 @@ void LauncherController::startGameAfterVerification() {
         else {
             QString path = QFileInfo(activeCard).absoluteFilePath();
 #ifndef Q_OS_WIN
-            const bool wine = qEnvironmentVariable("DRAKENGARD_LAUNCHER_NATIVE") != "1";
+            const bool wine = qEnvironmentVariable("DRAKENGARD_LAUNCHER_WINE") == "1";
             // Wine's default Z: mapping is assumed for external POSIX card paths.
             if (wine) path = "Z:" + QDir::fromNativeSeparators(path);
 #endif

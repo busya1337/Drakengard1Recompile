@@ -991,14 +991,6 @@ private slots:
         QVERIFY(missing.install(missing.iso, missing.bios, missing.mec));
         launcher::LauncherController noExecutable(missing.root, missing.expected);
         QTRY_VERIFY_WITH_TIMEOUT(noExecutable.ready(), 5000);
-#if !defined(Q_OS_WIN)
-        struct RestoreEnv {
-            bool existed = qEnvironmentVariableIsSet("DRAKENGARD_LAUNCHER_NATIVE");
-            QByteArray value = qgetenv("DRAKENGARD_LAUNCHER_NATIVE");
-            ~RestoreEnv() { if (existed) qputenv("DRAKENGARD_LAUNCHER_NATIVE", value); else qunsetenv("DRAKENGARD_LAUNCHER_NATIVE"); }
-        } restore;
-        qputenv("DRAKENGARD_LAUNCHER_NATIVE", "1");
-#endif
         QSignalSpy planFailed(&noExecutable, &launcher::LauncherController::gameFailed);
         noExecutable.launchGame();
         QVERIFY(noExecutable.gameActive());
@@ -1017,12 +1009,6 @@ private slots:
         const QString stub = f.root+"/Drakengard";
         QVERIFY(writeFile(stub, "#!/bin/sh\nexit 0\n"));
         QVERIFY(QFile::setPermissions(stub, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        struct RestoreEnv {
-            bool existed = qEnvironmentVariableIsSet("DRAKENGARD_LAUNCHER_NATIVE");
-            QByteArray value = qgetenv("DRAKENGARD_LAUNCHER_NATIVE");
-            ~RestoreEnv() { if (existed) qputenv("DRAKENGARD_LAUNCHER_NATIVE", value); else qunsetenv("DRAKENGARD_LAUNCHER_NATIVE"); }
-        } restore;
-        qputenv("DRAKENGARD_LAUNCHER_NATIVE", "1");
 #endif
         launcher::LauncherController controller(f.root, f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
@@ -1053,18 +1039,13 @@ private slots:
         QVERIFY(writeValidCard(customCard));
         const QString capture = f.root + "/card-env.txt";
         struct RestoreEnv {
-            bool nativeExisted = qEnvironmentVariableIsSet("DRAKENGARD_LAUNCHER_NATIVE");
-            QByteArray native = qgetenv("DRAKENGARD_LAUNCHER_NATIVE");
             bool captureExisted = qEnvironmentVariableIsSet("CARD_CAPTURE");
             QByteArray captureValue = qgetenv("CARD_CAPTURE");
             ~RestoreEnv() {
-                if (nativeExisted) qputenv("DRAKENGARD_LAUNCHER_NATIVE", native);
-                else qunsetenv("DRAKENGARD_LAUNCHER_NATIVE");
                 if (captureExisted) qputenv("CARD_CAPTURE", captureValue);
                 else qunsetenv("CARD_CAPTURE");
             }
         } restore;
-        qputenv("DRAKENGARD_LAUNCHER_NATIVE", "1");
         qputenv("CARD_CAPTURE", QFile::encodeName(capture));
         launcher::LauncherController controller(f.root, f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
@@ -1101,12 +1082,6 @@ private slots:
         QVERIFY(writeFile(f.root+"/Drakengard","#!/bin/sh\nsleep 0.15\nexit 0\n"));
         QVERIFY(QFile::setPermissions(f.root+"/Drakengard",QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner));
         QVERIFY(writeValidCard(f.root+"/saves/Slot1.ps2",'a'));
-        struct RestoreEnv {
-            bool existed=qEnvironmentVariableIsSet("DRAKENGARD_LAUNCHER_NATIVE");
-            QByteArray value=qgetenv("DRAKENGARD_LAUNCHER_NATIVE");
-            ~RestoreEnv(){if(existed)qputenv("DRAKENGARD_LAUNCHER_NATIVE",value);else qunsetenv("DRAKENGARD_LAUNCHER_NATIVE");}
-        } restore;
-        qputenv("DRAKENGARD_LAUNCHER_NATIVE","1");
         launcher::LauncherController controller(f.root,f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(),5000);
         controller.launchGame();
@@ -1128,12 +1103,6 @@ private slots:
         const QString stub = f.root+"/Drakengard";
         QVERIFY(writeFile(stub, "#!/bin/sh\nsleep 0.2\nexit 7\n"));
         QVERIFY(QFile::setPermissions(stub, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        struct RestoreEnv {
-            bool existed = qEnvironmentVariableIsSet("DRAKENGARD_LAUNCHER_NATIVE");
-            QByteArray value = qgetenv("DRAKENGARD_LAUNCHER_NATIVE");
-            ~RestoreEnv() { if (existed) qputenv("DRAKENGARD_LAUNCHER_NATIVE", value); else qunsetenv("DRAKENGARD_LAUNCHER_NATIVE"); }
-        } restore;
-        qputenv("DRAKENGARD_LAUNCHER_NATIVE", "1");
         launcher::LauncherController controller(f.root, f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
         QQmlApplicationEngine engine;

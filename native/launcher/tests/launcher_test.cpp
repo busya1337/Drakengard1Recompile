@@ -1,6 +1,8 @@
 #include "Launcher.h"
 
 #include <QFile>
+#include <QFileInfo>
+#include <QDir>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -21,13 +23,43 @@ private slots:
         QVERIFY(windows.error.isEmpty());
         QVERIFY(windows.args.isEmpty());
         const auto native = buildLaunchPlan(Platform::Linux, dir.path(),
-                                             [](const QString&) { return QString("1"); });
+                                             [](const QString&) { return QString(); });
         QVERIFY(native.error.isEmpty());
-        QVERIFY(native.nativeUnverified);
+        QCOMPARE(native.program, QFileInfo(dir.filePath("Drakengard")).absoluteFilePath());
+        QVERIFY(native.args.isEmpty());
+        QVERIFY(!native.nativeUnverified);
+        const auto missingNative = buildLaunchPlan(Platform::Linux, dir.filePath("absent"),
+                                                    [](const QString&) { return QString(); });
+        QCOMPARE(missingNative.error, "Game executable is missing: " + QFileInfo(dir.filePath("absent/Drakengard")).absoluteFilePath());
         const auto missing = buildLaunchPlan(Platform::Windows, dir.filePath("absent"),
                                               [](const QString&) { return QString(); });
         QVERIFY(!missing.error.isEmpty());
     }
+
+#if !defined(Q_OS_WIN)
+    void explicitWineMode() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile game(dir.filePath("Drakengard.exe"));
+        QVERIFY(game.open(QIODevice::WriteOnly));
+        game.close();
+        const QString bin = dir.filePath("bin");
+        QVERIFY(QDir().mkpath(bin));
+        QFile wine(QDir(bin).filePath("wine"));
+        QVERIFY(wine.open(QIODevice::WriteOnly));
+        wine.close();
+        QVERIFY(QFile::setPermissions(wine.fileName(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QByteArray oldPath = qgetenv("PATH");
+        const bool hadPath = qEnvironmentVariableIsSet("PATH");
+        qputenv("PATH", QFile::encodeName(bin));
+        const auto plan = buildLaunchPlan(Platform::Linux, dir.path(),
+            [](const QString& name) { return name == "DRAKENGARD_LAUNCHER_WINE" ? QString("1") : QString(); });
+        if (hadPath) qputenv("PATH", oldPath); else qunsetenv("PATH");
+        QVERIFY2(plan.error.isEmpty(), qPrintable(plan.error));
+        QCOMPARE(plan.program, QFileInfo(wine.fileName()).absoluteFilePath());
+        QCOMPARE(plan.args, QStringList{QFileInfo(game.fileName()).absoluteFilePath()});
+    }
+#endif
 
     void exitCode() {
         if (!QFileInfo("/bin/sh").isExecutable()) QSKIP("requires /bin/sh");

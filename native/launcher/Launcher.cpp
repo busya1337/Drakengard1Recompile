@@ -6,11 +6,11 @@
 namespace launcher {
 LaunchPlan buildLaunchPlan(Platform p,const QString& dir,const EnvLookup& env){
  LaunchPlan x;x.workingDirectory=QFileInfo(dir).absoluteFilePath();
- const bool native=p==Platform::Linux&&env("DRAKENGARD_LAUNCHER_NATIVE")=="1";
- const QString exe=QDir(x.workingDirectory).filePath(p==Platform::Windows||!native?"Drakengard.exe":"Drakengard");
+ const bool wine=p==Platform::Linux&&env("DRAKENGARD_LAUNCHER_WINE")=="1";
+ const QString exe=QDir(x.workingDirectory).filePath(p==Platform::Windows||wine?"Drakengard.exe":"Drakengard");
  if(!QFileInfo(exe).isFile()){x.error="Game executable is missing: "+exe;return x;}
- if(p==Platform::Linux&&!native){x.program=QStandardPaths::findExecutable("wine");if(x.program.isEmpty()){x.error="Wine was not found; install Wine or explicitly enable the unverified native launcher.";return x;}x.args={QFileInfo(exe).absoluteFilePath()};}
- else{x.program=QFileInfo(exe).absoluteFilePath();x.nativeUnverified=native;}
+ if(wine){x.program=QStandardPaths::findExecutable("wine");if(x.program.isEmpty()){x.error="Wine was not found; install Wine or unset DRAKENGARD_LAUNCHER_WINE.";return x;}x.args={QFileInfo(exe).absoluteFilePath()};}
+ else{x.program=QFileInfo(exe).absoluteFilePath();}
  return x;
 }
 Launcher::Launcher(QObject* parent):QObject(parent){connect(&process,&QProcess::started,this,&Launcher::started);connect(&process,&QProcess::finished,this,&Launcher::finished);connect(&process,&QProcess::errorOccurred,this,[this](QProcess::ProcessError){emit errorOccurred(process.errorString());});}
