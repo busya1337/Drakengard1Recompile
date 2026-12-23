@@ -136,7 +136,7 @@ def tree_digest(path: Path) -> str:
             target = os.readlink(item).encode("utf-8")
             digest.update(b"L" + len(target).to_bytes(4, "big") + target)
         else:
-            digest.update(b"F" + bytes([bool(info.st_mode & 0o111)]))
+            digest.update(b"F")
             content_hash = bytes.fromhex(_sha(item))
             digest.update(content_hash)
     return digest.hexdigest()

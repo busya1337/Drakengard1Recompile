@@ -52,15 +52,111 @@ jobs:
           name: ps2recomp-${{ matrix.os }}
           path: dist/*
 
+  launcher:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # v4.3.1, pinned to its verified release commit.
+      - uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730
+        with:
+          version: '6.8.3'
+          host: windows
+          arch: win64_msvc2022_64
+      - name: Configure launcher
+        run: cmake -S native/launcher -B build/launcher -DCMAKE_BUILD_TYPE=Release
+      - name: Build launcher
+        run: cmake --build build/launcher --config Release -j 4
+      - name: Test launcher
+        run: ctest --test-dir build/launcher -C Release --output-on-failure
+      - name: Stage Windows launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/launcher
+          if [ -f build/launcher/bin/Release/DrakengardLauncher.exe ]; then
+            cp build/launcher/bin/Release/DrakengardLauncher.exe dist/launcher/
+          else
+            candidate="$(find build/launcher/bin -type f -name DrakengardLauncher.exe -print -quit)"
+            test -n "$candidate"
+            cp "$candidate" dist/launcher/
+          fi
+          windeployqt --release --no-translations --qmldir native/launcher/qml --dir dist/launcher dist/launcher/DrakengardLauncher.exe
+          test -f dist/launcher/Qt6QuickControls2.dll
+          test -f dist/launcher/Qt6Quick.dll
+          test -f dist/launcher/platforms/qwindows.dll
+          for dll in d3dcompiler_47.dll opengl32sw.dll; do
+            if [ -f "$QT_ROOT_DIR/bin/$dll" ] && [ ! -f "dist/launcher/$dll" ]; then
+              cp "$QT_ROOT_DIR/bin/$dll" dist/launcher/
+            fi
+          done
+          rm -rf dist/launcher/config dist/launcher/ui_smoke_test.txt
+          find dist/launcher -maxdepth 1 -name '*.log' -delete
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kit-launcher-windows
+          path: dist/launcher/*
+          if-no-files-found: error
+
+  kit:
+    needs: [recompiler, launcher]
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Clone pinned PS2Recomp
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone https://github.com/ran-j/PS2Recomp.git tools/ps2recomp
+          git -C tools/ps2recomp checkout --detach eb8688b2fd191129f103a39543002c005b33409c
+      - name: Clone raylib 5.5
+        shell: bash
+        run: git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git prepare/raylib
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ps2recomp-windows-latest
+          path: prepare/recompiler
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kit-launcher-windows
+          path: prepare/launcher
+      - name: Assemble and verify Windows kit
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/make_release_kit.py \
+            --out dist/kit --work prepare/work --cache prepare/cache \
+            --source-root . --target windows-x64 --ps2recomp tools/ps2recomp \
+            --raylib prepare/raylib --launcher prepare/launcher \
+            --recompiler prepare/recompiler/ps2_recomp.exe
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/kit/*.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: drakengard-kit-windows-x64
+          path: dist/kit/*
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: recompiler
+    needs: [recompiler, kit]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: ps2recomp-*
           merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: drakengard-kit-windows-x64
           path: dist
       - name: Publish GitHub release
         env:

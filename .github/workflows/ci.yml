@@ -23,17 +23,15 @@ jobs:
           python -m unittest discover -s tests -v 2>&1 | tee preparation-tests.txt
       - run: python scripts/check_public_tree.py
       - run: git diff --check
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: preparation-${{ matrix.os }}-py${{ matrix.python }}
-          path: preparation-tests.txt
-          if-no-files-found: error
-
-  launcher:
+  build:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            artifact: canary-linux-x64
+          - os: windows-latest
+            artifact: canary-windows-x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,37 +62,37 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p dist/launcher
+          mkdir -p dist/canary/launcher
           if [ -f build/launcher/bin/DrakengardLauncher ]; then
-            cp build/launcher/bin/DrakengardLauncher dist/launcher/
+            cp build/launcher/bin/DrakengardLauncher dist/canary/launcher/
           elif [ -f build/launcher/bin/Release/DrakengardLauncher.exe ]; then
-            cp build/launcher/bin/Release/DrakengardLauncher.exe dist/launcher/
+            cp build/launcher/bin/Release/DrakengardLauncher.exe dist/canary/launcher/
           else
             candidate="$(find build/launcher/bin -type f \( -name DrakengardLauncher -o -name DrakengardLauncher.exe \) -print -quit)"
             test -n "$candidate"
-            cp "$candidate" dist/launcher/
+            cp "$candidate" dist/canary/launcher/
           fi
           if [ "$RUNNER_OS" = Windows ]; then
-            windeployqt --release --no-translations --qmldir native/launcher/qml --dir dist/launcher dist/launcher/DrakengardLauncher.exe
-            test -f dist/launcher/Qt6QuickControls2.dll
-            test -f dist/launcher/Qt6Quick.dll
-            test -f dist/launcher/platforms/qwindows.dll
+            windeployqt --release --no-translations --qmldir native/launcher/qml --dir dist/canary/launcher dist/canary/launcher/DrakengardLauncher.exe
+            test -f dist/canary/launcher/Qt6QuickControls2.dll
+            test -f dist/canary/launcher/Qt6Quick.dll
+            test -f dist/canary/launcher/platforms/qwindows.dll
             for dll in d3dcompiler_47.dll opengl32sw.dll; do
-              if [ -f "$QT_ROOT_DIR/bin/$dll" ] && [ ! -f "dist/launcher/$dll" ]; then
-                cp "$QT_ROOT_DIR/bin/$dll" dist/launcher/
+              if [ -f "$QT_ROOT_DIR/bin/$dll" ] && [ ! -f "dist/canary/launcher/$dll" ]; then
+                cp "$QT_ROOT_DIR/bin/$dll" dist/canary/launcher/
               fi
             done
           else
-            mkdir -p dist/launcher/lib dist/launcher/plugins dist/launcher/qml
-            cp -a "$QT_ROOT_DIR"/lib/libQt6*.so* dist/launcher/lib/
+            mkdir -p dist/canary/launcher/lib dist/canary/launcher/plugins dist/canary/launcher/qml
+            cp -a "$QT_ROOT_DIR"/lib/libQt6*.so* dist/canary/launcher/lib/
             shopt -s nullglob
             for lib in "$QT_ROOT_DIR"/lib/libicu*.so*; do
-              cp -a "$lib" dist/launcher/lib/
+              cp -a "$lib" dist/canary/launcher/lib/
             done
-            cp -a "$QT_ROOT_DIR"/plugins/. dist/launcher/plugins/
-            cp -a "$QT_ROOT_DIR"/qml/. dist/launcher/qml/
-            printf '[Paths]\nPrefix=.\nPlugins=plugins\nQmlImports=qml\n' > dist/launcher/qt.conf
-            cat > dist/launcher/run-drakengard-launcher.sh <<'EOF'
+            cp -a "$QT_ROOT_DIR"/plugins/. dist/canary/launcher/plugins/
+            cp -a "$QT_ROOT_DIR"/qml/. dist/canary/launcher/qml/
+            printf '[Paths]\nPrefix=.\nPlugins=plugins\nQmlImports=qml\n' > dist/canary/launcher/qt.conf
+            cat > dist/canary/launcher/run-drakengard-launcher.sh <<'EOF'
           #!/bin/sh
           DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
           export LD_LIBRARY_PATH="$DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -102,15 +100,15 @@ jobs:
           export QML2_IMPORT_PATH="$DIR/qml"
           exec "$DIR/DrakengardLauncher" "$@"
           EOF
-            chmod +x dist/launcher/run-drakengard-launcher.sh dist/launcher/DrakengardLauncher
-            find dist/launcher/lib -maxdepth 1 -name 'libQt6QuickControls2.so*' | grep -q .
-            if LD_LIBRARY_PATH=dist/launcher/lib ldd dist/launcher/DrakengardLauncher | grep -q 'not found'; then
+            chmod +x dist/canary/launcher/run-drakengard-launcher.sh dist/canary/launcher/DrakengardLauncher
+            find dist/canary/launcher/lib -maxdepth 1 -name 'libQt6QuickControls2.so*' | grep -q .
+            if LD_LIBRARY_PATH=dist/canary/launcher/lib ldd dist/canary/launcher/DrakengardLauncher | grep -q 'not found'; then
               echo "Staged launcher has unresolved shared libraries"
               exit 1
             fi
             log="$RUNNER_TEMP/launcher-stage.log"
             set +e
-            env -i HOME="$RUNNER_TEMP" PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_QUICK_CONTROLS_STYLE=Basic timeout 4s dist/launcher/run-drakengard-launcher.sh > "$log" 2>&1
+            env -i HOME="$RUNNER_TEMP" PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_QUICK_CONTROLS_STYLE=Basic timeout 4s dist/canary/launcher/run-drakengard-launcher.sh > "$log" 2>&1
             rc=$?
             set -e
             if [ "$rc" -ne 124 ]; then
@@ -119,22 +117,8 @@ jobs:
               exit 1
             fi
           fi
-          rm -rf dist/launcher/config dist/launcher/ui_smoke_test.txt
-          find dist/launcher -maxdepth 1 -name '*.log' -delete
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: launcher-${{ matrix.os }}
-          path: dist/launcher/*
-          if-no-files-found: error
-
-  native:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          rm -rf dist/canary/launcher/config dist/canary/launcher/ui_smoke_test.txt
+          find dist/canary/launcher -maxdepth 1 -name '*.log' -delete
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
@@ -181,29 +165,31 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p dist
+          mkdir -p dist/canary
           if [ -f build/ps2recomp-tools/ps2xRecomp/ps2_recomp.exe ]; then
-            cp build/ps2recomp-tools/ps2xRecomp/ps2_recomp.exe dist/
+            cp build/ps2recomp-tools/ps2xRecomp/ps2_recomp.exe dist/canary/
           elif [ -f build/ps2recomp-tools/ps2xRecomp/Release/ps2_recomp.exe ]; then
-            cp build/ps2recomp-tools/ps2xRecomp/Release/ps2_recomp.exe dist/
+            cp build/ps2recomp-tools/ps2xRecomp/Release/ps2_recomp.exe dist/canary/
           elif [ -f build/ps2recomp-tools/ps2xRecomp/ps2_recomp ]; then
-            cp build/ps2recomp-tools/ps2xRecomp/ps2_recomp dist/
+            cp build/ps2recomp-tools/ps2xRecomp/ps2_recomp dist/canary/
           else
-            cp build/ps2recomp-tools/ps2xRecomp/Release/ps2_recomp dist/
+            cp build/ps2recomp-tools/ps2xRecomp/Release/ps2_recomp dist/canary/
           fi
-          test -f dist/ps2_recomp -o -f dist/ps2_recomp.exe
+          test -f dist/canary/ps2_recomp -o -f dist/canary/ps2_recomp.exe
+          if [ "$RUNNER_OS" = Linux ]; then chmod +x dist/canary/ps2_recomp; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-${{ matrix.os }}
-          path: dist/*
+          name: ${{ matrix.artifact }}
+          path: dist/canary
           if-no-files-found: error
 
   artifacts:
-    needs: [preparation, launcher, native]
+    needs: [preparation, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: canary-*
           path: artifacts
       - name: Build combined bundle
         shell: bash

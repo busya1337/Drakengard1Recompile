@@ -1,4 +1,8 @@
 """Prepare and install a private, reproducible Drakengard local build."""
+import sys
+
+sys.dont_write_bytecode = True
+
 import argparse
 import hashlib
 import json
@@ -8,7 +12,6 @@ import re
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 import time
 

@@ -1,6 +1,7 @@
 import json
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -113,6 +114,19 @@ class BuildKitTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             copy_tree(bad, rejected)
         self.assertFalse(rejected.exists())
+
+    @unittest.skipIf(os.name == "nt", "chmod permissions are not meaningful on Windows")
+    def test_tree_digest_ignores_modes_but_detects_content_changes(self):
+        tree = self.root / "digest-tree"
+        tree.mkdir()
+        file = tree / "file"
+        file.write_text("original")
+        file.chmod(0o644)
+        digest = tree_digest(tree)
+        file.chmod(0o755)
+        self.assertEqual(tree_digest(tree), digest)
+        file.write_text("changed")
+        self.assertNotEqual(tree_digest(tree), digest)
 
     def test_launcher_game_data_is_refused(self):
         (self.launcher / "data").mkdir()

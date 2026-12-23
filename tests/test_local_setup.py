@@ -132,6 +132,27 @@ h=profile['sha256']
         path.write_bytes(self.data[name])
         return path
 
+    def test_direct_help_does_not_write_bytecode_into_script_tree(self):
+        scripts = self.base / "bundled-kit/scripts"
+        scripts.mkdir(parents=True)
+        copied_setup = scripts / "local_setup.py"
+        copied_setup.write_bytes((ROOT / "scripts/local_setup.py").read_bytes())
+        imports = self.base / "imports"
+        imports.mkdir()
+        (imports / "make_build_kit.py").write_text("", encoding="utf-8")
+        (imports / "check_public_tree.py").write_text("def allowed_path(path): return True\n",
+                                                       encoding="utf-8")
+        (imports / "offline_deps.py").write_text("def patch_offline_ffmpeg(*args): pass\n",
+                                                  encoding="utf-8")
+        env = os.environ.copy()
+        env.pop("PYTHONDONTWRITEBYTECODE", None)
+        env["PYTHONPATH"] = str(imports)
+        result = subprocess.run([sys.executable, str(copied_setup), "--help"],
+                                text=True, capture_output=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((scripts / "__pycache__").exists())
+        self.assertFalse((imports / "__pycache__").exists())
+
     def run_setup(self, *extra, env=None):
         command = [sys.executable, str(ROOT / "scripts/local_setup.py"), "--kit", str(self.kit),
                    "--iso", str(self.iso), "--bios", str(self.bios), "--mec", str(self.mec),
