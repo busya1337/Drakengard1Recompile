@@ -73,7 +73,7 @@ int main() {
     CHECK(active&&*active==std::filesystem::weakly_canonical(temp/"saves"/"Slot1.ps2"));
     {std::ofstream f(temp/"config"/"Drakengard.ini",std::ios::trunc);f<<"invalid\n";}
     std::string bad="";CHECK(!loadConfig(temp,&c));CHECK(ensureConfig(temp)); // existing malformed file is untouched
-    std::ifstream f(temp/"config"/"Drakengard.ini");std::stringstream bytes;bytes<<f.rdbuf();CHECK(bytes.str()=="invalid\n");
+    {std::ifstream f(temp/"config"/"Drakengard.ini");std::stringstream bytes;bytes<<f.rdbuf();CHECK(bytes.str()=="invalid\n");}
     std::filesystem::remove(temp/"config"/"Drakengard.ini");
     {std::ofstream f(temp/"Drakengard.ini");f<<"boot.elf\niso.iso\nplan.bin\n"<<c.firmware.bootPlanSha256<<"\nstate.bin\n"<<c.firmware.hardwareStateSha256<<"\nbios.bin\n"<<c.firmware.biosSha256<<"\nmec.bin\n"<<c.firmware.mecSha256<<"\n";}
     {std::ofstream f(temp/"config"/"controls.ini");f<<"[controls]\nversion=1\nactive=default\n[profile.default]\ncross.key=Q\n";}
