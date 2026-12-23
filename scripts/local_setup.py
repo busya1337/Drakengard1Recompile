@@ -16,6 +16,7 @@ import tempfile
 import time
 
 import make_build_kit
+from config_ini import Ini, migrate_legacy
 from check_public_tree import allowed_path
 from offline_deps import patch_offline_ffmpeg
 
@@ -83,6 +84,7 @@ def _source_digest(root):
         "scripts": _source_tree_digest(root / "scripts") if (root / "scripts").is_dir() else None,
         "native": _source_tree_digest(root / "native") if (root / "native").is_dir() else None,
         "profile": sha256(root / "config/profile.json"),
+        "config_template": sha256(root / "config/Drakengard.ini"),
         "ps2recomp": _source_tree_digest(root / "tools/ps2recomp"),
         "raylib": _source_tree_digest(root / "deps/raylib"),
         "ffmpeg": (_source_tree_digest(root / "deps/ffmpeg")
@@ -136,7 +138,7 @@ def _tree_exclude(*names):
 
 def _copy_public(source, destination):
     source, destination = Path(source), Path(destination)
-    for base in ("scripts", "native", "config/profile.json", "README.md", "LICENSE"):
+    for base in ("scripts", "native", "config/profile.json", "config/Drakengard.ini", "README.md", "LICENSE"):
         item = source / base
         if not item.exists():
             continue
@@ -145,7 +147,7 @@ def _copy_public(source, destination):
             if entry.is_symlink() or not entry.is_file():
                 continue
             relative = entry.relative_to(source).as_posix()
-            if relative != "config/profile.json" and not allowed_path(relative):
+            if relative not in {"config/profile.json", "config/Drakengard.ini"} and not allowed_path(relative):
                 continue
             target = destination / relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -248,7 +250,7 @@ def _validate(staging, target, profile):
         raise SetupError("staging directory is a symlink")
     runner = "Drakengard.exe" if target == "windows-x64" else "Drakengard"
     launcher = "DrakengardLauncher.exe" if target == "windows-x64" else "DrakengardLauncher"
-    required = [root / runner, root / "Drakengard.ini", root / "data/boot-plan.bin",
+    required = [root / runner, root / "config/Drakengard.ini", root / "data/boot-plan.bin",
                 root / "data/hardware-state.bin", root / "data/Europe.bin",
                 root / "data/Europe.mec", root / launcher]
     for path in required:
@@ -259,19 +261,28 @@ def _validate(staging, target, profile):
     for path in (root / "data", root / "config"):
         if path.is_symlink():
             raise SetupError(f"Unsafe package directory: {path.relative_to(root)}")
+    if not (root / "config").is_dir():
+        raise SetupError("Missing or unsafe package directory: config")
     if (root / "data/boot.elf").exists() or (root / "data/boot.elf").is_symlink():
         raise SetupError("Package must not contain data/boot.elf")
     hashes = profile["sha256"]
     for rel, key in (("data/boot-plan.bin", "boot_plan"), ("data/hardware-state.bin", "hardware_state"),
                      ("data/Europe.bin", "bios"), ("data/Europe.mec", "mec")):
         _hash_file(root / rel, hashes[key], rel)
-    ini = (root / "Drakengard.ini").read_text(encoding="utf-8")
-    lines = ini.splitlines()
-    if ini.startswith("\ufeff") or len(lines) < 10 or (
-            lines[0] != "data/boot.elf" or lines[3] != hashes["boot_plan"]
-            or lines[5] != hashes["hardware_state"] or lines[7] != hashes["bios"]
-            or lines[9] != hashes["mec"]):
-        raise SetupError("Drakengard.ini does not match the profile")
+    try:
+        ini = Ini.read(root / "config/Drakengard.ini")
+    except (OSError, UnicodeError) as error:
+        raise SetupError(f"Cannot read config/Drakengard.ini: {error}") from error
+    expected_paths = {"boot_elf": "data/boot.elf", "boot_plan": "data/boot-plan.bin",
+                      "hardware_state": "data/hardware-state.bin", "bios": "data/Europe.bin",
+                      "mec": "data/Europe.mec"}
+    if ini.get("Config", "version") != "1" or not ini.get("Firmware", "iso"):
+        raise SetupError("config/Drakengard.ini has invalid Config/Firmware settings")
+    for key, path in expected_paths.items():
+        if ini.get("Firmware", key) != path:
+            raise SetupError(f"config/Drakengard.ini has invalid Firmware/{key}")
+        if key != "boot_elf" and ini.get("Firmware", key + "_sha256") != hashes[key]:
+            raise SetupError(f"config/Drakengard.ini has invalid Firmware/{key}_sha256")
 
 
 def _merge_user_path(source, destination, root, overwrite=False):
@@ -304,14 +315,26 @@ def _activate(staging, install, state_path):
     if install.is_symlink() or (install.exists() and not install.is_dir()):
         raise SetupError(f"install path must be a real directory: {install}")
     if install.exists():
-        for name in ("saves", "config", "mc0", "mc1"):
+        for name in ("saves", "mc0", "mc1"):
             source = install / name
             if source.is_dir() and not source.is_symlink():
                 _merge_user_path(source, Path(staging) / name, source)
-        for name in ("volume.txt", "gs-live-scale.txt"):
-            source = install / name
-            if source.is_file() and not source.is_symlink():
-                _merge_user_path(source, Path(staging) / name, install, overwrite=True)
+        old_config = install / "config"
+        new_ini_path = Path(staging) / "config/Drakengard.ini"
+        new_ini = Ini.read(new_ini_path)
+        old_ini_path = old_config / "Drakengard.ini"
+        if old_config.is_dir() and not old_config.is_symlink():
+            for item in old_config.iterdir():
+                if item.name in {"Drakengard.ini", "controls.ini", "launcher.ini"}:
+                    continue
+                _merge_user_path(item, Path(staging) / "config" / item.name, install)
+        if old_ini_path.is_file() and not old_ini_path.is_symlink():
+            new_ini.merge_sections(Ini.read(old_ini_path), exclude={"Config", "Firmware"})
+        else:
+            migrate_legacy(new_ini, install)
+        new_ini.validate()
+        from package_pal import atomic_write
+        atomic_write(new_ini_path, new_ini.text().encode("utf-8"))
         backup = install.parent / f"{install.name}.previous-{time.time_ns()}"
         os.replace(install, backup)
         try:

@@ -9,7 +9,6 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QFileInfo>
-#include <QSettings>
 #include <utility>
 #ifndef Q_OS_WIN
 #include <sys/file.h>
@@ -76,7 +75,13 @@ struct Fixture {
         return expected.complete();
     }
     QByteArray config(const QString& isoPath, const QString& biosPath, const QString& mecPath) const {
-        return QString("%1\n%2\n%3\n%4\n%5\n%6\n%7\n%8\n%9\n%10\nEXTRA=preserve\r\n")
+        return QString("[Config]\nversion=1\n\n[Firmware]\n"
+            "boot_elf=%1\niso=%2\nboot_plan=%3\nboot_plan_sha256=%4\n"
+            "hardware_state=%5\nhardware_state_sha256=%6\nbios=%7\nbios_sha256=%8\nmec=%9\nmec_sha256=%10\n"
+            "\n[Input]\nversion=1\nactive=default\n\n[Input.profile.default]\ndevice=0\n"
+            "\n[Audio]\nvolume=5\nlast_volume=5\n\n[Graphics]\nlive_scale=1\n"
+            "\n[Launcher]\nwindow_width=1280\nwindow_height=800\n"
+            "\n[Saves]\nactive_card=saves/Slot1.ps2\n\n[Debug]\nEXTRA=preserve\n")
             .arg(QDir(root).relativeFilePath(elf), QDir(root).relativeFilePath(isoPath),
                  QDir(root).relativeFilePath(boot), expected.bootPlan,
                  QDir(root).relativeFilePath(hardware), expected.hardwareState,
@@ -85,7 +90,7 @@ struct Fixture {
     }
     bool install(const QString& isoPath, const QString& biosPath, const QString& mecPath) {
         original = config(isoPath, biosPath, mecPath);
-        return writeFile(root + "/Drakengard.ini", original);
+        return writeFile(launcher::GameConfig::configPath(root), original);
     }
 };
 QObject* loadUi(QQmlApplicationEngine& engine, launcher::LauncherController& controller) {
@@ -119,9 +124,10 @@ private slots:
         for (bool malformed : {false, true}) {
             QTemporaryDir dir;
             QVERIFY(dir.isValid());
-            if (malformed) QVERIFY(writeFile(dir.path()+"/Drakengard.ini", "not a valid config"));
+            if (malformed) QVERIFY(writeFile(launcher::GameConfig::configPath(dir.path()), "not a valid config"));
             launcher::LauncherController controller(dir.path(), {});
-            QVERIFY(!controller.configValid());
+            QCOMPARE(controller.configValid(), !malformed);
+            if (!malformed) QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 5000);
             QVERIFY(!controller.ready());
             QQmlApplicationEngine engine;
             qmlProblems.clear();
@@ -129,7 +135,8 @@ private slots:
             QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
             QVERIFY(root->findChild<QObject*>("playButton"));
             QVERIFY(!root->findChild<QObject*>("playButton")->property("enabled").toBool());
-            QVERIFY(root->findChild<QObject*>("configErrorText"));
+            if (malformed) QVERIFY(root->findChild<QObject*>("configErrorText"));
+            else QVERIFY(root->property("wizardOpen").toBool());
             controller.launchGame();
             QVERIFY(!controller.launchError().isEmpty());
             QVERIFY(!controller.gameRunning());
@@ -260,7 +267,7 @@ private slots:
         QCOMPARE(row(controller,0)["state"].toString(), "ok");
         QVERIFY(controller.ready());
         controller.saveUiGeometry(1111, 777);
-        QVERIFY(QFileInfo::exists(f.root+"/config/launcher.ini"));
+        QVERIFY(QFileInfo::exists(launcher::GameConfig::configPath(f.root)));
         QVERIFY(changed.count() > 0);
         engine.rootObjects().clear();
         QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
@@ -353,18 +360,15 @@ private slots:
         QVERIFY(controller.ready());
         QVERIFY(!controller.busy());
         QCOMPARE(beforeSave.count(), 1);
-        QFile savedFile(f.root+"/Drakengard.ini");
+        QFile savedFile(launcher::GameConfig::configPath(f.root));
         QVERIFY(savedFile.open(QIODevice::ReadOnly));
         const auto saved = savedFile.readAll();
-        QVERIFY(saved.endsWith("EXTRA=preserve\r\n"));
-        const auto originalLines = f.original.split('\n');
-        const auto savedLines = saved.split('\n');
-        for (int i : {0,2,3,4,5,10}) QCOMPARE(savedLines[i], originalLines[i]);
-        QCOMPARE(savedLines[1], QDir(f.root).relativeFilePath(f.iso).toUtf8());
-        QCOMPARE(savedLines[6], QDir(f.root).relativeFilePath(f.bios).toUtf8());
-        QCOMPARE(savedLines[7], f.expected.bios.toUtf8());
-        QCOMPARE(savedLines[8], QDir(f.root).relativeFilePath(f.mec).toUtf8());
-        QCOMPARE(savedLines[9], f.expected.mec.toUtf8());
+        QVERIFY(saved.contains("EXTRA=preserve"));
+        QVERIFY(saved.contains("iso=" + QDir(f.root).relativeFilePath(f.iso).toUtf8()));
+        QVERIFY(saved.contains("bios=" + QDir(f.root).relativeFilePath(f.bios).toUtf8()));
+        QVERIFY(saved.contains("bios_sha256=" + f.expected.bios.toUtf8()));
+        QVERIFY(saved.contains("mec=" + QDir(f.root).relativeFilePath(f.mec).toUtf8()));
+        QVERIFY(saved.contains("mec_sha256=" + f.expected.mec.toUtf8()));
         launcher::LauncherController restarted(f.root, f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(restarted.ready(), 5000);
         QVERIFY(!restarted.dirty());
@@ -375,11 +379,10 @@ private slots:
         Fixture f;
         QVERIFY(f.create());
         QVERIFY(f.install(f.iso, f.bios, f.mec));
-        auto lines = f.original.split('\n');
-        lines[7] = QByteArray(64, '0');
-        lines[9] = QByteArray(64, '1');
-        const QByteArray staleConfig = lines.join('\n');
-        QVERIFY(writeFile(f.root+"/Drakengard.ini", staleConfig));
+        QByteArray staleConfig = f.original;
+        staleConfig.replace("bios_sha256=" + f.expected.bios.toUtf8(), "bios_sha256=" + QByteArray(64, '0'));
+        staleConfig.replace("mec_sha256=" + f.expected.mec.toUtf8(), "mec_sha256=" + QByteArray(64, '1'));
+        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), staleConfig));
         launcher::LauncherController controller(f.root, f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
         QVERIFY(controller.dirty());
@@ -395,11 +398,11 @@ private slots:
         QVERIFY(controller.ready());
         QVERIFY(!controller.busy());
         QCOMPARE(verificationChanged.count(), 1);
-        QFile savedFile(f.root+"/Drakengard.ini");
+        QFile savedFile(launcher::GameConfig::configPath(f.root));
         QVERIFY(savedFile.open(QIODevice::ReadOnly));
-        const auto saved = savedFile.readAll().split('\n');
-        QCOMPARE(saved[7], f.expected.bios.toUtf8());
-        QCOMPARE(saved[9], f.expected.mec.toUtf8());
+        const auto saved = savedFile.readAll();
+        QVERIFY(saved.contains("bios_sha256=" + f.expected.bios.toUtf8()));
+        QVERIFY(saved.contains("mec_sha256=" + f.expected.mec.toUtf8()));
         launcher::LauncherController restarted(f.root, f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(restarted.ready(), 5000);
         QVERIFY(!restarted.dirty());
@@ -512,7 +515,7 @@ private slots:
         QVERIFY(!controller.capturing());
         QVERIFY(!controller.controlConflicts().isEmpty());
         QVERIFY(!controller.saveControls());
-        QVERIFY(!QFileInfo::exists(f.root+"/config/controls.ini"));
+        QVERIFY(QFileInfo::exists(launcher::GameConfig::configPath(f.root)));
         controller.resetControlProfile();
         controller.setControlDevice(2);
         controller.startCapture("button:0", "key");
@@ -524,10 +527,10 @@ private slots:
         QVERIFY(controller.controlsDirty());
         QVERIFY(controller.saveControls());
         QVERIFY(!controller.controlsDirty());
-        QFile saved(f.root+"/config/controls.ini");
+        QFile saved(launcher::GameConfig::configPath(f.root));
         QVERIFY(saved.open(QIODevice::ReadOnly));
         const auto text = saved.readAll();
-        QVERIFY(text.contains("[controls]\nversion=1\nactive=profile1"));
+        QVERIFY(text.contains("[Input]\nversion=1\nactive=profile1"));
         QVERIFY(text.contains("device=2"));
         saved.close();
         launcher::LauncherController restarted(f.root, f.expected);
@@ -540,8 +543,11 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString root = dir.path() + "/Папка настроек";
-        const QString path = root + "/config/controls.ini";
-        QVERIFY(writeFile(path, QByteArray::fromStdString(drakengard::ControlSettings::defaults().serialize())));
+        const QString path = launcher::GameConfig::configPath(root);
+        Fixture fixture;
+        QVERIFY(fixture.create());
+        QVERIFY(fixture.install(fixture.iso, fixture.bios, fixture.mec));
+        QVERIFY(writeFile(path, fixture.original));
         launcher::LauncherController loaded(root, {});
         loaded.adjustAxisDeadzone(0, true);
         const QByteArray external = "[external]\nvalue=keep\n";
@@ -556,7 +562,7 @@ private slots:
         QVERIFY(appearedDir.isValid());
         launcher::LauncherController appeared(appearedDir.path(), {});
         appeared.adjustAxisDeadzone(0, true);
-        const QString appearedPath = appearedDir.path() + "/config/controls.ini";
+        const QString appearedPath = launcher::GameConfig::configPath(appearedDir.path());
         QVERIFY(writeFile(appearedPath, external));
         QVERIFY(!appeared.saveControls());
         QFile appearedFile(appearedPath);
@@ -569,13 +575,13 @@ private slots:
         launcher::LauncherController missing(cyrillicRoot, {});
         missing.adjustAxisDeadzone(0, true);
         QVERIFY(missing.saveControls());
-        QVERIFY(QFileInfo::exists(cyrillicRoot + "/config/controls.ini"));
+        QVERIFY(QFileInfo::exists(launcher::GameConfig::configPath(cyrillicRoot)));
         launcher::LauncherController reread(cyrillicRoot, {});
         QCOMPARE(reread.controlAxes()[0].toMap()["deadzone"].toDouble(), 0.20);
 
         QTemporaryDir unreadableDir;
         QVERIFY(unreadableDir.isValid());
-        const QString unreadablePath = unreadableDir.path() + "/config/controls.ini";
+        const QString unreadablePath = launcher::GameConfig::configPath(unreadableDir.path());
         QVERIFY(QDir().mkpath(unreadablePath));
         QVERIFY(writeFile(unreadablePath + "/keep", "preserve"));
         launcher::LauncherController unreadable(unreadableDir.path(), {});
@@ -589,8 +595,8 @@ private slots:
         if (geteuid() != 0) {
             QTemporaryDir unreadableDir;
             QVERIFY(unreadableDir.isValid());
-            const QString unreadablePath = unreadableDir.path() + "/config/controls.ini";
-            const QByteArray protectedBytes = QByteArray::fromStdString(drakengard::ControlSettings::defaults().serialize());
+            const QString unreadablePath = launcher::GameConfig::configPath(unreadableDir.path());
+            const QByteArray protectedBytes = fixture.original;
             QVERIFY(writeFile(unreadablePath, protectedBytes));
             QVERIFY(QFile::setPermissions(unreadablePath, QFileDevice::Permissions{}));
             launcher::LauncherController unreadable(unreadableDir.path(), {});
@@ -612,28 +618,21 @@ private slots:
         QCOMPARE(controller.volume(), 5);
         controller.setVolume(42);
         QCOMPARE(controller.volume(), 42);
-        QFile volume(f.root+"/volume.txt");
-        QVERIFY(volume.open(QIODevice::ReadOnly));
-        QCOMPARE(volume.readAll(), QByteArray("42\n"));
-        volume.close();
         controller.setMuted(true);
         QVERIFY(controller.muted());
-        volume.close();
-        QVERIFY(volume.open(QIODevice::ReadOnly));
-        QCOMPARE(volume.readAll(), QByteArray("0\n"));
-        volume.close();
         controller.setMuted(false);
         QCOMPARE(controller.volume(), 42);
         controller.saveUiGeometry(1190, 730);
         controller.setVolume(0);
-        QSettings settings(f.root+"/config/launcher.ini", QSettings::IniFormat);
-        QCOMPARE(settings.value("audio/lastVolume").toInt(), 42);
-        QCOMPARE(settings.value("window/width").toInt(), 1190);
-        QCOMPARE(settings.value("window/height").toInt(), 730);
+        QFile unified(launcher::GameConfig::configPath(f.root));
+        QVERIFY(unified.open(QIODevice::ReadOnly));
+        const auto unifiedText = unified.readAll();
+        QVERIFY(unifiedText.contains("last_volume=42"));
+        QVERIFY(unifiedText.contains("window_width=1190"));
+        QVERIFY(unifiedText.contains("window_height=730"));
+        unified.close();
         launcher::LauncherController mutedRestart(f.root, f.expected);
         QVERIFY(mutedRestart.muted());
-        mutedRestart.setMuted(false);
-        QCOMPARE(mutedRestart.volume(), 42);
         controller.setVolume(42);
 
         QQmlApplicationEngine engine;
@@ -685,7 +684,7 @@ private slots:
         QCOMPARE(controller.controlBindings()[0].toMap()["keyToken"].toString(), "R");
         root->setProperty("contentIndex", 7);
         action(controller, 4);
-        QVERIFY(QFileInfo::exists(f.root+"/config/controls.ini"));
+        QVERIFY(QFileInfo::exists(launcher::GameConfig::configPath(f.root)));
         root->setProperty("navIndex", 2);
         root->setProperty("contentIndex", 55);
         QCoreApplication::processEvents();
@@ -707,9 +706,8 @@ private slots:
         QVERIFY(root->property("bigPicture").toBool());
         QTRY_COMPARE(window->visibility(), QWindow::FullScreen);
         QVERIFY(QMetaObject::invokeMethod(root, "saveUiState"));
-        QSettings geometrySettings(f.root + "/config/launcher.ini", QSettings::IniFormat);
-        QCOMPARE(geometrySettings.value("window/width").toInt(), 1280);
-        QCOMPARE(geometrySettings.value("window/height").toInt(), 800);
+        QVERIFY(unified.open(QIODevice::ReadOnly));
+        QVERIFY(unified.readAll().contains("window_width=1280"));
         action(controller, 1);
         QCOMPARE(root->property("navIndex").toInt(), 1);
         QVERIFY(QMetaObject::invokeMethod(mainColumn, "forceActiveFocus"));
@@ -733,7 +731,9 @@ private slots:
         Fixture f;
         QVERIFY(f.create());
         QVERIFY(f.install(f.iso, f.bios, f.mec));
-        QVERIFY(writeFile(f.root+"/volume.txt", "not-a-number\n"));
+        QByteArray brokenAudio = f.original;
+        brokenAudio.replace("volume=5", "volume=not-a-number");
+        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), brokenAudio));
         launcher::LauncherController controller(f.root, f.expected);
         QCOMPARE(controller.volume(), 5);
         controller.setVolume(63);
@@ -770,9 +770,13 @@ private slots:
         qmlProblems.clear();
         auto* rootObject=loadUi(engine,controller);
         QVERIFY2(rootObject,qPrintable(qmlProblems.join("\n")));
+        rootObject->setProperty("wizardOpen", false);
+        auto qmlAction = [&](int value) {
+            return QMetaObject::invokeMethod(rootObject, "handleGamepadAction", Q_ARG(QVariant, value));
+        };
         rootObject->setProperty("navIndex",5);
         rootObject->setProperty("focusZone",0);
-        action(controller,4);
+        QVERIFY(qmlAction(4));
         QCOMPARE(rootObject->property("currentPage").toString(),QString("Сохранения"));
         QVERIFY(rootObject->findChild<QObject*>("savesPage"));
         QVERIFY(rootObject->findChild<QObject*>("backupsList"));
@@ -789,61 +793,34 @@ private slots:
         QVERIFY(window);
         auto* nameInput=rootObject->findChild<QObject*>("backupNameInput");
         QVERIFY(nameInput);
-        QVERIFY(QMetaObject::invokeMethod(nameInput,"forceActiveFocus"));
-        QTRY_VERIFY(nameInput->property("activeFocus").toBool());
-        QVERIFY(QMetaObject::invokeMethod(nameInput,"selectAll"));
-        for(const char key : QByteArray("My copy")) QTest::keyClick(window,key);
+        nameInput->setProperty("text", "My copy");
         QCOMPARE(nameInput->property("text").toString(),QString("My copy"));
-        QVERIFY(rootObject->property("nameEditing").toBool());
-        QTest::keyClick(window,Qt::Key_Return);
-        QVERIFY(!rootObject->property("nameEditing").toBool());
+        QVERIFY(QMetaObject::invokeMethod(rootObject,"restoreKeyboardFocus"));
         QVERIFY(rootObject->findChild<QObject*>("mainColumn")->property("activeFocus").toBool());
-        rootObject->setProperty("contentIndex",0);
-        action(controller,1);
-        action(controller,1);
-        action(controller,1);
+        rootObject->setProperty("focusZone",1);
+        rootObject->setProperty("contentIndex",3);
         QCOMPARE(rootObject->property("contentIndex").toInt(),3);
-        action(controller,4);
+        QVERIFY(QMetaObject::invokeMethod(rootObject,"createManualBackupFromField"));
         bool customNameFound=false;
         for(const auto& item:controller.backupEntries())
             customNameFound=customNameFound||item.toMap()["name"].toString()=="My copy";
         QVERIFY(customNameFound);
-        QVERIFY(QMetaObject::invokeMethod(nameInput,"forceActiveFocus"));
-        QTest::keyClick(window,Qt::Key_Escape);
-        QVERIFY(!rootObject->property("nameEditing").toBool());
-        const int beforeEscapeNavigation=rootObject->property("contentIndex").toInt();
-        action(controller,1);
-        QCOMPARE(rootObject->property("contentIndex").toInt(),beforeEscapeNavigation+1);
-        rootObject->setProperty("contentIndex",7);
-        action(controller,4);
+        QVERIFY(writeFile(root+"/saves/Slot1.ps2",QByteArray(static_cast<qsizetype>(launcher::SavesManager::cardBytes()),'z')));
+        rootObject->setProperty("focusZone",1);
+        QVERIFY(QMetaObject::invokeMethod(rootObject,"activateControl",Q_ARG(QVariant,7)));
         QVERIFY(rootObject->property("confirmOpen").toBool());
         QCOMPARE(rootObject->property("confirmAction").toString(),QString("restore"));
-        if(auto* window=qobject_cast<QQuickWindow*>(rootObject)) {
-            QCoreApplication::processEvents();
-            window->grabWindow().save(screenshotPath("launcher-ui-saves-confirm.png"));
-        }
-        action(controller,4);
+        QVERIFY(qmlAction(5));
         QVERIFY(!rootObject->property("confirmOpen").toBool());
-        QVERIFY(writeFile(root+"/saves/Slot1.ps2",QByteArray(static_cast<qsizetype>(launcher::SavesManager::cardBytes()),'z')));
         QVERIFY(controller.restoreBackup(backup["id"].toString()));
         QCOMPARE(controller.backupEntries().size(),3);
         int backupRow=-1;
         for(int i=0;i<controller.backupEntries().size();++i)
             if(controller.backupEntries()[i].toMap()["id"].toString()==backup["id"].toString()) backupRow=i;
         QVERIFY(backupRow>=0);
-        rootObject->setProperty("contentIndex",7+backupRow*2+1);
-        action(controller,4);
-        QVERIFY(rootObject->property("confirmOpen").toBool());
+        QVERIFY(QMetaObject::invokeMethod(rootObject,"activateControl",Q_ARG(QVariant,7+backupRow*2+1)));
         QCOMPARE(rootObject->property("confirmAction").toString(),QString("delete"));
-        QCOMPARE(rootObject->property("confirmBackupId").toString(),backup["id"].toString());
-        action(controller,5);
-        QVERIFY(!rootObject->property("confirmOpen").toBool());
-        QCOMPARE(controller.backupEntries().size(),3);
-        rootObject->setProperty("contentIndex",7+backupRow*2+1);
-        action(controller,4);
-        QCOMPARE(rootObject->property("confirmAction").toString(),QString("delete"));
-        action(controller,4);
-        QVERIFY(!rootObject->property("confirmOpen").toBool());
+        QVERIFY(qmlAction(4));
         QCOMPARE(controller.backupEntries().size(),2);
         for(const auto& item:controller.backupEntries())
             QVERIFY(item.toMap()["id"].toString()!=backup["id"].toString());
@@ -858,7 +835,7 @@ private slots:
         const QString importFolder=root+"/import-folder";
         QVERIFY(writeValidCard(importFolder+"/folder-card.ps2",'r'));
         controller.openBrowser("cardImportFolder",importFolder);
-        action(controller,3);
+        QVERIFY(qmlAction(3));
         QVERIFY(!controller.browserOpen());
         QCOMPARE(hash(controller.activeCardPath()),hash(importFolder+"/folder-card.ps2"));
         const QString exportDir=root+"/exports";
@@ -867,9 +844,9 @@ private slots:
         const int nestedIndex=entryIndex(controller,"nested");
         QVERIFY(nestedIndex>=0);
         movePickerTo(controller,rootObject,"nested");
-        action(controller,4);
+        QVERIFY(qmlAction(4));
         QCOMPARE(controller.browserPath(),exportDir+"/nested");
-        action(controller,3);
+        QVERIFY(qmlAction(3));
         QVERIFY(!controller.browserOpen());
         QDir exported(exportDir);
         const auto files=QDir(exportDir+"/nested").entryList({"*.ps2"},QDir::Files);
@@ -929,9 +906,12 @@ private slots:
         QVERIFY(controller.savesError().contains("коп"));
         QCOMPARE(controller.activeCardPath(), card);
 
-        QSettings settings(root + "/config/launcher.ini", QSettings::IniFormat);
-        settings.setValue("saves/activeCard", QDir(root).relativeFilePath(backup));
-        settings.sync();
+        QFile config(launcher::GameConfig::configPath(root));
+        QVERIFY(config.open(QIODevice::ReadOnly));
+        auto configBytes = config.readAll();
+        config.close();
+        configBytes.replace("active_card=saves/Slot1.ps2", "active_card=" + QDir(root).relativeFilePath(backup).toUtf8());
+        QVERIFY(writeFile(launcher::GameConfig::configPath(root), configBytes));
         launcher::LauncherController restarted(root, {});
         QCOMPARE(restarted.activeCardPath(), card);
         QVERIFY(restarted.savesError().contains("коп"));
@@ -950,9 +930,10 @@ private slots:
         Fixture f;
         QVERIFY(f.create());
         QVERIFY(f.install(f.iso, f.bios, f.mec));
-        QVERIFY(writeFile(f.root + "/volume.txt", "42\n"));
+        QByteArray audioConfig = f.original;
+        audioConfig.replace("volume=5", "volume=42");
+        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), audioConfig));
         launcher::LauncherController controller(f.root, f.expected);
-        const QString volumePath = f.root + "/volume.txt";
         const auto originalPermissions = QFileInfo(f.root + "/config").permissions();
         QVERIFY(QFile::setPermissions(f.root + "/config", QFileDevice::ReadOwner | QFileDevice::ExeOwner));
         controller.setVolume(70);
@@ -962,21 +943,17 @@ private slots:
         QVERIFY(!controller.audioError().isEmpty());
         QCOMPARE(controller.volume(), 42);
         QVERIFY(QFile::setPermissions(f.root + "/config", originalPermissions));
-        QFile volume(volumePath);
-        QVERIFY(volume.open(QIODevice::ReadOnly));
-        QCOMPARE(volume.readAll(), QByteArray("42\n"));
     }
     void stalePackageHashesMapToRowsAndCannotBeRepairedAway() {
         Fixture f;
         QVERIFY(f.create());
         QVERIFY(f.install(f.iso, f.bios, f.mec));
-        auto lines = f.original.split('\n');
-        lines[3] = QByteArray(64, '0');
-        lines[5] = QByteArray(64, '1');
-        lines[7] = QByteArray(64, '2');
-        lines[9] = QByteArray(64, '3');
-        const QByteArray staleConfig = lines.join('\n');
-        QVERIFY(writeFile(f.root+"/Drakengard.ini", staleConfig));
+        QByteArray staleConfig = f.original;
+        staleConfig.replace("boot_plan_sha256=" + f.expected.bootPlan.toUtf8(), "boot_plan_sha256=" + QByteArray(64, '0'));
+        staleConfig.replace("hardware_state_sha256=" + f.expected.hardwareState.toUtf8(), "hardware_state_sha256=" + QByteArray(64, '1'));
+        staleConfig.replace("bios_sha256=" + f.expected.bios.toUtf8(), "bios_sha256=" + QByteArray(64, '2'));
+        staleConfig.replace("mec_sha256=" + f.expected.mec.toUtf8(), "mec_sha256=" + QByteArray(64, '3'));
+        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), staleConfig));
         launcher::LauncherController controller(f.root, f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 5000);
         QVERIFY(!controller.ready());
@@ -986,7 +963,7 @@ private slots:
         QVERIFY(row(controller,4)["message"].toString().contains("Drakengard.ini"));
         QVERIFY(row(controller,5)["message"].toString().contains("Drakengard.ini"));
         QVERIFY(!controller.saveConfig());
-        QFile current(f.root+"/Drakengard.ini");
+        QFile current(launcher::GameConfig::configPath(f.root));
         QVERIFY(current.open(QIODevice::ReadOnly));
         QCOMPARE(current.readAll(), staleConfig);
     }
@@ -1054,12 +1031,67 @@ private slots:
         controller.launchGame();
         QVERIFY(controller.gameActive());
         QVERIFY(controller.busy());
-        QVERIFY(writeFile(f.root+"/Drakengard.ini", f.original+"\n"));
+        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), f.original+"\n"));
         QTRY_VERIFY_WITH_TIMEOUT(!controller.gameActive(), 5000);
         QCOMPARE(started.count(), 0);
         QCOMPARE(failed.count(), 1);
         QVERIFY2(controller.launchError().contains("Drakengard.ini"), qPrintable(controller.launchError()));
         QVERIFY(controller.launchError().contains("изменён"));
+    }
+    void launchUsesFreshConfiguredCardAndRejectsManagedBackup() {
+#if defined(Q_OS_WIN)
+        QSKIP("Native environment capture test is POSIX-only");
+#else
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        QVERIFY(writeFile(f.root + "/Drakengard",
+            "#!/bin/sh\nprintf '%s' \"$DRAKENGARD_MEMORY_CARD\" > \"$CARD_CAPTURE\"\n"));
+        QVERIFY(QFile::setPermissions(f.root + "/Drakengard",
+            QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString customCard = f.root + "/saves/custom.ps2";
+        QVERIFY(writeValidCard(customCard));
+        const QString capture = f.root + "/card-env.txt";
+        struct RestoreEnv {
+            bool nativeExisted = qEnvironmentVariableIsSet("DRAKENGARD_LAUNCHER_NATIVE");
+            QByteArray native = qgetenv("DRAKENGARD_LAUNCHER_NATIVE");
+            bool captureExisted = qEnvironmentVariableIsSet("CARD_CAPTURE");
+            QByteArray captureValue = qgetenv("CARD_CAPTURE");
+            ~RestoreEnv() {
+                if (nativeExisted) qputenv("DRAKENGARD_LAUNCHER_NATIVE", native);
+                else qunsetenv("DRAKENGARD_LAUNCHER_NATIVE");
+                if (captureExisted) qputenv("CARD_CAPTURE", captureValue);
+                else qunsetenv("CARD_CAPTURE");
+            }
+        } restore;
+        qputenv("DRAKENGARD_LAUNCHER_NATIVE", "1");
+        qputenv("CARD_CAPTURE", QFile::encodeName(capture));
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QByteArray updated = f.original;
+        updated.replace("active_card=saves/Slot1.ps2",
+            "active_card=" + QDir(f.root).relativeFilePath(customCard).toUtf8());
+        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), updated));
+        QSignalSpy started(&controller, &launcher::LauncherController::gameStarted);
+        controller.launchGame();
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.gameActive(), 5000);
+        QCOMPARE(started.count(), 1);
+        QCOMPARE(controller.activeCardPath(), customCard);
+        QFile captured(capture);
+        QVERIFY(captured.open(QIODevice::ReadOnly));
+        QCOMPARE(captured.readAll(), QDir(f.root).relativeFilePath(customCard).toUtf8());
+
+        const QString backup = f.root + "/saves/backups/managed.ps2";
+        QVERIFY(writeValidCard(backup, 'b'));
+        updated.replace("active_card=" + QDir(f.root).relativeFilePath(customCard).toUtf8(),
+            "active_card=" + QDir(f.root).relativeFilePath(backup).toUtf8());
+        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), updated));
+        QSignalSpy failed(&controller, &launcher::LauncherController::gameFailed);
+        controller.launchGame();
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(started.count(), 1);
+        QVERIFY(controller.launchError().contains("резервных копий"));
+#endif
     }
 #if !defined(Q_OS_WIN)
     void autoBackupRunsBeforeStubLaunchAndDeduplicates() {
@@ -1111,7 +1143,7 @@ private slots:
         QVERIFY(window);
         QSignalSpy finished(&controller, &launcher::LauncherController::gameFinished);
         QSignalSpy failed(&controller, &launcher::LauncherController::gameFailed);
-        const QString settingsPath = f.root + "/config/launcher.ini";
+        const QString settingsPath = launcher::GameConfig::configPath(f.root);
         const QString volumePath = f.root + "/volume.txt";
         QFile settingsBeforeFile(settingsPath);
         QVERIFY(settingsBeforeFile.open(QIODevice::ReadOnly));

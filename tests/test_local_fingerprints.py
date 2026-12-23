@@ -9,6 +9,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import local_fingerprints as fingerprints
+from config_ini import Ini
 
 
 class FingerprintManifestTests(unittest.TestCase):
@@ -59,6 +60,14 @@ class FingerprintManifestTests(unittest.TestCase):
         hashes = fingerprints.read_manifest()
         self.assertEqual(set(hashes), fingerprints.KEYS)
         self.assertEqual(fingerprints.expected("mec"), hashes["mec"])
+
+    def test_unified_config_template_matches_public_firmware_profile(self):
+        root = Path(__file__).resolve().parents[1]
+        template = Ini.read(root / "config/Drakengard.ini")
+        for section in ("Firmware", "Input", "Audio", "Graphics", "Launcher", "Saves", "Debug"):
+            self.assertIn(section, template._sections())
+        for key in ("boot_plan", "hardware_state", "bios", "mec"):
+            self.assertEqual(template.get("Firmware", key + "_sha256"), fingerprints.expected(key))
 
     def test_write_header_creates_missing_work_directory(self):
         hashes = dict.fromkeys(fingerprints.KEYS, "a" * 64)

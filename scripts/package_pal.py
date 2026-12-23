@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 
 from intake import ROOT, fingerprint
+from config_ini import Ini, migrate_legacy
 
 
 def _check_destination(path):
@@ -85,15 +86,34 @@ def main():
         parser.error("Refusing non-regular data/boot.elf")
     out.mkdir(parents=True, exist_ok=True)
     data.mkdir(exist_ok=True)
+    config_dir = out / "config"
+    if config_dir.is_symlink() or (config_dir.exists() and not config_dir.is_dir()):
+        parser.error("Refusing unsafe config directory")
+    config_dir.mkdir(exist_ok=True)
+    ini_path = config_dir / "Drakengard.ini"
+    try:
+        _check_destination(ini_path)
+    except ValueError as error:
+        parser.error(str(error))
     work = ROOT / "work"
+    legacy = [out / name for name in (
+        "Drakengard.ini", "volume.txt", "gs-live-scale.txt",
+        "config/controls.ini", "config/launcher.ini")]
+    for path in [ini_path, *legacy]:
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
+            parser.error(f"Refusing unsafe config/legacy path: {path}")
     boot_elf.unlink(missing_ok=True)
     # A packaged executable needs a usable path even across Windows drives.
     try:
         disc_path = Path(os.path.relpath(iso, out)).as_posix()
     except ValueError:
         disc_path = iso.as_posix()
-    config = ["data/boot.elf", disc_path]
     try:
+        firmware = []
         for name, key in [
             ("iop-boot-plan-001/boot-plan.bin", "boot_plan"),
             ("iop-hardware-002/hardware-state.bin", "hardware_state"),
@@ -106,13 +126,22 @@ def main():
             digest = fingerprint(destination)["sha256"]
             if digest != expected(key):
                 parser.error(f"Packaged {source.name} SHA-256 does not match expected {key}")
-            config.extend(["data/" + source.name, digest])
-        atomic_write(out / "Drakengard.ini", ("\n".join(config) + "\n").encode("utf-8"))
-        for name, value in (("volume.txt", "5"), ("gs-live-scale.txt", "1")):
-            setting = out / name
-            _check_destination(setting)
-            if not setting.exists():
-                atomic_write(setting, (value + "\n").encode("ascii"))
+            firmware.append((key, source.name, digest))
+        ini = Ini.read(ROOT / "config/Drakengard.ini")
+        for key, name, digest in firmware:
+            ini.set("Firmware", key, "data/" + name)
+            ini.set("Firmware", key + "_sha256", digest)
+        ini.set("Firmware", "boot_elf", "data/boot.elf")
+        ini.set("Firmware", "iso", disc_path)
+        if ini_path.exists():
+            ini.merge_sections(Ini.read(ini_path), exclude={"Config", "Firmware"})
+        else:
+            migrate_legacy(ini, out)
+        ini.validate()
+        atomic_write(ini_path, ini.text().encode("utf-8"))
+        for stale in legacy:
+            if stale.exists() and stale != ini_path:
+                stale.unlink()
         if runner.suffix.lower() == ".exe":
             for dll in runner.parent.glob("*.dll"):
                 atomic_copy(dll, out / dll.name)

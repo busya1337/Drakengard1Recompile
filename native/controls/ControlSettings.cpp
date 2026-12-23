@@ -112,8 +112,9 @@ ControlSettings ControlSettings::parse(std::string_view text) {
             const auto inner = std::string_view(item).substr(1, item.size() - 2);
             if (inner.find_first_of("[]") != std::string_view::npos) continue;
             section = trim(inner);
-            if (section.starts_with("profile.")) {
-                const auto name = section.substr(8);
+            const auto profilePrefix = section.starts_with("Input.profile.") ? 14 : section.starts_with("profile.") ? 8 : std::string::npos;
+            if (profilePrefix != std::string::npos) {
+                const auto name = section.substr(profilePrefix);
                 if (safeProfileName(name) && !parsed.contains(name))
                     parsed.emplace(name, result.profiles.at("default"));
             }
@@ -123,15 +124,16 @@ ControlSettings ControlSettings::parse(std::string_view text) {
         if (equals == std::string::npos) continue;
         const auto key = trim(std::string_view(item).substr(0, equals));
         const auto value = trim(std::string_view(item).substr(equals + 1));
-        if (section == "controls") {
+        if (section == "controls" || section == "Input") {
             if (key == "version") {
                 int parsedVersion = 0;
                 version = parseInt(value, parsedVersion) ? parsedVersion : 0;
             } else if (key == "active") active = value;
             continue;
         }
-        if (!section.starts_with("profile.")) continue;
-        const auto name = section.substr(8);
+        const auto profilePrefix = section.starts_with("Input.profile.") ? 14 : section.starts_with("profile.") ? 8 : std::string::npos;
+        if (profilePrefix == std::string::npos) continue;
+        const auto name = section.substr(profilePrefix);
         const auto p = parsed.find(name);
         if (p == parsed.end()) continue;
         auto& profile = p->second;
@@ -218,9 +220,9 @@ bool ControlSettings::loadFile(const std::string& path) {
 
 std::string ControlSettings::serialize() const {
     std::ostringstream out;
-    out << "[controls]\nversion=" << version << "\nactive=" << active << "\n";
+    out << "[Input]\nversion=" << version << "\nactive=" << active << "\n";
     for (const auto& [name, profile] : profiles) {
-        out << "\n[profile." << name << "]\ndevice=" << profile.device << "\n";
+        out << "\n[Input.profile." << name << "]\ndevice=" << profile.device << "\n";
         for (std::size_t i = 0; i < buttonNames.size(); ++i) {
             out << buttonNames[i] << ".key=" << controlKeyName(profile.buttons[i].key) << "\n"
                 << buttonNames[i] << ".pad=" << padTokenName(profile.buttons[i].pad) << "\n";

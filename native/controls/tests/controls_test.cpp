@@ -50,6 +50,8 @@ int main() {
         "lx.negative.key=A\nlx.negative.pad=LX-\nlx.deadzone=0.15\nlx.sensitivity=1.0\nlx.invert=false\n");
     CHECK((sample.activeProfile().buttons[14] == Binding{ControlKey::X, PadToken::SOUTH}));
     CHECK(sample.serialize() == ControlSettings::parse(sample.serialize()).serialize());
+    CHECK(sample.serialize().starts_with("[Input]\nversion=1\nactive=default\n"));
+    CHECK(ControlSettings::parse("[Input]\nversion=1\nactive=default\n[Input.profile.default]\ndevice=0\ncross.key=Q\n").activeProfile().buttons[14].key == ControlKey::Q);
     CHECK(ControlSettings::parse("; comment\n# comment\n[other]\nabc=1\n[controls]\nversion=1\nactive=gone\n[profile.zed]\ndevice=99\nwat=x\n").active == "zed");
     CHECK(ControlSettings::parse("[controls]\nversion=2\n[profile.default]\n").serialize() == defaults.serialize());
     const auto brokenHeader = ControlSettings::parse("[profile.default]\ncross.key=X\n[profile.other\ncross.key=Q\n");

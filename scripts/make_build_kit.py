@@ -44,7 +44,7 @@ def _git(root: Path, *args: str) -> str:
 def _source_files(root: Path) -> list[str]:
     if not _git(root, "rev-parse", "--is-inside-work-tree").strip() == "true":
         raise ValueError(f"Source root must be a git worktree: {root}")
-    public = ("scripts", "native", "config/profile.json", "README.md", "LICENSE")
+    public = ("scripts", "native", "config/profile.json", "config/Drakengard.ini", "README.md", "LICENSE")
     try:
         status = subprocess.check_output(
             ["git", "-C", str(root), "status", "--porcelain=v1", "-z", "--untracked-files=all",
@@ -62,7 +62,8 @@ def _source_files(root: Path) -> list[str]:
     if dirty:
         raise ValueError("Selected public source paths must be clean (including untracked and ignored files)")
     files = _git(root, "ls-files", "-z", "--", *public).split("\0")
-    return [rel for rel in files if rel and (allowed_path(rel) or rel == "config/profile.json")]
+    return [rel for rel in files if rel and (allowed_path(rel) or rel in {
+        "config/profile.json", "config/Drakengard.ini"})]
 
 
 def _check_ps2recomp(root: Path) -> None:
@@ -244,6 +245,9 @@ def verify_kit(kit_dir: Path) -> dict:
     profile = root / "source/config/profile.json"
     if profile.is_symlink() or not profile.is_file() or _sha(profile) != manifest["profile_sha256"]:
         raise ValueError("Profile hash mismatch")
+    template = root / "source/config/Drakengard.ini"
+    if template.is_symlink() or not template.is_file():
+        raise ValueError("Missing or unsafe source/config/Drakengard.ini")
     for name in ("local_setup.py", "local_fingerprints.py", "prepare_pal.py",
                  "translate_pal.py", "build_pal.py", "package_pal.py"):
         script = root / "source/scripts" / name
@@ -276,8 +280,9 @@ def create_kit(out: Path, target: str, recompiler: Path, raylib: Path, launcher:
     source_root = Path(source_root)
     source_files = _source_files(source_root)
     profile = source_root / "config/profile.json"
-    if not profile.is_file() or profile.is_symlink():
-        raise ValueError("Source root must contain config/profile.json")
+    template = source_root / "config/Drakengard.ini"
+    if not profile.is_file() or profile.is_symlink() or not template.is_file() or template.is_symlink():
+        raise ValueError("Source root must contain config/profile.json and config/Drakengard.ini")
     required_scripts = ("local_setup.py", "local_fingerprints.py", "prepare_pal.py",
                         "translate_pal.py", "build_pal.py", "package_pal.py")
     scripts_dir = source_root / "scripts"

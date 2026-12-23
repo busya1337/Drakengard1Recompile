@@ -181,7 +181,7 @@ VerificationResult verifyFiles(const ExpectedHashes& expected, const Verificatio
         result.files.push_back(item);
     };
     auto addStoredHash = [&](const QString& name, const QString& stored, const QString& trusted) {
-        FileResult item{name, {}, "Хэш в Drakengard.ini не соответствует профилю.",
+        FileResult item{name, {}, "Хэш в config/Drakengard.ini не соответствует профилю.",
                         FileState::Mismatch};
         if (!profile) {
             item.state = FileState::UnsupportedProfile;
