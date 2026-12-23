@@ -43,7 +43,7 @@ jobs:
           arch: ${{ runner.os == 'Windows' && 'win64_msvc2022_64' || 'linux_gcc_64' }}
           install-deps: ${{ runner.os == 'Linux' }}
       - name: Configure launcher
-        run: cmake -S native/launcher -B build/launcher -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S native/launcher -B build/launcher -DCMAKE_BUILD_TYPE=Release -DDRAKENGARD_CANARY=ON
       - name: Build launcher
         run: cmake --build build/launcher --config Release -j 4
       - name: Test launcher

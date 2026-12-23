@@ -15,6 +15,7 @@ ApplicationWindow {
     color: "#0b0708"
 
     property string currentPage: "Главная"
+    property string debugLogText: ""
     property int focusZone: 0
     property int navIndex: 0
     property int contentIndex: 0
@@ -35,7 +36,8 @@ ApplicationWindow {
     property int normalWidth: 1280
     property int normalHeight: 800
     readonly property bool controlsTab: currentPage === "Управление"
-    readonly property var pages: ["Главная", "Файлы игры", "Управление", "Графика", "Звук", "Сохранения", "Модификации", "О проекте"]
+    readonly property var pages: controller.debugTabVisible ? ["Главная", "Файлы игры", "Управление", "Графика", "Звук", "Сохранения", "Модификации", "О проекте", "Debug"] : ["Главная", "Файлы игры", "Управление", "Графика", "Звук", "Сохранения", "Модификации", "О проекте"]
+    function refreshDebugLog() { debugLogText = controller.debugLog() }
     readonly property string serif: Qt.platform.os === "windows" ? "Georgia" : "DejaVu Serif"
 
     function pageControls() {
@@ -126,7 +128,8 @@ ApplicationWindow {
         contentIndex = 0
         if (currentPage === "Сохранения") controller.refreshSaves()
     }
-    onCurrentPageChanged: if (currentPage === "Сохранения") controller.refreshSaves()
+    onCurrentPageChanged: { if (currentPage === "Сохранения") controller.refreshSaves(); if (currentPage === "Debug") refreshDebugLog() }
+    Timer { interval: 500; repeat: true; running: window.currentPage === "Debug"; onTriggered: window.refreshDebugLog() }
     function setBigPicture(on) {
         if (bigPicture === on) return
         if (on) {
@@ -417,7 +420,7 @@ ApplicationWindow {
                         ColumnLayout {
                             anchors.fill: parent
                             spacing: 13
-                            visible: !controller.configValid && window.currentPage !== "Сохранения"
+                            visible: !controller.configValid && window.currentPage !== "Сохранения" && window.currentPage !== "Debug"
                             Text {
                                 objectName: "configErrorText"
                                 text: "Установка неполная\n\n" + controller.configError + "\n\nПроверьте config/Drakengard.ini рядом с файлами игры."
@@ -825,6 +828,28 @@ ApplicationWindow {
                                 window.confirmBackupId=id
                                 window.confirmIndex=0
                                 window.confirmOpen=true
+                            }
+                        }
+                        ColumnLayout {
+                            objectName: "debugPage"
+                            anchors.fill: parent
+                            visible: window.currentPage === "Debug"
+                            spacing: 8
+                            Text { text: "Диагностические журналы"; color: "#e0c47e"; font.pixelSize: 17 }
+                            Text { text: "Обновление в реальном времени · logs/launcher.log · logs/game.log"; color: "#a99e8e"; wrapMode: Text.WordWrap }
+                            Rectangle {
+                                Layout.fillWidth: true; Layout.fillHeight: true; color: "#100d0e"; border.color: "#806343"; radius: 5
+                                Flickable {
+                                    id: debugFlick; anchors.fill: parent; anchors.margins: 10; clip: true
+                                    contentWidth: width; contentHeight: debugText.implicitHeight
+                                    TextArea {
+                                        id: debugText; objectName: "debugLogView"; width: debugFlick.width
+                                        text: window.debugLogText; readOnly: true; selectByMouse: true
+                                        color: "#d8cfc0"; selectionColor: "#806343"; wrapMode: TextEdit.Wrap
+                                        background: null
+                                        onTextChanged: debugFlick.contentY = Math.max(0, debugFlick.contentHeight - debugFlick.height)
+                                    }
+                                }
                             }
                         }
                     }

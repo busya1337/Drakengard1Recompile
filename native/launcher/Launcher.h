@@ -13,7 +13,7 @@ class Launcher:public QObject {
  Q_OBJECT
 public: explicit Launcher(QObject* parent=nullptr); bool start(const LaunchPlan& plan,const VerificationResult& verification);
  bool isRunning()const;
-signals: void started(); void finished(int exitCode,QProcess::ExitStatus status); void errorOccurred(const QString& message);
+signals: void started(); void finished(int exitCode,QProcess::ExitStatus status); void errorOccurred(const QString& message); void outputReceived(const QByteArray& output);
 private: QProcess process;
 };
 }

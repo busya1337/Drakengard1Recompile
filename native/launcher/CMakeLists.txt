@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(DrakengardLauncher VERSION 0.1.0 LANGUAGES CXX)
+option(DRAKENGARD_CANARY "Enable canary defaults" OFF)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Qt6 REQUIRED COMPONENTS Core Concurrent Test Gui Qml Quick QuickControls2)
@@ -40,7 +41,7 @@ endforeach()
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ExpectedHashes.h"
 "#pragma once\nnamespace launcher { inline constexpr char ExpectedElf[]=\"${_hash_elf}\"; inline constexpr char ExpectedIso[]=\"${_hash_iso}\"; inline constexpr char ExpectedBios[]=\"${_hash_bios}\"; inline constexpr char ExpectedBootPlan[]=\"${_hash_boot_plan}\"; inline constexpr char ExpectedHardware[]=\"${_hash_hardware_state}\"; inline constexpr char ExpectedMec[]=\"${_hash_mec}\"; }\n")
 
-add_library(launcher_core GameConfig.cpp Verification.cpp Launcher.cpp)
+add_library(launcher_core GameConfig.cpp Verification.cpp Launcher.cpp Logging.cpp)
 target_include_directories(launcher_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(launcher_core PUBLIC Qt6::Core Qt6::Concurrent drakengard_config)
 add_executable(launcher_config_test tests/config_test.cpp)
@@ -56,6 +57,9 @@ endforeach()
 add_subdirectory(input)
 
 qt_add_executable(DrakengardLauncher main.cpp LauncherController.cpp LauncherController.h)
+if(DRAKENGARD_CANARY)
+  target_compile_definitions(DrakengardLauncher PRIVATE DRAKENGARD_CANARY_BUILD=1)
+endif()
 target_link_libraries(DrakengardLauncher PRIVATE launcher_core drakengard_launcher_gamepad
   drakengard_controls drakengard_saves Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
 set_source_files_properties(qml/Main.qml PROPERTIES QT_RESOURCE_ALIAS Main.qml)
@@ -73,6 +77,11 @@ target_link_libraries(ui_smoke_test PRIVATE launcher_core drakengard_launcher_ga
 target_compile_definitions(ui_smoke_test PRIVATE QML_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/qml")
 add_test(NAME ui_smoke_test COMMAND ui_smoke_test -o ui_smoke_test.txt,txt)
 set_tests_properties(ui_smoke_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_QUICK_CONTROLS_STYLE=Basic")
+add_executable(debug_log_test tests/debug_log_test.cpp LauncherController.cpp LauncherController.h)
+target_link_libraries(debug_log_test PRIVATE launcher_core drakengard_launcher_gamepad drakengard_controls drakengard_saves Qt6::Test Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
+target_compile_definitions(debug_log_test PRIVATE QML_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/qml")
+add_test(NAME debug_log_test COMMAND debug_log_test)
+set_tests_properties(debug_log_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_QUICK_CONTROLS_STYLE=Basic")
 add_test(NAME configure_profile_manifest
   COMMAND "${CMAKE_COMMAND}"
     "-DLAUNCHER_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"

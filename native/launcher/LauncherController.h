@@ -18,6 +18,7 @@ namespace launcher {
 class LauncherController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString gameDir READ gameDir CONSTANT)
+    Q_PROPERTY(bool debugTabVisible READ debugTabVisible CONSTANT)
     Q_PROPERTY(bool configValid READ configValid NOTIFY configChanged)
     Q_PROPERTY(QString configError READ configError NOTIFY configChanged)
     Q_PROPERTY(QString isoPath READ isoPath NOTIFY selectionChanged)
@@ -68,6 +69,7 @@ class LauncherController : public QObject {
 public:
     explicit LauncherController(QString gameDir, ExpectedHashes expected = defaultExpectedHashes(), QObject* parent = nullptr);
     QString gameDir() const { return dir; }
+    bool debugTabVisible() const;
     bool configValid() const { return validConfig; }
     QString configError() const { return errorConfig; }
     QString isoPath() const { return iso; }
@@ -119,6 +121,7 @@ public:
     Q_INVOKABLE void setBiosPath(const QString& path);
     Q_INVOKABLE void verifyNow();
     Q_INVOKABLE bool saveConfig();
+    Q_INVOKABLE QString debugLog() const;
     Q_INVOKABLE void launchGame();
     Q_INVOKABLE void openBrowser(const QString& mode, const QString& startPath = {});
     Q_INVOKABLE void applyPickedPath(const QString& mode, const QUrl& url);
@@ -178,6 +181,7 @@ private:
     void showCheckingRows();
     void applyVerification(const VerificationResult& result);
     void finishLaunchError(const QString& message);
+    void logEvent(const QString& message) const;
     void startGameAfterVerification();
     void cancelLaunchIntent();
     void setSelection(QString* target, const QString& path);

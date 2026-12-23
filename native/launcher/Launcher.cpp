@@ -13,7 +13,7 @@ LaunchPlan buildLaunchPlan(Platform p,const QString& dir,const EnvLookup& env){
  else{x.program=QFileInfo(exe).absoluteFilePath();}
  return x;
 }
-Launcher::Launcher(QObject* parent):QObject(parent){connect(&process,&QProcess::started,this,&Launcher::started);connect(&process,&QProcess::finished,this,&Launcher::finished);connect(&process,&QProcess::errorOccurred,this,[this](QProcess::ProcessError){emit errorOccurred(process.errorString());});}
+Launcher::Launcher(QObject* parent):QObject(parent){process.setProcessChannelMode(QProcess::MergedChannels);connect(&process,&QProcess::readyReadStandardOutput,this,[this]{emit outputReceived(process.readAllStandardOutput());});connect(&process,&QProcess::started,this,&Launcher::started);connect(&process,&QProcess::finished,this,[this](int code,QProcess::ExitStatus status){const auto output=process.readAllStandardOutput();if(!output.isEmpty())emit outputReceived(output);emit finished(code,status);});connect(&process,&QProcess::errorOccurred,this,[this](QProcess::ProcessError){emit errorOccurred(process.errorString());});}
 bool Launcher::isRunning()const{return process.state()!=QProcess::NotRunning;}
 bool Launcher::start(const LaunchPlan& plan,const VerificationResult& v){
  if(isRunning()){emit errorOccurred("A game process is already running.");return false;}

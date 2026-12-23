@@ -1,4 +1,5 @@
 #include "LauncherController.h"
+#include "Logging.h"
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -77,6 +78,10 @@ bool updateConfigFile(const QString& dir, QByteArray* raw,
 
 LauncherController::LauncherController(QString gameDir, ExpectedHashes hashes, QObject* parent)
     : QObject(parent), dir(QDir::cleanPath(std::move(gameDir))), configFile(GameConfig::configPath(dir)), expected(std::move(hashes)), game(this), pad(this) {
+    logEvent(QString("Launcher started version %1; gameDir=%2").arg(appVersion(), dir));
+    connect(&game, &Launcher::outputReceived, this, [this](const QByteArray& output) {
+        appendLog(QDir(dir).filePath("logs/game.log"), output);
+    });
     connect(&watcher, &QFutureWatcher<VerificationResult>::finished, this, [this] {
         const auto result = watcher.result();
         verifying = false;
@@ -93,8 +98,9 @@ LauncherController::LauncherController(QString gameDir, ExpectedHashes hashes, Q
             }
         }
     });
-    connect(&game, &Launcher::started, this, [this] { launching=false; launchAfter=false; launchErr.clear(); status.clear(); emit statusChanged(); emit gameRunningChanged(); emit savesChanged(); emit gameStarted(); });
+    connect(&game, &Launcher::started, this, [this] { logEvent("Game started"); launching=false; launchAfter=false; launchErr.clear(); status.clear(); emit statusChanged(); emit gameRunningChanged(); emit savesChanged(); emit gameStarted(); });
     connect(&game, &Launcher::finished, this, [this](int code, QProcess::ExitStatus state) {
+        logEvent(QString("Game finished exitCode=%1 crashed=%2").arg(code).arg(state == QProcess::CrashExit));
         launching=false; launchAfter=false; pad.setEnabled(true);
         status = state == QProcess::CrashExit ? QString("Игра завершилась с ошибкой (код %1)").arg(code) : QString("Игра завершена. Код выхода: %1").arg(code);
         emit statusChanged(); emit gameRunningChanged(); emit savesChanged(); emit gameFinished(code, state == QProcess::CrashExit);
@@ -113,6 +119,7 @@ LauncherController::LauncherController(QString gameDir, ExpectedHashes hashes, Q
             emit gamepadAction(static_cast<int>(action));
     });
     validConfig = GameConfig::read(configFile, &config, &errorConfig);
+    logEvent(validConfig ? "Config valid" : "Config invalid: " + errorConfig);
     if (validConfig) {
         configOriginalBytes = config.rawBytes();
         controls = config.controls();
@@ -148,6 +155,25 @@ LauncherController::LauncherController(QString gameDir, ExpectedHashes hashes, Q
         verifyAsync();
     } else { verified.ready=false; emit configChanged(); }
 }
+bool LauncherController::debugTabVisible() const {
+    const QByteArray override = qgetenv("DRAKENGARD_DEBUG_TAB");
+    if (!override.isEmpty()) return override != "0";
+#ifdef DRAKENGARD_CANARY_BUILD
+    return true;
+#else
+    return false;
+#endif
+}
+void LauncherController::logEvent(const QString& message) const {
+    const auto line = QStringLiteral("%1 %2\n").arg(QDateTime::currentDateTime().toString(Qt::ISODateWithMs), message);
+    appendLog(QDir(dir).filePath("logs/launcher.log"), line.toUtf8());
+}
+QString LauncherController::debugLog() const {
+    auto launcherLog = QString::fromUtf8(readLogTail(QDir(dir).filePath("logs/launcher.log"), 256 * 1024));
+    auto gameLog = QString::fromUtf8(readLogTail(QDir(dir).filePath("logs/game.log"), 512 * 1024));
+    if (gameLog.isEmpty()) gameLog = "(вывод игры пока отсутствует)";
+    return "=== Лог лаунчера ===\n" + launcherLog + "\n=== Лог игры ===\n" + gameLog;
+}
 void LauncherController::showCheckingRows() {
     verificationMessageText.clear();
     const QStringList names{"Образ игры (ISO)", "BIOS", "boot.elf"};
@@ -157,6 +183,13 @@ void LauncherController::showCheckingRows() {
         fileRows.push_back(QVariantMap{{"name",names[i]},{"path",paths[i]},{"state","checking"},{"message","Проверка…"}});
 }
 void LauncherController::applyVerification(const VerificationResult& result) {
+    if (result.ready) logEvent("Verification complete: ready");
+    else {
+        QStringList failures;
+        for (const auto& file : result.files) if (file.state != FileState::Ok)
+            failures << QString("%1 (%2): %3").arg(file.name, file.path, file.message);
+        logEvent("Verification complete: " + failures.join("; "));
+    }
     verified = result;
     if (!result.ready) isDirty = true;
     verificationMessageText.clear();
@@ -215,7 +248,7 @@ void LauncherController::setSelection(QString* target,const QString& path) {
     const QString selected=GameConfig::resolvePath(dir,path);
     if (*target == selected) return;
     cancelLaunchIntent();
-    *target=selected; isDirty=(iso!=savedIso || bios!=savedBios || mec!=savedMec || hashRepairNeeded); launchErr.clear(); emit selectionChanged(); emit statusChanged(); verifyAsync();
+    *target=selected; logEvent(QString("Path selected: %1").arg(target == &iso ? "ISO=" : "BIOS=") + selected); isDirty=(iso!=savedIso || bios!=savedBios || mec!=savedMec || hashRepairNeeded); launchErr.clear(); emit selectionChanged(); emit statusChanged(); verifyAsync();
 }
 void LauncherController::setIsoPath(const QString& p) { setSelection(&iso,p); }
 void LauncherController::setBiosPath(const QString& p) {
@@ -224,7 +257,7 @@ void LauncherController::setBiosPath(const QString& p) {
     const QString selected=GameConfig::resolvePath(dir,p);
     if (selected==bios) return;
     cancelLaunchIntent();
-    bios=selected; isDirty=(iso!=savedIso || bios!=savedBios || mec!=savedMec || hashRepairNeeded);
+    bios=selected; logEvent("Path selected: BIOS=" + selected); isDirty=(iso!=savedIso || bios!=savedBios || mec!=savedMec || hashRepairNeeded);
     launchErr.clear(); emit selectionChanged(); emit statusChanged(); verifyAsync();
 }
 void LauncherController::verifyNow() {
@@ -236,17 +269,17 @@ bool LauncherController::saveConfig() {
     return writeConfigNow();
 }
 bool LauncherController::writeConfigNow() {
-    if (!expected.complete() || !ready() || !isDirty) return false;
+    if (!expected.complete() || !ready() || !isDirty) { logEvent("saveConfig failed: profile not ready or unchanged"); return false; }
     QString error;
-    if (!config.writeVerified(configFile,iso,bios,expected.bios,mec,expected.mec,&error)) { launchErr=error; emit statusChanged(); return false; }
-    if (!GameConfig::read(configFile,&config,&error)) { launchErr=error; emit statusChanged(); return false; }
+    if (!config.writeVerified(configFile,iso,bios,expected.bios,mec,expected.mec,&error)) { logEvent("saveConfig failed: " + error); launchErr=error; emit statusChanged(); return false; }
+    if (!GameConfig::read(configFile,&config,&error)) { logEvent("saveConfig failed: " + error); launchErr=error; emit statusChanged(); return false; }
     configOriginalBytes = config.rawBytes();
     iso=GameConfig::resolvePath(dir,config.iso()); bios=GameConfig::resolvePath(dir,config.bios()); mec=GameConfig::resolvePath(dir,config.mec());
     savedIso=iso; savedBios=bios; savedMec=mec; isDirty=false; hashRepairNeeded=false;
     verifying=false; pending=false; ++generation;
     applyVerification(verified);
     status="Профиль сохранён."; launchErr.clear();
-    emit selectionChanged(); emit configChanged(); emit verificationChanged(); emit statusChanged(); emit saved(); return true;
+    logEvent("saveConfig succeeded"); emit selectionChanged(); emit configChanged(); emit verificationChanged(); emit statusChanged(); emit saved(); return true;
 }
 void LauncherController::launchGame() {
     if (gameActive()) return;
@@ -393,10 +426,13 @@ void LauncherController::startGameAfterVerification() {
         finishLaunchError("config/Drakengard.ini изменён во время проверки; повторите запуск.");
         return;
     }
+    appendLog(QDir(dir).filePath("logs/game.log"), QString("\n=== Game session %1 ===\n").arg(QDateTime::currentDateTime().toString(Qt::ISODateWithMs)).toUtf8());
+    logEvent("Launch start: " + launchPlan.program);
     if (!game.start(launchPlan,verified) && !game.isRunning())
         finishLaunchError("Не удалось запустить игровой процесс.");
 }
 void LauncherController::finishLaunchError(const QString& message) {
+    logEvent("Launch failed: " + message);
     launchAfter=false;
     launching=false;
     pad.setEnabled(!game.isRunning());
