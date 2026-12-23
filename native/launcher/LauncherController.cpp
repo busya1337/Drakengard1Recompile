@@ -149,6 +149,7 @@ LauncherController::LauncherController(QString gameDir, ExpectedHashes hashes, Q
     } else { verified.ready=false; emit configChanged(); }
 }
 void LauncherController::showCheckingRows() {
+    verificationMessageText.clear();
     const QStringList names{"Образ игры (ISO)", "BIOS", "boot.elf"};
     const QStringList paths{iso,bios, validConfig ? GameConfig::resolvePath(dir,config.bootElf()) : QString()};
     fileRows.clear();
@@ -158,6 +159,20 @@ void LauncherController::showCheckingRows() {
 void LauncherController::applyVerification(const VerificationResult& result) {
     verified = result;
     if (!result.ready) isDirty = true;
+    verificationMessageText.clear();
+    if (!result.ready) {
+        QStringList details;
+        for (const int index : {2, 4, 5, 6, 7, 9}) {
+            if (index >= result.files.size() || result.files[index].state == FileState::Ok) continue;
+            const auto& failure = result.files[index];
+            QString detail = failure.name;
+            if (!failure.path.isEmpty())
+                detail += " (" + QDir::fromNativeSeparators(QDir(dir).relativeFilePath(failure.path)) + ")";
+            detail += ": " + failure.message;
+            details.push_back(detail);
+        }
+        verificationMessageText = details.join('\n');
+    }
     const QStringList names{"Образ игры (ISO)", "BIOS", "boot.elf"};
     const QStringList paths{iso,bios,GameConfig::resolvePath(dir,config.bootElf())};
     fileRows.clear();

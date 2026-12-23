@@ -445,6 +445,14 @@ ApplicationWindow {
                                 color: "#d8cfc0"
                                 wrapMode: Text.WordWrap
                             }
+                            Text {
+                                objectName: "verificationErrorText"
+                                visible: !controller.busy && !controller.ready && controller.verificationMessage.length > 0
+                                text: controller.verificationMessage
+                                color: "#d58a81"
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
                             Repeater {
                                 model: controller.files
                                 delegate: FileStatusRow {
@@ -917,6 +925,14 @@ ApplicationWindow {
                     visible: controller.busy
                     text: "Проверка файлов…"
                     color: "#d9bd76"
+                }
+                Text {
+                    objectName: "wizardVerificationError"
+                    visible: !controller.busy && controller.verificationMessage.length > 0
+                    text: controller.verificationMessage
+                    color: "#d58a81"
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
                 }
                 Item { Layout.fillHeight: true }
                 RowLayout {

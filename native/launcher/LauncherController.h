@@ -26,6 +26,7 @@ class LauncherController : public QObject {
     Q_PROPERTY(QVariantList files READ files NOTIFY verificationChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY verificationChanged)
     Q_PROPERTY(bool ready READ ready NOTIFY verificationChanged)
+    Q_PROPERTY(QString verificationMessage READ verificationMessage NOTIFY verificationChanged)
     Q_PROPERTY(bool dirty READ dirty NOTIFY selectionChanged)
     Q_PROPERTY(bool gameRunning READ gameRunning NOTIFY gameRunningChanged)
     Q_PROPERTY(bool gameActive READ gameActive NOTIFY gameRunningChanged)
@@ -75,6 +76,7 @@ public:
     QVariantList files() const { return fileRows; }
     bool busy() const { return verifying; }
     bool ready() const { return verified.ready && !verifying; }
+    QString verificationMessage() const { return verificationMessageText; }
     bool dirty() const { return isDirty; }
     bool gameRunning() const { return game.isRunning(); }
     bool gameActive() const { return launching || game.isRunning(); }
@@ -200,7 +202,7 @@ private:
     GameConfig config;
     bool validConfig = false, verifying = false, pending = false, isDirty = false;
     bool hashRepairNeeded = false, launching = false, launchAfter = false;
-    QString errorConfig, launchErr, status;
+    QString errorConfig, launchErr, status, verificationMessageText;
     VerificationResult verified;
     QVariantList fileRows;
     quint64 generation = 0;

@@ -974,6 +974,8 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 5000);
         QVERIFY(!controller.ready());
         QVERIFY(controller.dirty());
+        QVERIFY(controller.verificationMessage().contains("boot-plan config hash"));
+        QVERIFY(controller.verificationMessage().contains("hardware-state config hash"));
         QCOMPARE(controller.files().size(), 3);
         QCOMPARE(row(controller,0)["state"].toString(), "ok");
         QCOMPARE(row(controller,2)["state"].toString(), "ok");
@@ -981,6 +983,41 @@ private slots:
         QFile current(launcher::GameConfig::configPath(f.root));
         QVERIFY(current.open(QIODevice::ReadOnly));
         QCOMPARE(current.readAll(), staleConfig);
+    }
+    void hiddenMissingPackageFileIsExplainedInMainAndWizard() {
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        const QByteArray bootPlan = "boot plan fixture";
+        QVERIFY(QFile::remove(f.boot));
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 5000);
+        QCOMPARE(controller.files().size(), 3);
+        for (const auto& visible : controller.files())
+            QCOMPARE(visible.toMap()["state"].toString(), "ok");
+        QVERIFY(!controller.ready());
+        QVERIFY(controller.verificationMessage().contains("boot-plan.bin"));
+        QVERIFY(controller.verificationMessage().contains("data/boot-plan.bin"));
+        QVERIFY(controller.verificationMessage().contains("Файл не найден."));
+
+        QQmlApplicationEngine engine;
+        qmlProblems.clear();
+        auto* root = loadUi(engine, controller);
+        QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
+        auto* mainError = root->findChild<QObject*>("verificationErrorText");
+        QVERIFY(mainError && mainError->property("visible").toBool());
+        QCOMPARE(mainError->property("text").toString(), controller.verificationMessage());
+        QVERIFY(QMetaObject::invokeMethod(root, "openSetupWizard"));
+        auto* wizardError = root->findChild<QObject*>("wizardVerificationError");
+        QVERIFY(wizardError && wizardError->property("visible").toBool());
+        QCOMPARE(wizardError->property("text").toString(), controller.verificationMessage());
+
+        QVERIFY(writeFile(f.boot, bootPlan));
+        controller.verifyNow();
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QVERIFY(controller.verificationMessage().isEmpty());
+        engine.rootObjects().clear();
+        QVERIFY(qmlProblems.isEmpty());
     }
     void hiddenPackageHashMismatchesBlockReadyAndSave() {
         Fixture f;
@@ -997,6 +1034,8 @@ private slots:
             QCOMPARE(visible.toMap()["state"].toString(), "ok");
         QVERIFY(!controller.ready());
         QVERIFY(controller.dirty());
+        QVERIFY(controller.verificationMessage().contains("boot-plan config hash"));
+        QVERIFY(controller.verificationMessage().contains("hardware-state config hash"));
         QVERIFY(!controller.saveConfig());
         QFile current(launcher::GameConfig::configPath(f.root));
         QVERIFY(current.open(QIODevice::ReadOnly));
