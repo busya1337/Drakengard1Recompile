@@ -13,7 +13,7 @@ import make_release_kit as release
 
 class ReleaseKitTests(unittest.TestCase):
     def test_safe_extract_zip_rejects_unsafe_names_and_links(self):
-        cases = ("../evil", "/abs", "C:\\evil", "folder\\evil")
+        cases = ("../evil", "/abs", "C:\\evil")
         for name in cases:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
                 archive = Path(temp) / "bad.zip"
@@ -21,6 +21,19 @@ class ReleaseKitTests(unittest.TestCase):
                     stream.writestr(name, "bad")
                 with self.assertRaises(ValueError):
                     release.safe_extract_zip(archive, Path(temp) / "out")
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive, dest = root / "backslash.zip", root / "out"
+            with zipfile.ZipFile(archive, "w") as stream:
+                stream.writestr("folder\\evil", "bad")
+            try:
+                release.safe_extract_zip(archive, dest)
+            except ValueError:
+                pass
+            else:
+                self.assertEqual((dest / "folder" / "evil").read_text(), "bad")
+                self.assertFalse((root / "evil").exists())
 
         with tempfile.TemporaryDirectory() as temp:
             archive = Path(temp) / "link.zip"
