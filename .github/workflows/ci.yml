@@ -53,7 +53,7 @@ jobs:
           ctest --test-dir build/launcher -C Release --output-on-failure
           rc=$?
           if [ $rc -ne 0 ]; then
-            for f in build/launcher/ui_smoke_test.txt; do
+            for f in build/launcher/ui_smoke_test.txt build/launcher/verification_test.txt; do
               if [ -f "$f" ]; then echo "--- $f ---"; cat "$f"; fi
             done
           fi
