@@ -1,5 +1,6 @@
 import hashlib
 import io
+import os
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,27 @@ import make_release_kit as release
 
 
 class ReleaseKitTests(unittest.TestCase):
+    def test_absolute_args_normalizes_relative_paths_without_resolving_symlinks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "link").symlink_to(root, target_is_directory=True)
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                args = type("Args", (), {
+                    "out": Path("out"), "work": Path("work"), "cache": Path("cache"),
+                    "source_root": Path("link/source"), "ps2recomp": Path("recomp"),
+                    "raylib": Path("raylib"), "launcher": Path("launcher"),
+                    "recompiler": Path("recompiler"),
+                })()
+                release._absolute_args(args)
+            finally:
+                os.chdir(previous)
+            for name in ("out", "work", "cache", "source_root", "ps2recomp",
+                         "raylib", "launcher", "recompiler"):
+                self.assertTrue(getattr(args, name).is_absolute())
+            self.assertEqual(args.source_root, root / "link/source")
+
     def test_safe_extract_zip_rejects_unsafe_names_and_links(self):
         cases = ("../evil", "/abs", "C:\\evil")
         for name in cases:

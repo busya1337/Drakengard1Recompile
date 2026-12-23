@@ -177,6 +177,14 @@ def _copy(source: Path, destination: Path) -> None:
         shutil.copy2(source, destination)
 
 
+def _absolute_args(args):
+    for name in ("out", "work", "cache", "source_root", "ps2recomp", "raylib", "launcher", "recompiler"):
+        value = getattr(args, name, None)
+        if value is not None:
+            setattr(args, name, Path(os.path.abspath(value)))
+    return args
+
+
 def prepare_toolchains(work: Path, cache: Path) -> tuple[Path, Path]:
     toolchains = work / "toolchains"
     toolchains.mkdir(parents=True, exist_ok=True)
@@ -219,6 +227,7 @@ def prepare_toolchains(work: Path, cache: Path) -> tuple[Path, Path]:
 
 
 def build(args) -> tuple[Path, Path]:
+    args = _absolute_args(args)
     if args.target != "windows-x64":
         raise ValueError(f"Unsupported target: {args.target}; only windows-x64 is supported")
     version = release_version(args.version)
@@ -293,6 +302,7 @@ def main(argv=None) -> int:
     parser.add_argument("--version")
     args = parser.parse_args(argv)
     try:
+        args = _absolute_args(args)
         archive, sums = build(args)
         print(f"Release kit: {archive} ({archive.stat().st_size} bytes)")
         print(f"Checksums: {sums}")
