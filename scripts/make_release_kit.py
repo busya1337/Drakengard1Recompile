@@ -76,10 +76,24 @@ def ensure_asset(name: str, cache: Path, assets=ASSETS) -> Path:
         return destination
     part = destination.with_name(destination.name + ".part")
     try:
-        with urllib.request.urlopen(asset["url"]) as response, part.open("wb") as stream:
-            shutil.copyfileobj(response, stream)
-            stream.flush()
-            os.fsync(stream.fileno())
+        curl = shutil.which("curl")
+        if curl:
+            result = subprocess.run(
+                [curl, "-fL", "--retry", "5", "--retry-delay", "2",
+                 "--connect-timeout", "30", "--max-time", "900",
+                 "-o", str(part), asset["url"]],
+                capture_output=True, text=True, check=False,
+            )
+            if result.returncode:
+                raise ValueError(
+                    f"curl download failed (exit {result.returncode}): "
+                    f"{result.stderr.strip()}"
+                )
+        else:
+            with urllib.request.urlopen(asset["url"], timeout=120) as response, part.open("wb") as stream:
+                shutil.copyfileobj(response, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
         verify_file_hash(part, asset["sha256"])
         os.replace(part, destination)
     except Exception:

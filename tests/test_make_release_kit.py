@@ -89,14 +89,51 @@ class ReleaseKitTests(unittest.TestCase):
                 release.ensure_asset("tiny", cache, assets)
             (cache / "tiny.bin").unlink()
             response = io.BytesIO(data)
-            with patch.object(release.urllib.request, "urlopen", return_value=response):
+            with patch.object(release.shutil, "which", return_value=None), \
+                    patch.object(release.urllib.request, "urlopen", return_value=response) as urlopen:
                 self.assertEqual(release.ensure_asset("tiny", cache, assets).read_bytes(), data)
+            urlopen.assert_called_once_with(assets["tiny"]["url"], timeout=120)
             self.assertFalse((cache / "tiny.bin.part").exists())
             (cache / "tiny.bin").unlink()
-            with patch.object(release.urllib.request, "urlopen", return_value=io.BytesIO(b"bad")):
+            with patch.object(release.shutil, "which", return_value=None), \
+                    patch.object(release.urllib.request, "urlopen", return_value=io.BytesIO(b"bad")):
                 with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                     release.ensure_asset("tiny", cache, assets)
             self.assertFalse((cache / "tiny.bin.part").exists())
+
+    def test_asset_download_uses_curl_and_cleans_failed_partial(self):
+        data = b"curl test asset"
+        digest = hashlib.sha256(data).hexdigest()
+        assets = {"tiny": {"filename": "tiny.bin", "url": "https://example.invalid/tiny",
+                           "sha256": digest}}
+        with tempfile.TemporaryDirectory() as temp:
+            cache = Path(temp)
+            part = cache / "tiny.bin.part"
+
+            def download(command, **kwargs):
+                part.write_bytes(data)
+                self.assertEqual(command, [
+                    "/usr/bin/curl", "-fL", "--retry", "5", "--retry-delay", "2",
+                    "--connect-timeout", "30", "--max-time", "900",
+                    "-o", str(part), assets["tiny"]["url"],
+                ])
+                self.assertTrue(kwargs["capture_output"])
+                self.assertTrue(kwargs["text"])
+                return type("Result", (), {"returncode": 0, "stderr": ""})()
+
+            with patch.object(release.shutil, "which", return_value="/usr/bin/curl"), \
+                    patch.object(release.subprocess, "run", side_effect=download):
+                self.assertEqual(release.ensure_asset("tiny", cache, assets).read_bytes(), data)
+            self.assertFalse(part.exists())
+
+            (cache / "tiny.bin").unlink()
+            with patch.object(release.shutil, "which", return_value="curl"), \
+                    patch.object(release.subprocess, "run", return_value=type(
+                        "Result", (), {"returncode": 28, "stderr": "timed out"}
+                    )()):
+                with self.assertRaisesRegex(ValueError, "exit 28.*timed out"):
+                    release.ensure_asset("tiny", cache, assets)
+            self.assertFalse(part.exists())
 
     def test_version_sanitization_and_default(self):
         self.assertEqual(release.release_version("release / beta"), "release---beta")
