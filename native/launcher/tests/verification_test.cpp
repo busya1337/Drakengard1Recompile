@@ -138,6 +138,7 @@ private slots:
         QFile planFile(fixture.boot);
         QVERIFY(planFile.open(QIODevice::ReadOnly));
         QCOMPARE(planFile.readAll(), fixture.bootBytes);
+        planFile.close();
 
         QVERIFY(writeHashFile(fixture.mec, "wrong mec").size() == 64);
         QVERIFY(writeHashFile(fixture.boot, "wrong plan").size() == 64);
