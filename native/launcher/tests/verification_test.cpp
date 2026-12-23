@@ -79,7 +79,7 @@ private slots:
         QByteArray config = "[Config]\nversion=1\n[Firmware]\nboot_elf=elf\niso=iso\nboot_plan=boot\n"
             "boot_plan_sha256=" + boot.toLatin1() + "\nhardware_state=hardware\n" +
             "hardware_state_sha256=" + hw.toLatin1() + "\nbios=oldbios\nbios_sha256=" +
-            QByteArray(64, '0') + "\nmec=oldmec\nmec_sha256=" + QByteArray(64, '0') + "\n";
+            QByteArray(64, '0') + "\nmec=mec\nmec_sha256=" + QByteArray(64, '0') + "\n";
         QFile file(configPath);
         QVERIFY(file.open(QIODevice::WriteOnly));
         file.write(config);
@@ -88,7 +88,7 @@ private slots:
         QString error;
         QVERIFY(GameConfig::read(configPath, &parsed, &error));
         auto selected = wizardVerificationInputs(parsed, root, root + "/iso",
-                                                   root + "/bios", root + "/mec");
+                                                   root + "/bios");
         QVERIFY(verifyFiles(expected, selected).ready);
         auto saved = configVerificationInputs(parsed, root);
         QVERIFY(!verifyFiles(expected, saved).ready);
@@ -116,19 +116,6 @@ private slots:
         result = verifyFiles(incomplete, inputs);
         QVERIFY(!result.ready);
         QCOMPARE(result.files.first().state, FileState::UnsupportedProfile);
-    }
-
-    void mecDiscovery() {
-        QTemporaryDir dir;
-        const QString bios = dir.filePath("Europe.bin");
-        QFile biosFile(bios);
-        QVERIFY(biosFile.open(QIODevice::WriteOnly));
-        biosFile.close();
-        const QString mec = dir.filePath("europe.MEC");
-        QFile mecFile(mec);
-        QVERIFY(mecFile.open(QIODevice::WriteOnly));
-        mecFile.close();
-        QCOMPARE(discoverMec(bios), mec);
     }
 
     void extractsAndRepairsEmbeddedElfOnlyFromVerifiedIso() {

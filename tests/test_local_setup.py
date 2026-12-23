@@ -123,7 +123,6 @@ h=profile['sha256']
                                       self.launcher, self.ps2, self.ffmpeg, source_root=self.source)
         self.iso = self._input("iso")
         self.bios = self._input("bios")
-        self.mec = self._input("mec")
         self.install = self.base / "install"
         self.workspace = self.base / "workspace"
         self.tools = self.base / "tools"
@@ -162,7 +161,7 @@ h=profile['sha256']
 
     def run_setup(self, *extra, env=None):
         command = [sys.executable, str(ROOT / "scripts/local_setup.py"), "--kit", str(self.kit),
-                   "--iso", str(self.iso), "--bios", str(self.bios), "--mec", str(self.mec),
+                    "--iso", str(self.iso), "--bios", str(self.bios),
                    "--install-dir", str(self.install), "--workspace", str(self.workspace), *map(str, extra)]
         process_env = {**os.environ, **(env or {})}
         process_env["PATH"] = str(self.tools) + os.pathsep + process_env.get("PATH", "")
@@ -173,18 +172,18 @@ h=profile['sha256']
     def test_input_validation_and_cli_failure_is_non_destructive(self):
         profile_path = self.source / "config/profile.json"
         profile = local_setup.load_profile(profile_path)
-        self.assertEqual(local_setup.verify_inputs(profile, self.iso, self.bios, self.mec)["iso"],
+        self.assertEqual(local_setup.verify_inputs(profile, self.iso, self.bios)["iso"],
                          digest(self.data["iso"]))
-        for path in (self.iso, self.bios, self.mec):
+        for path in (self.iso, self.bios):
             original = path.read_bytes()
             path.write_bytes(b"wrong")
             with self.assertRaises(local_setup.SetupError):
-                local_setup.verify_inputs(profile, self.iso, self.bios, self.mec)
+                local_setup.verify_inputs(profile, self.iso, self.bios)
             path.write_bytes(original)
         directory = self.base / "directory-input"
         directory.mkdir()
         with self.assertRaises(local_setup.SetupError):
-            local_setup.verify_inputs(profile, directory, self.bios, self.mec)
+            local_setup.verify_inputs(profile, directory, self.bios)
         if hasattr(os, "symlink"):
             alias = self.base / "iso-link"
             try:
@@ -194,12 +193,12 @@ h=profile['sha256']
             if alias is not None:
                 with self.subTest(symlink="absolute"):
                     with self.assertRaises(local_setup.SetupError):
-                        local_setup.verify_inputs(profile, alias, self.bios, self.mec)
+                        local_setup.verify_inputs(profile, alias, self.bios)
                 old_cwd = Path.cwd()
                 try:
                     os.chdir(self.base)
                     with self.assertRaises(local_setup.SetupError):
-                        local_setup.verify_inputs(profile, Path("iso-link"), self.bios, self.mec)
+                        local_setup.verify_inputs(profile, Path("iso-link"), self.bios)
                 finally:
                     os.chdir(old_cwd)
         self.iso.write_bytes(b"")
@@ -420,7 +419,7 @@ h=profile['sha256']
         workspace = self.base / "relative-workspace"
         command = [
             sys.executable, str(ROOT / "scripts/local_setup.py"),
-            "--kit", "../kit", "--iso", "../iso", "--bios", "../bios", "--mec", "../mec",
+            "--kit", "../kit", "--iso", "../iso", "--bios", "../bios",
             "--install-dir", "../relative-install", "--workspace", "../relative-workspace",
         ]
         result = subprocess.run(command, cwd=cwd, text=True, capture_output=True,

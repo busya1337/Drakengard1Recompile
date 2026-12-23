@@ -20,7 +20,7 @@ def run(*cmd):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ["iso", "bios", "mec"]:
+    for name in ["iso", "bios"]:
         parser.add_argument(name, type=Path)
     parser.add_argument("--jobs", type=int, default=6)
     parser.add_argument(
@@ -54,9 +54,9 @@ def main():
         packaged_recompiler = recompiler_executable(ROOT)
         packaged_recompiler.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(args.recompiler, packaged_recompiler)
-    iso, bios, mec = [p.resolve() for p in (args.iso, args.bios, args.mec)]
-    if not all(path.is_file() for path in (iso, bios, mec)):
-        parser.error("ISO, BIOS, and MEC inputs must be regular files")
+    iso, bios = [p.resolve() for p in (args.iso, args.bios)]
+    if not all(path.is_file() for path in (iso, bios)):
+        parser.error("ISO and BIOS inputs must be regular files")
     os.chdir(ROOT)
     if not args.packaged:
         version = subprocess.check_output(
@@ -80,7 +80,7 @@ def main():
     tools = build_root(ROOT, windows) / "ps2recomp-tools"
     native = build_root(ROOT, windows) / "native"
     if not args.skip_prepare:
-        run(sys.executable, "scripts/prepare_pal.py", iso, bios, mec)
+        run(sys.executable, "scripts/prepare_pal.py", iso, bios)
     common = [
         "-G",
         "Ninja",

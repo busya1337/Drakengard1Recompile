@@ -30,17 +30,17 @@ GPanel {
             Layout.fillWidth: true
             spacing: 1
             Text {
-                text: filePath.length ? filePath : message
-                color: "#a99e8e"
+                text: filePath.length ? filePath : fileState === "checking" ? "Проверка…" : message
+                color: fileState === "checking" ? "#d9bd76" : "#a99e8e"
                 font.pixelSize: 12
                 elide: Text.ElideMiddle
                 Layout.fillWidth: true
             }
             Text {
                 objectName: "fileStatusReason"
-                visible: fileState !== "ok" && fileState !== "checking" && message.length > 0 && filePath.length > 0
-                text: message
-                color: "#d58a81"
+                visible: fileState === "checking" || (fileState !== "ok" && message.length > 0 && filePath.length > 0)
+                text: fileState === "checking" ? (message.length ? message : "Проверка…") : message
+                color: fileState === "checking" ? "#d9bd76" : "#d58a81"
                 font.pixelSize: 10
                 elide: Text.ElideRight
                 Layout.fillWidth: true

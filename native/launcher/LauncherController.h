@@ -115,7 +115,6 @@ public:
     QString savesFolderPath() const { return savesFolder; }
     Q_INVOKABLE void setIsoPath(const QString& path);
     Q_INVOKABLE void setBiosPath(const QString& path);
-    Q_INVOKABLE void setMecPath(const QString& path);
     Q_INVOKABLE void verifyNow();
     Q_INVOKABLE bool saveConfig();
     Q_INVOKABLE void launchGame();

@@ -62,16 +62,16 @@ GPanel {
             spacing: 2
             Text {
                 visible: !row.editable
-                text: row.filePath.length ? row.filePath : row.message
-                color: "#a99e8e"
+                text: row.filePath.length ? row.filePath : row.fileState === "checking" ? "Проверка…" : row.message
+                color: row.fileState === "checking" ? "#d9bd76" : "#a99e8e"
                 elide: Text.ElideMiddle
                 Layout.fillWidth: true
             }
             Text {
                 objectName: "filePathReason"
-                visible: row.fileState !== "ok" && row.fileState !== "checking" && row.message.length > 0
-                text: row.message
-                color: "#d58a81"
+                visible: row.fileState === "checking" || (row.fileState !== "ok" && row.message.length > 0)
+                text: row.fileState === "checking" ? (row.message.length ? row.message : "Проверка…") : row.message
+                color: row.fileState === "checking" ? "#d9bd76" : "#d58a81"
                 font.pixelSize: 11
                 elide: Text.ElideRight
                 Layout.fillWidth: true

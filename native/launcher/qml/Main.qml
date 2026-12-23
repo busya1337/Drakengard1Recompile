@@ -46,7 +46,7 @@ ApplicationWindow {
         if (currentPage === "Файлы игры" && controller.configValid)
             return [
                 {label: "Обзор ISO", enabled: true}, {label: "Обзор BIOS", enabled: true},
-                {label: "Обзор MEC", enabled: true}, {label: "Проверить", enabled: true},
+                {label: "Проверить", enabled: true},
                 {label: "Сохранить", enabled: controller.ready && controller.dirty}
             ]
         if (currentPage === "Управление") {
@@ -104,9 +104,8 @@ ApplicationWindow {
                     {label: "Далее", enabled: fileState(0) === "ok"}]
         if (wizardStep === 1)
             return [{label: "Выбрать BIOS", enabled: true},
-                    {label: "Выбрать MEC", enabled: true},
                     {label: "Назад", enabled: true},
-                    {label: "Далее", enabled: fileState(1) === "ok" && fileState(2) === "ok"}]
+                    {label: "Далее", enabled: fileState(1) === "ok"}]
         return [{label: "Назад", enabled: true}, {label: "Готово", enabled: controller.ready}]
     }
     function fileState(index) {
@@ -188,8 +187,7 @@ ApplicationWindow {
             if (item && item.input && item.input.activeFocus && item.input.text !== item.filePath) {
                 if (i === 0) controller.setIsoPath(item.input.text)
                 else if (i === 1) controller.setBiosPath(item.input.text)
-                else if (i === 2) controller.setMecPath(item.input.text)
-                item.input.text = i === 0 ? controller.isoPath : i === 1 ? controller.biosPath : controller.mecPath
+                item.input.text = i === 0 ? controller.isoPath : controller.biosPath
             }
         }
         pathEditing = false
@@ -207,8 +205,9 @@ ApplicationWindow {
             if (controller.ready) controller.launchGame()
             else openSetupWizard()
         } else if (currentPage === "Файлы игры") {
-            if (index < 3) controller.openBrowser(["iso", "bios", "mec"][index], [controller.isoPath, controller.biosPath, controller.mecPath][index])
-            else if (index === 3) controller.verifyNow()
+            if (index === 0) controller.openBrowser("iso", controller.isoPath)
+            else if (index === 1) controller.openBrowser("bios", controller.biosPath)
+            else if (index === 2) controller.verifyNow()
             else controller.saveConfig()
         }
     }
@@ -220,8 +219,7 @@ ApplicationWindow {
             else { wizardStep = 1; wizardControlIndex = 0 }
         } else if (wizardStep === 1) {
             if (index === 0) controller.openBrowser("bios", controller.biosPath)
-            else if (index === 1) controller.openBrowser("mec", controller.mecPath)
-            else if (index === 2) { wizardStep = 0; wizardControlIndex = 0 }
+            else if (index === 1) { wizardStep = 0; wizardControlIndex = 0 }
             else { wizardStep = 2; wizardControlIndex = 0 }
         } else if (index === 0) { wizardStep = 1; wizardControlIndex = 0 }
         else if (controller.ready && (!controller.dirty || controller.saveConfig())) closeSetupWizard()
@@ -485,9 +483,9 @@ ApplicationWindow {
                                     filePath: modelData.path
                                     fileState: modelData.state
                                     message: modelData.message
-                                    editable: index < 3
+                                    editable: index < 2
                                     selected: window.focusZone === 1 && window.contentIndex === index
-                                    onBrowse: controller.openBrowser(["iso", "bios", "mec"][index], modelData.path)
+                                    onBrowse: controller.openBrowser(index === 0 ? "iso" : "bios", modelData.path)
                                     onEditingChanged: function(editing) { window.pathEditing = editing }
                                     onPathEdited: function(path) {
                                         const wasCommitting = window.committingInlinePath
@@ -495,7 +493,6 @@ ApplicationWindow {
                                         window.committingInlinePath = true
                                         if (index === 0) controller.setIsoPath(path)
                                         else if (index === 1) controller.setBiosPath(path)
-                                        else if (index === 2) controller.setMecPath(path)
                                         input.text = filePath
                                         window.committingInlinePath = wasCommitting
                                         if (!wasCommitting) window.restoreKeyboardFocus()
@@ -507,13 +504,13 @@ ApplicationWindow {
                                 GButton {
                                     objectName: "verifyButton"
                                     text: "Проверить"
-                                    selected: window.focusZone === 1 && window.contentIndex === 3
+                                    selected: window.focusZone === 1 && window.contentIndex === 2
                                     onClicked: controller.verifyNow()
                                 }
                                 GButton {
                                     text: "Сохранить"
                                     enabled: controller.ready && controller.dirty
-                                    selected: window.focusZone === 1 && window.contentIndex === 4
+                                    selected: window.focusZone === 1 && window.contentIndex === 3
                                     onClicked: controller.saveConfig()
                                 }
                             }
@@ -895,7 +892,7 @@ ApplicationWindow {
                 Rectangle { Layout.fillWidth: true; height: 1; color: "#94784a" }
                 Text {
                     text: ["Выберите ISO образ игры.",
-                           "Выберите BIOS и MEC. MEC автоматически ищется рядом с BIOS.",
+                           "Выберите BIOS. MEC создаётся из образа BIOS.",
                            "Проверьте файлы пакета. Завершение сохранит профиль."][window.wizardStep]
                     color: "#d8cfc0"
                     font.pixelSize: 17
@@ -907,13 +904,19 @@ ApplicationWindow {
                         required property var modelData
                         required property int index
                         visible: window.wizardStep === 2 || (window.wizardStep === 0 && index === 0) ||
-                                 (window.wizardStep === 1 && (index === 1 || index === 2))
+                                 (window.wizardStep === 1 && index === 1)
                         Layout.fillWidth: true
                         fileName: modelData.name
                         filePath: modelData.path
                         fileState: modelData.state
                         message: modelData.message
                     }
+                }
+                Text {
+                    objectName: "wizardBusyText"
+                    visible: controller.busy
+                    text: "Проверка файлов…"
+                    color: "#d9bd76"
                 }
                 Item { Layout.fillHeight: true }
                 RowLayout {

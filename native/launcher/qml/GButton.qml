@@ -14,28 +14,27 @@ Item {
     }
     implicitWidth: Math.max(130, label.implicitWidth + 34)
     implicitHeight: Window.window && Window.window.bigPicture ? 50 : 44
-    opacity: enabled ? 1 : 0.48
     Rectangle {
         anchors.fill: parent
-        color: control.selected ? "#4b1820" : "#241315"
-        border.color: control.selected ? "#f0d99c" : "#806343"
-        border.width: control.selected ? 2 : 1
-        Rectangle { anchors.fill: parent; anchors.margins: 4; color: "transparent"; border.color: control.selected ? "#94784a" : "#362528"; visible: control.selected }
-        Rectangle { width: 7; height: 7; x: 2; y: 2; color: "#c9a45c"; visible: control.selected }
-        Rectangle { anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.rightMargin: 2; anchors.bottomMargin: 2; width: 7; height: 7; color: "#c9a45c"; visible: control.selected }
+        color: !control.enabled ? "#120c0d" : control.selected ? "#6a1f2b" : "#2a181b"
+        border.color: !control.enabled ? "#3a3030" : control.selected ? "#ffe2a0" : "#a98754"
+        border.width: control.enabled && control.selected ? 2 : 1
+        Rectangle { anchors.fill: parent; anchors.margins: 4; color: "transparent"; border.color: "#c99f62"; visible: control.enabled && control.selected }
+        Rectangle { width: 7; height: 7; x: 2; y: 2; color: "#ffe2a0"; visible: control.enabled && control.selected }
+        Rectangle { anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.rightMargin: 2; anchors.bottomMargin: 2; width: 7; height: 7; color: "#ffe2a0"; visible: control.enabled && control.selected }
     }
     Text {
         id: label
         anchors.centerIn: parent
         text: control.text
-        color: control.selected ? "#fff0c1" : "#d8cfc0"
+        color: !control.enabled ? "#6f665c" : control.selected ? "#fff4d2" : "#e8decd"
         font.family: Qt.platform.os === "windows" ? "Georgia" : "DejaVu Serif"
         font.pixelSize: Window.window && Window.window.bigPicture ? 17 : 15
     }
     MouseArea {
         anchors.fill: parent
         enabled: control.enabled
-        cursorShape: Qt.PointingHandCursor
+        cursorShape: control.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
         onClicked: { control.restoreKeyboardFocus(); control.clicked() }
     }
 }

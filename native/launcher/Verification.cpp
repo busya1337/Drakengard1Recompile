@@ -124,16 +124,6 @@ QString sha256File(const QString& path, QString* error) {
     return QString::fromLatin1(hash.result().toHex());
 }
 
-QString discoverMec(const QString& biosPath) {
-    const QFileInfo bios(biosPath);
-    for (const QFileInfo& entry : QDir(bios.absolutePath()).entryInfoList(QDir::Files | QDir::Readable)) {
-        if (entry.completeBaseName().compare(bios.completeBaseName(), Qt::CaseInsensitive) == 0 &&
-            entry.suffix().compare("mec", Qt::CaseInsensitive) == 0)
-            return entry.absoluteFilePath();
-    }
-    return {};
-}
-
 VerificationInputs configVerificationInputs(const GameConfig& config, const QString& gameDir) {
     auto resolve = [&](const QString& path) { return GameConfig::resolvePath(gameDir, path); };
     return {resolve(config.iso()), resolve(config.bios()), resolve(config.mec()),
@@ -143,12 +133,10 @@ VerificationInputs configVerificationInputs(const GameConfig& config, const QStr
 }
 
 VerificationInputs wizardVerificationInputs(const GameConfig& config, const QString& gameDir,
-                                             const QString& iso, const QString& bios,
-                                             const QString& mec) {
+                                             const QString& iso, const QString& bios) {
     auto inputs = configVerificationInputs(config, gameDir);
     inputs.iso = iso;
     inputs.bios = bios;
-    inputs.mec = mec;
     inputs.checkSelectedHashes = false;
     inputs.gameDir = QDir(gameDir).absolutePath();
     return inputs;

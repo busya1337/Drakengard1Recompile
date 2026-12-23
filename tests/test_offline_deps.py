@@ -62,7 +62,7 @@ class OfflineDependencyTests(unittest.TestCase):
                 patch_offline_ffmpeg(root)
 
     def test_offline_requires_dependency_directory_and_packaged_tool(self):
-        with patch.object(sys, "argv", ["build_pal.py", "iso", "bios", "mec", "--offline"]):
+        with patch.object(sys, "argv", ["build_pal.py", "iso", "bios", "--offline"]):
             with self.assertRaises(SystemExit) as error:
                 build_pal.main()
             self.assertEqual(error.exception.code, 2)

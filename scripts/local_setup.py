@@ -58,18 +58,18 @@ def load_profile(path):
             or not isinstance(hashes, dict) or not isinstance(sizes, dict)
             or any(not isinstance(hashes.get(key), str) or not HEX.fullmatch(hashes[key])
                    for key in PROFILE_KEYS)
-            or any(type(sizes.get(key)) is not int or sizes[key] <= 0 for key in ("iso", "mec"))):
+            or type(sizes.get("iso")) is not int or sizes["iso"] <= 0):
         raise SetupError(f"Invalid {PROFILE} profile")
     return profile
 
 
-def verify_inputs(profile, iso, bios, mec):
-    paths = {"iso": Path(iso), "bios": Path(bios), "mec": Path(mec)}
+def verify_inputs(profile, iso, bios):
+    paths = {"iso": Path(iso), "bios": Path(bios)}
     for name, path in paths.items():
         if path.is_symlink() or not path.is_file() or path.stat().st_size <= 0:
             raise SetupError(f"{name} input must be a nonempty regular file: {path}")
     hashes = {name: sha256(path) for name, path in paths.items()}
-    for name in ("iso", "mec"):
+    for name in ("iso",):
         if paths[name].stat().st_size != profile["input_sizes"][name]:
             raise SetupError(f"{name} input has the wrong size")
     for name in paths:
@@ -369,7 +369,7 @@ def _parser():
         def error(self, message):
             raise SetupError(message)
     parser = Parser(description=__doc__)
-    for name in ("iso", "bios", "mec", "install-dir"):
+    for name in ("iso", "bios", "install-dir"):
         parser.add_argument("--" + name, type=Path, required=True)
     for name in ("kit", "source-root", "workspace", "launcher-dir", "recompiler",
                  "raylib-dir", "ffmpeg-dir"):
@@ -383,7 +383,7 @@ def main(argv=None):
     locks = []
     try:
         args = _parser().parse_args(argv)
-        for name in ("iso", "bios", "mec", "install_dir", "workspace", "kit",
+        for name in ("iso", "bios", "install_dir", "workspace", "kit",
                      "source_root", "launcher_dir", "recompiler", "raylib_dir", "ffmpeg_dir"):
             path = getattr(args, name)
             if path is not None:
@@ -446,7 +446,7 @@ def main(argv=None):
         emit("start", target=target, install=str(args.install_dir))
         current_stage = "verify-inputs"
         emit("stage", stage="verify-inputs", status="started")
-        input_hashes = verify_inputs(profile, args.iso, args.bios, args.mec)
+        input_hashes = verify_inputs(profile, args.iso, args.bios)
         emit("stage", stage="verify-inputs", status="completed")
         install = args.install_dir
         if install.is_symlink() or (install.exists() and not install.is_dir()):
@@ -492,7 +492,7 @@ def main(argv=None):
         logdir = Path(workspace) / "logs"
         stages = (
             ("prepare", [[sys.executable, "scripts/local_fingerprints.py", "header"],
-                         [sys.executable, "scripts/prepare_pal.py", str(args.iso), str(args.bios), str(args.mec)]]),
+                          [sys.executable, "scripts/prepare_pal.py", str(args.iso), str(args.bios)]]),
             ("translate", [[sys.executable, "scripts/translate_pal.py"]]),
         )
         for name, commands in stages:
@@ -513,7 +513,7 @@ def main(argv=None):
                    "--deps", str(Path(workspace) / "deps"), "--recompiler", str(recompiler)]
         if args.jobs:
             command += ["--jobs", str(args.jobs)]
-        command += [str(args.iso), str(args.bios), str(args.mec)]
+        command += [str(args.iso), str(args.bios)]
         run_stage("build", command, env, workspace, logdir, events=False)
         staging = install.parent / f".{install.name}.staging-{os.getpid()}-{time.time_ns()}"
         install.parent.mkdir(parents=True, exist_ok=True)
