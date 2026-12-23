@@ -6,6 +6,8 @@
 #include <QQuickStyle>
 #include <QDir>
 #include <QDateTime>
+#include <QProcess>
+#include <QTimer>
 
 int main(int argc, char** argv) {
     QGuiApplication app(argc, argv);
@@ -16,6 +18,15 @@ int main(int argc, char** argv) {
     app.setApplicationVersion("0.1.0");
     QQuickStyle::setStyle("Basic");
     launcher::LauncherController controller(QCoreApplication::applicationDirPath());
+    QObject::connect(&controller, &launcher::LauncherController::installedLauncherReady, &app,
+        [&app, &controller](const QString& program, const QString& directory) {
+            if (QProcess::startDetached(program, {}, directory))
+                QTimer::singleShot(0, &app, &QCoreApplication::quit);
+            else {
+                controller.reportInstalledLauncherHandoffFailed(program);
+                qWarning("Could not start installed launcher: %s", qPrintable(program));
+            }
+        });
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("controller", &controller);
     engine.loadFromModule("DrakengardLauncher", "Main");

@@ -1048,6 +1048,77 @@ private slots:
         QVERIFY(!text.contains("boot-plan.bin"));
         QVERIFY(!text.contains("hardware-state.bin"));
     }
+    void kitBuildRunsAutomaticallyLogsAndCanRetry() {
+        ScopedEnvironment debugTab("DRAKENGARD_DEBUG_TAB", "1");
+        ScopedEnvironment fakeFailure("FAKE_KIT_FAIL", "1");
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        QVERIFY(QDir().mkpath(f.root + "/source/scripts"));
+        QVERIFY(QDir().mkpath(f.root + "/toolchain/python"));
+        QVERIFY(writeFile(f.root + "/manifest.json", "{}"));
+        QVERIFY(writeFile(f.root + "/source/scripts/local_setup.py", "# stub"));
+        QString helper = QDir(QCoreApplication::applicationDirPath()).filePath("fake_kit_python"
+#ifdef Q_OS_WIN
+            ".exe"
+#endif
+        );
+        QVERIFY2(QFileInfo::exists(helper), qPrintable(helper));
+        const QString python = f.root + "/toolchain/python/python.exe";
+        QVERIFY(QFile::copy(helper, python));
+#ifndef Q_OS_WIN
+        QVERIFY(QFile::setPermissions(python, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+#endif
+        launcher::LauncherController controller(f.root, f.expected);
+        QSignalSpy installed(&controller, &launcher::LauncherController::installedLauncherReady);
+        QVERIFY(controller.buildRequired());
+        QTRY_VERIFY_WITH_TIMEOUT(controller.buildActive(), 5000);
+        QQmlApplicationEngine engine;
+        qmlProblems.clear();
+        QObject* root = loadUi(engine, controller);
+        QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
+        auto* window = qobject_cast<QQuickWindow*>(root);
+        QVERIFY(window);
+        QVERIFY(!window->close());
+        QVERIFY(window->isVisible());
+        QVERIFY(root->findChild<QObject*>("mainInteractive")->property("enabled").toBool());
+        QVERIFY(root->findChild<QObject*>("buildStatusText")->property("visible").toBool());
+        root->setProperty("focusZone", 0);
+        root->setProperty("navIndex", 7);
+        QVERIFY(QMetaObject::invokeMethod(root, "handleGamepadAction", Q_ARG(QVariant, 1)));
+        QVERIFY(QMetaObject::invokeMethod(root, "handleGamepadAction", Q_ARG(QVariant, 4)));
+        QCOMPARE(root->property("currentPage").toString(), QString("Debug"));
+        QVERIFY(root->findChild<QObject*>("debugLogView")->property("enabled").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(controller.buildFailed(), 5000);
+        root->setProperty("focusZone", 0);
+        root->setProperty("navIndex", 0);
+        QVERIFY(QMetaObject::invokeMethod(root, "handleGamepadAction", Q_ARG(QVariant, 4)));
+        QVERIFY(root->findChild<QObject*>("retryBuildButton")->property("visible").toBool());
+        QVERIFY(controller.debugLog().contains("=== Лог сборки ==="));
+        QVERIFY(controller.debugLog().contains("FAKE_KIT_BUILD_MARKER"));
+        qunsetenv("FAKE_KIT_FAIL");
+        controller.startKitBuild();
+        QVERIFY(controller.buildActive());
+        QTRY_COMPARE_WITH_TIMEOUT(installed.count(), 1, 5000);
+        QVERIFY(!controller.buildFailed());
+        QVERIFY(QFileInfo::exists(f.root + "/out/Drakengard/DrakengardLauncher.exe"));
+        QCOMPARE(installed.first()[0].toString(), f.root + "/out/Drakengard/DrakengardLauncher.exe");
+        controller.reportInstalledLauncherHandoffFailed(installed.first()[0].toString());
+        QVERIFY(controller.buildFailed());
+        QVERIFY(controller.buildStatus().contains("Не удалось открыть"));
+        root->setProperty("focusZone", 0);
+        root->setProperty("navIndex", 0);
+        QVERIFY(QMetaObject::invokeMethod(root, "handleGamepadAction", Q_ARG(QVariant, 4)));
+        QVERIFY(root->findChild<QObject*>("retryBuildButton")->property("visible").toBool());
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 0);
+        QVERIFY(QMetaObject::invokeMethod(root, "handleGamepadAction", Q_ARG(QVariant, 4)));
+        QVERIFY(controller.buildActive());
+        QTRY_COMPARE_WITH_TIMEOUT(installed.count(), 2, 5000);
+        QVERIFY(!controller.buildFailed());
+        engine.rootObjects().clear();
+        QVERIFY(qmlProblems.isEmpty());
+    }
     void missingGeneratableHardwareStateIsRecreatedAndEnablesPlay() {
         Fixture f;
         QVERIFY(f.create());

@@ -1,6 +1,6 @@
 # Drakengard PAL RU — project map for agents
 
-Method: [Ponytail Audit](https://github.com/DietrichGebert/ponytail/blob/main/skills/ponytail-audit/SKILL.md). The review covers building, running, graphics, and single-player saves on Windows x64. This map draws on sources, tests, and logs. A full audit of all generated functions and dependencies has not been performed. Canary launcher builds show a live Debug tab by default (`DRAKENGARD_DEBUG_TAB=1` opts in elsewhere); runtime logs are stored in `logs/launcher.log` and `logs/game.log` and are capped/rotated.
+Method: [Ponytail Audit](https://github.com/DietrichGebert/ponytail/blob/main/skills/ponytail-audit/SKILL.md). The review covers building, running, graphics, and single-player saves on Windows x64. This map draws on sources, tests, and logs. A full audit of all generated functions and dependencies has not been performed. Canary launcher builds show a live Debug tab by default (`DRAKENGARD_DEBUG_TAB=1` opts in elsewhere); runtime logs are stored in `logs/launcher.log` and `logs/game.log` and are capped/rotated. Kit launchers build the runner with bundled Python after verified onboarding, show progress/build.log in Debug, then open the installed launcher; `setup.cmd` remains available.
 
 ## Data flow
 

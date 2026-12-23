@@ -136,6 +136,12 @@ def _tree_exclude(*names):
                              or any(relative.match(pattern) for pattern in names if "*" in pattern))
 
 
+def _launcher_runtime_entry(relative):
+    return (len(relative.parts) == 1
+            and (relative.name in {"config", "data", "logs", "saves", "mc0", "mc1"}
+                 or relative.name.endswith((".log", ".dxvk-cache"))))
+
+
 def _copy_public(source, destination):
     source, destination = Path(source), Path(destination)
     for base in ("scripts", "native", "config/profile.json", "config/Drakengard.ini", "README.md", "LICENSE"):
@@ -236,7 +242,8 @@ def run_stage(name, cmd, env, cwd, logdir, events=True):
 
 
 def _launcher_forbidden(path):
-    return any((Path(path) / item).exists() for item in ("Drakengard.exe", "Drakengard", "Drakengard.ini", "data"))
+    return any((Path(path) / item).exists()
+               for item in ("Drakengard.exe", "Drakengard", "Drakengard.ini"))
 
 
 def _hash_file(path, expected, label):
@@ -527,8 +534,10 @@ def main(argv=None):
             emit("stage", stage="launcher", status="started")
             if _launcher_forbidden(launcher_dir):
                 raise SetupError("Launcher directory contains game/private data")
-            make_build_kit.copy_tree(launcher_dir, staging, _tree_exclude(
-                "ui_smoke_test.txt", "config/launcher.ini", "*.log"))
+            exclude = _tree_exclude("ui_smoke_test.txt", "config/launcher.ini", "*.log")
+            make_build_kit.copy_tree(
+                launcher_dir, staging, lambda relative:
+                _launcher_runtime_entry(relative) or exclude(relative))
             emit("stage", stage="launcher", status="completed")
             current_stage = "validate"
             emit("stage", stage="validate", status="started")

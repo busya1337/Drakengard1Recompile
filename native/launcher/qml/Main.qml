@@ -44,7 +44,7 @@ ApplicationWindow {
         if (currentPage === "Главная" && !controller.configValid)
             return []
         if (currentPage === "Главная")
-            return [{label: controller.ready ? "Играть" : "Настроить файлы", enabled: true}]
+            return [{label: controller.buildFailed ? "Повторить сборку" : controller.ready ? "Играть" : "Настроить файлы", enabled: true}]
         if (currentPage === "Файлы игры" && controller.configValid)
             return [
                 {label: "Обзор ISO", enabled: true}, {label: "Обзор BIOS", enabled: true},
@@ -205,7 +205,8 @@ ApplicationWindow {
         const controls = pageControls()
         if (index < 0 || index >= controls.length || !controls[index].enabled) return
         if (currentPage === "Главная") {
-            if (controller.ready) controller.launchGame()
+            if (controller.buildFailed) controller.startKitBuild()
+            else if (controller.ready) controller.launchGame()
             else openSetupWizard()
         } else if (currentPage === "Файлы игры") {
             if (index === 0) controller.openBrowser("iso", controller.isoPath)
@@ -228,7 +229,7 @@ ApplicationWindow {
         else if (controller.ready && (!controller.dirty || controller.saveConfig())) closeSetupWizard()
     }
     function handleGamepadAction(action) {
-        if (controller.gameActive) {
+        if (controller.gameActive || controller.buildActive) {
             if (focusZone === 0) {
                 if (action === 0) navIndex = (navIndex + pages.length - 1) % pages.length
                 else if (action === 1) navIndex = (navIndex + 1) % pages.length
@@ -296,7 +297,7 @@ ApplicationWindow {
         }
     }
     onClosing: function(close) {
-        if (controller.gameActive) {
+        if (controller.gameActive || controller.buildActive) {
             close.accepted = false
             window.showMinimized()
             return
@@ -427,7 +428,7 @@ ApplicationWindow {
                         ColumnLayout {
                             anchors.fill: parent
                             spacing: 13
-                            enabled: !controller.gameActive
+                            enabled: !(controller.gameActive || controller.buildActive)
                             visible: !controller.configValid && window.currentPage !== "Сохранения" && window.currentPage !== "Debug"
                             Text {
                                 objectName: "configErrorText"
@@ -442,8 +443,22 @@ ApplicationWindow {
                         ColumnLayout {
                             anchors.fill: parent
                             spacing: 13
-                            enabled: !controller.gameActive
+                            enabled: !(controller.gameActive || controller.buildActive)
                             visible: controller.configValid && window.currentPage === "Главная"
+                            Text {
+                                objectName: "buildStatusText"
+                                text: controller.buildStatus
+                                visible: controller.buildStatus.length > 0
+                                color: controller.buildFailed ? "#d58a81" : "#b9c982"
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+                            GButton {
+                                objectName: "retryBuildButton"
+                                text: "Повторить сборку"
+                                visible: controller.buildFailed && !controller.buildActive
+                                onClicked: controller.startKitBuild()
+                            }
                             Text {
                                 text: controller.ready ? "Профиль PAL RU SLES-52322 1.01 готов к запуску."
                                                        : controller.busy ? "Проверка файлов…" : "Требуется настройка файлов игры."
@@ -489,7 +504,7 @@ ApplicationWindow {
                         ColumnLayout {
                             anchors.fill: parent
                             spacing: 10
-                            enabled: !controller.gameActive
+                            enabled: !(controller.gameActive || controller.buildActive)
                             visible: controller.configValid && window.currentPage === "Файлы игры"
                             Repeater {
                                 id: filePathsRepeater
@@ -540,7 +555,7 @@ ApplicationWindow {
                         }
                         ColumnLayout {
                             anchors.fill: parent
-                            enabled: !controller.gameActive
+                            enabled: !(controller.gameActive || controller.buildActive)
                             visible: controller.configValid && window.currentPage === "Управление"
                             spacing: 8
                             Text { text: "Профиль " + controller.activeControlProfile + " · устройство " + (controller.controlDevice + 1); color: "#e0c47e"; font.pixelSize: 16 }
@@ -801,7 +816,7 @@ ApplicationWindow {
                             }
                         }
                         ColumnLayout {
-                            anchors.fill: parent; enabled: !controller.gameActive; visible: controller.configValid && window.currentPage === "Звук"; spacing: 18
+                            anchors.fill: parent; enabled: !(controller.gameActive || controller.buildActive); visible: controller.configValid && window.currentPage === "Звук"; spacing: 18
                             Text { text: "Громкость игры · " + controller.volume + "%"; color:"#e0c47e"; font.pixelSize:22 }
                             Rectangle { Layout.fillWidth:true; height:22; color:"#1a1011";border.color:"#806343"; Rectangle { width:parent.width*controller.volume/100;height:parent.height;color:"#94784a" } }
                             RowLayout {
@@ -814,7 +829,7 @@ ApplicationWindow {
                         }
                         ColumnLayout {
                             anchors.fill:parent; visible:controller.configValid&&window.currentPage==="Графика"; spacing:8
-                            enabled: !controller.gameActive
+                            enabled: !(controller.gameActive || controller.buildActive)
                             Text { text:"Пункты станут доступны после поддержки движком."; color:"#a99e8e" }
                             Repeater {
                                 objectName:"graphicsOptions"
@@ -824,7 +839,7 @@ ApplicationWindow {
                         }
                         ColumnLayout {
                             anchors.fill:parent
-                            enabled: !controller.gameActive
+                            enabled: !(controller.gameActive || controller.buildActive)
                             visible: controller.configValid && ["Модификации","О проекте"].indexOf(window.currentPage)>=0
                             Text {
                                 text: window.currentPage === "Модификации" ? "Поддержка модификаций будет отдельным обновлением."
@@ -835,7 +850,7 @@ ApplicationWindow {
                         SavesPage {
                             id: savesPage
                             anchors.fill: parent
-                            enabled: !controller.gameActive
+                            enabled: !(controller.gameActive || controller.buildActive)
                             visible: window.currentPage === "Сохранения"
                             onConfirmRequested: function(actionName,id,name) {
                                 window.confirmAction=actionName
@@ -850,7 +865,7 @@ ApplicationWindow {
                             visible: window.currentPage === "Debug"
                             spacing: 8
                             Text { text: "Диагностические журналы"; color: "#e0c47e"; font.pixelSize: 17 }
-                            Text { text: "Обновление в реальном времени · logs/launcher.log · logs/game.log"; color: "#a99e8e"; wrapMode: Text.WordWrap }
+                            Text { text: "Обновление в реальном времени · logs/launcher.log · logs/game.log · logs/build.log"; color: "#a99e8e"; wrapMode: Text.WordWrap }
                             Rectangle {
                                 Layout.fillWidth: true; Layout.fillHeight: true; color: "#100d0e"; border.color: "#806343"; radius: 5
                                 Flickable {
@@ -888,7 +903,8 @@ ApplicationWindow {
                     elide: Text.ElideRight
                 }
                 Text {
-                    text: controller.gameActive && !controller.gameRunning ? "Запуск игры…"
+                    text: controller.buildActive || controller.buildFailed ? controller.buildStatus
+                          : controller.gameActive && !controller.gameRunning ? "Запуск игры…"
                           : controller.ready ? "Готово к запуску"
                           : controller.busy ? "Проверка…"
                           : controller.gameRunning ? "Игра выполняется"
@@ -899,8 +915,8 @@ ApplicationWindow {
                 }
                 GButton {
                     objectName: "playButton"
-                    text: controller.gameRunning ? "ИГРА ЗАПУЩЕНА" : controller.gameActive ? "ЗАПУСК…" : "ИГРАТЬ"
-                    enabled: controller.ready && !controller.busy && !controller.gameActive
+                    text: controller.buildActive ? "СБОРКА…" : controller.gameRunning ? "ИГРА ЗАПУЩЕНА" : controller.gameActive ? "ЗАПУСК…" : "ИГРАТЬ"
+                    enabled: controller.ready && !controller.busy && !controller.gameActive && !controller.buildActive && !controller.buildRequired
                     selected: window.currentPage === "Главная" && window.focusZone === 1 &&
                               window.contentIndex === 0 && controller.ready
                     implicitWidth: window.bigPicture ? 210 : 180

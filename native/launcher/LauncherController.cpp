@@ -7,6 +7,10 @@
 #include <QDesktopServices>
 #include <QUrl>
 #include <QFuture>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcessEnvironment>
+#include <QDateTime>
 #include "DrakengardConfig.h"
 #include <Qt>
 #include <QtConcurrent>
@@ -77,8 +81,44 @@ bool updateConfigFile(const QString& dir, QByteArray* raw,
 }
 
 LauncherController::LauncherController(QString gameDir, ExpectedHashes hashes, QObject* parent)
-    : QObject(parent), dir(QDir::cleanPath(std::move(gameDir))), configFile(GameConfig::configPath(dir)), expected(std::move(hashes)), game(this), pad(this) {
+    : QObject(parent), dir(QDir::cleanPath(std::move(gameDir))), configFile(GameConfig::configPath(dir)), expected(std::move(hashes)), game(this), kitBuild(this), pad(this) {
+    for (const QString& candidate : {dir, QFileInfo(dir).absolutePath()}) {
+        if (QFileInfo::exists(QDir(candidate).filePath("manifest.json")) &&
+            QFileInfo::exists(QDir(candidate).filePath("source/scripts/local_setup.py")) &&
+            QFileInfo::exists(QDir(candidate).filePath("toolchain/python/python.exe"))) {
+            kitRoot = candidate;
+            kitInstallDir = QDir(candidate).filePath("out/Drakengard");
+            break;
+        }
+    }
     logEvent(QString("Launcher started version %1; gameDir=%2").arg(appVersion(), dir));
+    connect(&kitBuild, &QProcess::readyReadStandardOutput, this, [this] {
+        handleKitBuildOutput(kitBuild.readAllStandardOutput());
+    });
+    connect(&kitBuild, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) failKitBuild(kitBuild.errorString());
+    });
+    connect(&kitBuild, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+            [this](int code, QProcess::ExitStatus exitStatus) {
+        handleKitBuildOutput(kitBuild.readAllStandardOutput());
+        if (!kitBuildActive) return;
+        if (code != 0 || exitStatus != QProcess::NormalExit) {
+            const QString output = QString::fromUtf8(kitBuildLineBuffer).trimmed();
+            failKitBuild(output.isEmpty() ? QString("Код завершения %1").arg(code) : output.right(180));
+            return;
+        }
+        const QString installedLauncher = QDir(kitInstallDir).filePath("DrakengardLauncher.exe");
+        if (!QFileInfo(installedLauncher).isFile()) {
+            failKitBuild("Не найден установленный DrakengardLauncher.exe.");
+            return;
+        }
+        kitBuildActive = false;
+        kitBuildFailed = false;
+        kitBuildStatus = "Сборка завершена.";
+        logEvent("Kit build succeeded: " + installedLauncher);
+        emit buildChanged();
+        emit installedLauncherReady(installedLauncher, kitInstallDir);
+    });
     connect(&game, &Launcher::outputReceived, this, [this](const QByteArray& output) {
         appendLog(QDir(dir).filePath("logs/game.log"), output);
     });
@@ -172,7 +212,82 @@ QString LauncherController::debugLog() const {
     auto launcherLog = QString::fromUtf8(readLogTail(QDir(dir).filePath("logs/launcher.log"), 256 * 1024));
     auto gameLog = QString::fromUtf8(readLogTail(QDir(dir).filePath("logs/game.log"), 512 * 1024));
     if (gameLog.isEmpty()) gameLog = "(вывод игры пока отсутствует)";
-    return "=== Лог лаунчера ===\n" + launcherLog + "\n=== Лог игры ===\n" + gameLog;
+    QString result = "=== Лог лаунчера ===\n" + launcherLog + "\n=== Лог игры ===\n" + gameLog;
+    const QString buildPath = QDir(dir).filePath("logs/build.log");
+    if (QFileInfo::exists(buildPath))
+        result += "\n=== Лог сборки ===\n" + QString::fromUtf8(readLogTail(buildPath, 512 * 1024));
+    return result;
+}
+bool LauncherController::buildRequired() const {
+    if (kitRoot.isEmpty()) return false;
+#ifdef Q_OS_WIN
+    return !QFileInfo(QDir(dir).filePath("Drakengard.exe")).isFile();
+#else
+    return !QFileInfo(QDir(dir).filePath("Drakengard")).isFile();
+#endif
+}
+void LauncherController::maybeStartKitBuild() {
+    if (autoKitBuildAttempted || !buildRequired() || kitBuildActive || gameActive() ||
+        !configValid() || !ready() || isDirty) return;
+    autoKitBuildAttempted = true;
+    startKitBuild();
+}
+void LauncherController::startKitBuild() {
+    if (kitRoot.isEmpty() || !buildRequired() || kitBuildActive || gameActive() ||
+        !configValid() || !ready() || isDirty) return;
+    autoKitBuildAttempted = true;
+    kitBuildLineBuffer.clear();
+    kitBuildActive = true;
+    kitBuildFailed = false;
+    kitBuildStatus = "Сборка раннера…";
+    emit buildChanged();
+    const QString python = QDir(kitRoot).filePath("toolchain/python/python.exe");
+    const QString setup = QDir(kitRoot).filePath("source/scripts/local_setup.py");
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.insert("PYTHONDONTWRITEBYTECODE", "1");
+    environment.insert("PYTHONUTF8", "1");
+    kitBuild.setProcessEnvironment(environment);
+    kitBuild.setProcessChannelMode(QProcess::MergedChannels);
+    kitBuild.setWorkingDirectory(kitRoot);
+    kitBuild.start(python, {setup, "--kit", kitRoot, "--iso", iso, "--bios", bios,
+                            "--install-dir", kitInstallDir});
+    logEvent("Kit build started: " + kitRoot);
+}
+void LauncherController::failKitBuild(const QString& reason) {
+    if (!kitBuildActive) return;
+    kitBuildActive = false;
+    kitBuildFailed = true;
+    kitBuildStatus = "Сборка не удалась: " + reason;
+    logEvent(kitBuildStatus);
+    emit buildChanged();
+}
+void LauncherController::reportInstalledLauncherHandoffFailed(const QString& program) {
+    kitBuildActive = false;
+    kitBuildFailed = true;
+    kitBuildStatus = "Не удалось открыть установленный лаунчер: " + program;
+    logEvent(kitBuildStatus);
+    emit buildChanged();
+}
+void LauncherController::handleKitBuildOutput(const QByteArray& output) {
+    if (output.isEmpty()) return;
+    appendLog(QDir(dir).filePath("logs/build.log"), output);
+    kitBuildLineBuffer += output;
+    const auto lines = kitBuildLineBuffer.split('\n');
+    kitBuildLineBuffer = lines.last();
+    for (int i = 0; i + 1 < lines.size(); ++i) {
+        const auto json = QJsonDocument::fromJson(lines[i]).object();
+        const QString stage = json.value("stage").toString().toLower();
+        if (stage.isEmpty()) continue;
+        if (stage.contains("prepar")) kitBuildStatus = "Сборка: подготовка…";
+        else if (stage.contains("translat")) kitBuildStatus = "Сборка: трансляция…";
+        else if (stage.contains("build") || stage.contains("compile")) kitBuildStatus = "Сборка: сборка…";
+        else if (stage.contains("packag")) kitBuildStatus = "Сборка: упаковка…";
+        else if (stage.contains("launcher")) kitBuildStatus = "Сборка: лаунчер…";
+        else if (stage.contains("verif")) kitBuildStatus = "Сборка: проверка…";
+        else if (stage.contains("activat")) kitBuildStatus = "Сборка: активация…";
+        else kitBuildStatus = "Сборка раннера…";
+        emit buildChanged();
+    }
 }
 void LauncherController::showCheckingRows() {
     verificationMessageText.clear();
@@ -237,6 +352,7 @@ void LauncherController::applyVerification(const VerificationResult& result) {
         switch (f.state) { case FileState::Ok: stateName="ok"; break; case FileState::Missing: stateName="missing"; break; case FileState::Mismatch: stateName="mismatch"; break; case FileState::UnsupportedProfile: stateName="unsupported"; break; }
         fileRows.push_back(QVariantMap{{"name",names[i]},{"path",paths[i]},{"state",stateName},{"message",f.message}});
     }
+    if (result.ready && !isDirty) maybeStartKitBuild();
 }
 void LauncherController::verifyAsync() {
     if (!validConfig) return;
@@ -294,9 +410,16 @@ bool LauncherController::writeConfigNow() {
     verifying=false; pending=false; ++generation;
     applyVerification(verified);
     status="Профиль сохранён."; launchErr.clear();
-    logEvent("saveConfig succeeded"); emit selectionChanged(); emit configChanged(); emit verificationChanged(); emit statusChanged(); emit saved(); return true;
+    logEvent("saveConfig succeeded"); emit selectionChanged(); emit configChanged(); emit verificationChanged(); emit statusChanged(); emit saved();
+    maybeStartKitBuild();
+    return true;
 }
 void LauncherController::launchGame() {
+    if (buildRequired()) {
+        launchErr = kitBuildActive ? "Дождитесь завершения сборки." : "Сначала дождитесь сборки раннера.";
+        emit statusChanged();
+        return;
+    }
     if (gameActive()) return;
     refreshSaves();
     if (SavesManager::isCardInUse(activeCard)) {

@@ -19,6 +19,10 @@ class LauncherController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString gameDir READ gameDir CONSTANT)
     Q_PROPERTY(bool debugTabVisible READ debugTabVisible CONSTANT)
+    Q_PROPERTY(bool buildRequired READ buildRequired NOTIFY buildChanged)
+    Q_PROPERTY(bool buildActive READ buildActive NOTIFY buildChanged)
+    Q_PROPERTY(bool buildFailed READ buildFailed NOTIFY buildChanged)
+    Q_PROPERTY(QString buildStatus READ buildStatus NOTIFY buildChanged)
     Q_PROPERTY(bool configValid READ configValid NOTIFY configChanged)
     Q_PROPERTY(QString configError READ configError NOTIFY configChanged)
     Q_PROPERTY(QString isoPath READ isoPath NOTIFY selectionChanged)
@@ -70,6 +74,10 @@ public:
     explicit LauncherController(QString gameDir, ExpectedHashes expected = defaultExpectedHashes(), QObject* parent = nullptr);
     QString gameDir() const { return dir; }
     bool debugTabVisible() const;
+    bool buildRequired() const;
+    bool buildActive() const { return kitBuildActive; }
+    bool buildFailed() const { return kitBuildFailed; }
+    QString buildStatus() const { return kitBuildStatus; }
     bool configValid() const { return validConfig; }
     QString configError() const { return errorConfig; }
     QString isoPath() const { return iso; }
@@ -122,6 +130,8 @@ public:
     Q_INVOKABLE void verifyNow();
     Q_INVOKABLE bool saveConfig();
     Q_INVOKABLE QString debugLog() const;
+    Q_INVOKABLE void startKitBuild();
+    void reportInstalledLauncherHandoffFailed(const QString& program);
     Q_INVOKABLE void launchGame();
     Q_INVOKABLE void openBrowser(const QString& mode, const QString& startPath = {});
     Q_INVOKABLE void applyPickedPath(const QString& mode, const QUrl& url);
@@ -171,6 +181,8 @@ signals:
     void gamepadRawChanged();
     void audioChanged();
     void savesChanged();
+    void buildChanged();
+    void installedLauncherReady(const QString& program, const QString& directory);
 private:
     friend class ::UiSmokeTest; // Lets UI tests drive raw token transitions without hardware.
     void handlePadRawButton(const QString& token, const QStringList& pressed);
@@ -190,6 +202,9 @@ private:
     bool persistActiveCard(const QString& path);
     bool isManagedBackupPath(const QString& path) const;
     SavesManager savesManager() const;
+    void maybeStartKitBuild();
+    void failKitBuild(const QString& reason);
+    void handleKitBuildOutput(const QByteArray& output);
     QString dir, configFile, iso, bios, mec, savedIso, savedBios, savedMec;
     QByteArray launchConfigSnapshot;
     drakengard::ControlSettings controls = drakengard::ControlSettings::defaults();
@@ -214,6 +229,10 @@ private:
     quint64 launchGeneration = 0;
     QFutureWatcher<VerificationResult> watcher;
     Launcher game;
+    QProcess kitBuild;
+    QString kitRoot, kitInstallDir, kitBuildStatus;
+    QByteArray kitBuildLineBuffer;
+    bool kitBuildActive = false, kitBuildFailed = false, autoKitBuildAttempted = false;
     drakengard::GamepadInput pad;
     bool pickerOpen = false;
     QString pickerMode;

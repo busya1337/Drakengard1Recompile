@@ -83,6 +83,23 @@ class BuildKitTests(unittest.TestCase):
         self.assertFalse((self.out / "source/work").exists())
         self.assertFalse((self.out / "source/generated").exists())
 
+    def test_launcher_runtime_state_is_ignored_but_binary_remains_hashed(self):
+        self.build()
+        launcher = self.out / "launcher"
+        for directory in ("config", "data", "logs", "saves", "mc0", "mc1"):
+            (launcher / directory).mkdir()
+        (launcher / "config/Drakengard.ini").write_text("runtime\n")
+        (launcher / "data/boot.elf").write_bytes(b"runtime")
+        (launcher / "logs/launcher.log").write_text("runtime\n")
+        (launcher / "DrakengardLauncher_1.log").write_text("runtime\n")
+        (launcher / "shader.dxvk-cache").write_bytes(b"runtime")
+        self.verify()
+
+        executable = launcher / "DrakengardLauncher"
+        executable.write_text("tampered")
+        with self.assertRaisesRegex(ValueError, "Tree hash mismatch"):
+            self.verify()
+
     def test_verify_cli_needs_no_assemble_arguments(self):
         self.build()
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):

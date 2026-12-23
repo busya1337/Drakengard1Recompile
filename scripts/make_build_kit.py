@@ -94,7 +94,7 @@ def _copy_tracked_files(src: Path, dst: Path) -> None:
         shutil.copy2(rel, target)
 
 
-def _validate_tree(path: Path) -> list[tuple[PurePosixPath, Path, os.stat_result]]:
+def _validate_tree(path: Path, exclude=None) -> list[tuple[PurePosixPath, Path, os.stat_result]]:
     root = Path(path)
     if root.is_symlink() or not root.is_dir():
         raise ValueError(f"Not a directory: {root}")
@@ -107,6 +107,10 @@ def _validate_tree(path: Path) -> list[tuple[PurePosixPath, Path, os.stat_result
         for name in dirs + files:
             item = current_path / name
             rel = PurePosixPath(item.relative_to(root).as_posix())
+            if exclude and exclude(rel):
+                if name in dirs:
+                    dirs.remove(name)
+                continue
             info = item.lstat()
             if stat.S_ISLNK(info.st_mode):
                 target = os.readlink(item)
@@ -126,8 +130,16 @@ def _validate_tree(path: Path) -> list[tuple[PurePosixPath, Path, os.stat_result
     return sorted(entries, key=lambda e: e[0].as_posix())
 
 
-def tree_digest(path: Path) -> str:
-    entries = _validate_tree(Path(path))
+def _launcher_runtime_entry(relative: PurePosixPath) -> bool:
+    if len(relative.parts) != 1:
+        return False
+    name = relative.name
+    return (name in {"config", "data", "logs", "saves", "mc0", "mc1"}
+            or name.endswith((".log", ".dxvk-cache")))
+
+
+def tree_digest(path: Path, exclude=None) -> str:
+    entries = _validate_tree(Path(path), exclude)
     digest = hashlib.sha256()
     for rel, item, info in entries:
         name = rel.as_posix().encode("utf-8")
@@ -145,7 +157,7 @@ def tree_digest(path: Path) -> str:
 
 def copy_tree(src: Path, dst: Path, exclude=None) -> None:
     source, destination = Path(src), Path(dst)
-    entries = _validate_tree(source)  # Validate the complete source before creating output.
+    entries = _validate_tree(source, exclude)  # Validate all copied entries before creating output.
     if destination.is_symlink():
         raise ValueError(f"Destination is a symlink: {destination}")
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -207,7 +219,8 @@ def verify_kit(kit_dir: Path) -> dict:
         tree_names.add(name)
         tree_paths[name] = path
         used.add(entry["path"])
-        if tree_digest(path) != entry["sha256"]:
+        exclude = _launcher_runtime_entry if name == "launcher" else None
+        if tree_digest(path, exclude) != entry["sha256"]:
             raise ValueError(f"Tree hash mismatch: {entry['path']}")
     if (not {"source", "ps2recomp", "raylib", "launcher"} <= tree_names
             or tree_names - {"source", "ps2recomp", "raylib", "launcher", "ffmpeg"}

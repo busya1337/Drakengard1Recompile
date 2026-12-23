@@ -19,7 +19,7 @@ The GPU path is experimental. GPU execution alone does not establish a performan
 
 ## Standalone launcher (Stages 1–3)
 
-`native/launcher` contains a Qt 6 (C++20/QML) launcher with first-run setup, verification, controls, sound, saves and Big Picture support. Canary builds show a Debug tab by default; other builds can opt in with `DRAKENGARD_DEBUG_TAB=1`. Runtime logs are stored under `logs/launcher.log` and `logs/game.log`; the viewer refreshes live and logs are capped/rotated. The UI is Russian and supports keyboard/gamepad navigation; native file dialogs use OS controls, so navigation inside them is not gamepad-driven. XInput is loaded dynamically on Windows; Linux uses evdev.
+`native/launcher` contains a Qt 6 (C++20/QML) launcher with first-run setup, verification, controls, sound, saves and Big Picture support. Canary builds show a Debug tab by default; other builds can opt in with `DRAKENGARD_DEBUG_TAB=1`. Runtime logs are stored under `logs/launcher.log` and `logs/game.log`; the viewer refreshes live and logs are capped/rotated. In a release kit, after onboarding saves a verified config, the launcher automatically builds the runner with bundled Python and `source/scripts/local_setup.py` into `out/Drakengard`, shows progress and `logs/build.log` in Debug, then opens the installed launcher. `setup.cmd` remains available for manual setup.
 
 With Qt 6.5 or later installed (CI is configured for Qt 6.8.3), build and test on Linux or Windows:
 

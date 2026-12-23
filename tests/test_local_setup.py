@@ -261,6 +261,28 @@ h=profile['sha256']
         result, events = self.run_setup()
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
+    def test_setup_ignores_runtime_state_in_kit_launcher(self):
+        launcher = self.kit / "launcher"
+        for directory in ("config", "data", "logs", "saves", "mc0", "mc1"):
+            (launcher / directory).mkdir()
+        (launcher / "config/Drakengard.ini").write_text("stale runtime config\n")
+        (launcher / "data/boot.elf").write_bytes(b"runtime boot ELF")
+        (launcher / "data/runtime-only").write_bytes(b"runtime data")
+        (launcher / "logs/launcher.log").write_text("runtime log\n")
+
+        result, events = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(events[-1]["status"], "ok")
+        self.assertFalse((self.install / "logs/launcher.log").exists())
+        self.assertFalse((self.install / "data/boot.elf").exists())
+        self.assertFalse((self.install / "data/runtime-only").exists())
+        self.assertEqual((self.install / "data/boot-plan.bin").read_bytes(), b"boot plan")
+        self.assertEqual((self.install / "data/hardware-state.bin").read_bytes(), b"hardware state")
+        self.assertEqual((self.install / "data/Europe.mec").read_bytes(), b"mec")
+        config = (self.install / "config/Drakengard.ini").read_text(encoding="utf-8")
+        self.assertNotIn("stale runtime config", config)
+        self.assertIn("boot_plan=data/boot-plan.bin", config)
+
     def test_tampered_cached_source_is_refused_before_stages(self):
         result, _ = self.run_setup()
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
