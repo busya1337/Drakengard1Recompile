@@ -9,6 +9,7 @@
 #include <QFutureWatcher>
 #include <QByteArray>
 #include <QStringList>
+#include <QUrl>
 #include <QVariantList>
 
 class UiSmokeTest;
@@ -33,11 +34,6 @@ class LauncherController : public QObject {
     Q_PROPERTY(QString gamepadStatus READ gamepadStatus NOTIFY gamepadStatusChanged)
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
     Q_PROPERTY(bool browserOpen READ browserOpen NOTIFY browserChanged)
-    Q_PROPERTY(QString browserMode READ browserMode NOTIFY browserChanged)
-    Q_PROPERTY(QString browserPath READ browserPath NOTIFY browserChanged)
-    Q_PROPERTY(QVariantList browserEntries READ browserEntries NOTIFY browserChanged)
-    Q_PROPERTY(QString browserError READ browserError NOTIFY browserChanged)
-    Q_PROPERTY(bool browserAtRoots READ browserAtRoots NOTIFY browserChanged)
     Q_PROPERTY(QStringList controlProfiles READ controlProfiles NOTIFY controlsChanged)
     Q_PROPERTY(QString activeControlProfile READ activeControlProfile NOTIFY controlsChanged)
     Q_PROPERTY(int controlDevice READ controlDevice NOTIFY controlsChanged)
@@ -87,11 +83,6 @@ public:
     QString gamepadStatus() const { return pad.statusText(); }
     QString appVersion() const { return "0.1.0"; }
     bool browserOpen() const { return pickerOpen; }
-    QString browserMode() const { return pickerMode; }
-    QString browserPath() const { return pickerPath; }
-    QVariantList browserEntries() const { return entries; }
-    QString browserError() const { return pickerError; }
-    bool browserAtRoots() const { return roots; }
     QStringList controlProfiles() const;
     QString activeControlProfile() const;
     int controlDevice() const;
@@ -129,11 +120,8 @@ public:
     Q_INVOKABLE bool saveConfig();
     Q_INVOKABLE void launchGame();
     Q_INVOKABLE void openBrowser(const QString& mode, const QString& startPath = {});
-    Q_INVOKABLE void browserEnter(int index);
-    Q_INVOKABLE void browserUp();
-    Q_INVOKABLE void browserSetPath(const QString& path);
+    Q_INVOKABLE void applyPickedPath(const QString& mode, const QUrl& url);
     Q_INVOKABLE void browserCancel();
-    Q_INVOKABLE void browserRefresh();
     Q_INVOKABLE void saveUiGeometry(int w, int h);
     Q_INVOKABLE QVariantList loadUiGeometry() const;
     Q_INVOKABLE void triggerGamepadAction(int action);
@@ -161,7 +149,6 @@ public:
     Q_INVOKABLE bool importCardFromPath(QString source);
     Q_INVOKABLE bool exportCardToFolder(QString folder);
     Q_INVOKABLE bool openSavesFolder();
-    Q_INVOKABLE void browserChooseFolder();
 signals:
     void configChanged();
     void selectionChanged();
@@ -175,6 +162,7 @@ signals:
     void gamepadAction(int action);
     void saved();
     void browserChanged();
+    void pickerRequested(const QString& mode, const QUrl& startFolder, const QString& title, const QStringList& nameFilters, bool folderMode);
     void controlsChanged();
     void gamepadRawChanged();
     void audioChanged();
@@ -191,7 +179,6 @@ private:
     void finishLaunchError(const QString& message);
     void startGameAfterVerification();
     void cancelLaunchIntent();
-    void refreshBrowser();
     void setSelection(QString* target, const QString& path);
     bool persistLastVolume(int value);
     bool savesMutationAllowed();
@@ -223,9 +210,8 @@ private:
     QFutureWatcher<VerificationResult> watcher;
     Launcher game;
     drakengard::GamepadInput pad;
-    bool pickerOpen = false, roots = false;
-    QString pickerMode, pickerPath, pickerError;
-    QVariantList entries;
+    bool pickerOpen = false;
+    QString pickerMode;
     QString activeCard, cardInfoText, cardErrorText, savesErrorText, savesMessageText, savesFolder;
     bool cardIsValid = false, cardIsLocked = false;
     QVariantList backupRows;

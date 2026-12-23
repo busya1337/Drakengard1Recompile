@@ -409,65 +409,38 @@ void LauncherController::cancelLaunchIntent() {
     emit gameRunningChanged();
     emit savesChanged();
 }
-void LauncherController::openBrowser(const QString& mode,const QString& start) {
+void LauncherController::openBrowser(const QString& mode, const QString& start) {
     if (gameActive()) { launchErr="Выбор файлов недоступен во время игры."; emit statusChanged(); return; }
     if (mode!="iso"&&mode!="bios"&&mode!="mec"&&mode!="card"&&mode!="cardImportFile"&&mode!="cardImportFolder"&&mode!="cardExportFolder") return;
-    pickerMode=mode; pickerOpen=true; QString selected=start;
-    if (selected.isEmpty()) selected=mode=="iso"?iso:mode=="bios"?bios:mec;
-    QFileInfo fi(selected); pickerPath=fi.isDir()?fi.absoluteFilePath():fi.absolutePath();
-    if (pickerPath.isEmpty()||!QFileInfo(pickerPath).isDir()) pickerPath=QDir::homePath();
-    if (pickerPath.isEmpty()||!QFileInfo(pickerPath).isDir()) pickerPath=QDir::rootPath();
-    refreshBrowser(); emit browserChanged();
-}
-void LauncherController::refreshBrowser() {
-    entries.clear(); pickerError.clear(); roots=false;
-    if (pickerPath.isEmpty() || !QFileInfo(pickerPath).isDir()) {
-        roots=true;
-#ifdef Q_OS_WIN
-        for (const auto& d : QDir::drives()) entries.push_back(QVariantMap{{"name",d.absoluteFilePath()},{"path",d.absoluteFilePath()},{"isDir",true}});
-#else
-        pickerPath="/"; entries.push_back(QVariantMap{{"name","/"},{"path","/"},{"isDir",true}});
-#endif
-        emit browserChanged(); return;
-    }
-    QDir d(pickerPath);
-    if (!d.isReadable()) pickerError="Нет доступа к папке.";
-    QFileInfoList list=d.entryInfoList(QDir::Dirs|QDir::Files|QDir::NoDotAndDotDot|QDir::Readable, QDir::DirsFirst|QDir::Name|QDir::IgnoreCase);
-    for (const auto& fi:list) {
-        if (!fi.isDir()) {
-            const auto ext=fi.suffix().toLower();
-            if ((pickerMode=="iso"&&ext!="iso")||(pickerMode=="bios"&&ext!="bin")||(pickerMode=="mec"&&ext!="mec")||
-                ((pickerMode=="card"||pickerMode=="cardImportFile")&&ext!="ps2")||
-                (pickerMode=="cardImportFolder"||pickerMode=="cardExportFolder")) continue;
-        }
-        entries.push_back(QVariantMap{{"name",fi.fileName()},{"path",fi.absoluteFilePath()},{"isDir",fi.isDir()}});
-    }
+    if (pickerOpen) return;
+    pickerMode = mode;
+    pickerOpen = true;
+    QString selected = start;
+    if (selected.isEmpty()) selected = mode=="iso" ? iso : mode=="bios" ? bios : mode=="mec" ? mec : QString();
+    QFileInfo fi(selected);
+    QString folder = fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
+    if (folder.isEmpty() || !QFileInfo(folder).isDir()) folder = QDir::homePath();
+    if (folder.isEmpty() || !QFileInfo(folder).isDir()) folder = QDir::rootPath();
+    const QString title = mode=="iso" ? "Выбор ISO" : mode=="bios" ? "Выбор BIOS" : mode=="mec" ? "Выбор MEC" : mode=="card" ? "Выбор карты памяти" : mode=="cardImportFile" ? "Импорт карты памяти" : mode=="cardImportFolder" ? "Импорт карты из папки" : "Экспорт карты в папку";
+    const QString filter = mode=="iso" ? "*.iso *.ISO" : mode=="bios" ? "*.bin *.BIN" : mode=="mec" ? "*.mec *.MEC" : "*.ps2 *.PS2";
+    emit pickerRequested(mode, QUrl::fromLocalFile(folder), title, (mode=="cardImportFolder"||mode=="cardExportFolder") ? QStringList() : QStringList{filter}, mode=="cardImportFolder"||mode=="cardExportFolder");
     emit browserChanged();
 }
-void LauncherController::browserEnter(int n) {
-    if (n<0||n>=entries.size()) return;
-    const auto entry=entries[n].toMap(); const QString p=entry["path"].toString();
-    if (entry["isDir"].toBool()) { pickerPath=p; refreshBrowser(); return; }
-    if (pickerMode=="card" && !setActiveCard(p)) { pickerError=savesErrorText; emit browserChanged(); return; }
-    else if (pickerMode=="cardImportFile" && !importCardFromPath(p)) { pickerError=savesErrorText; emit browserChanged(); return; }
-    else if (pickerMode=="iso") setIsoPath(p); else if (pickerMode=="bios") setBiosPath(p); else if (pickerMode=="mec") setMecPath(p);
-    if (pickerMode=="card"||pickerMode=="cardImportFile") { pickerOpen=false; emit browserChanged(); return; }
-    pickerOpen=false; emit browserChanged();
-}
-void LauncherController::browserUp() {
-    if (roots) return;
-    const QDir current(pickerPath);
-    if (current.isRoot()) {
-#ifdef Q_OS_WIN
-        pickerPath.clear(); roots=true; refreshBrowser();
-#endif
-        return;
+void LauncherController::applyPickedPath(const QString& mode, const QUrl& url) {
+    if (!pickerOpen || mode != pickerMode) return;
+    if (url.isLocalFile()) {
+        const QString path = url.toLocalFile();
+        if (mode=="iso") setIsoPath(path);
+        else if (mode=="bios") setBiosPath(path);
+        else if (mode=="mec") setMecPath(path);
+        else if (mode=="card") setActiveCard(path);
+        else if (mode=="cardImportFile" || mode=="cardImportFolder") importCardFromPath(path);
+        else if (mode=="cardExportFolder") exportCardToFolder(path);
     }
-    pickerPath=current.absoluteFilePath(".."); refreshBrowser();
+    pickerOpen=false;
+    emit browserChanged();
 }
-void LauncherController::browserSetPath(const QString& p) { if (p.contains('\n')||p.contains('\r')||p.contains(QChar(0))) {pickerError="Некорректный путь.";emit browserChanged();return;} if (QFileInfo(p).isDir()) pickerPath=QDir::cleanPath(p); else {pickerError="Папка не найдена.";emit browserChanged();return;} refreshBrowser(); }
-void LauncherController::browserCancel(){pickerOpen=false;emit browserChanged();}
-void LauncherController::browserRefresh(){refreshBrowser();}
+void LauncherController::browserCancel() { pickerOpen=false; emit browserChanged(); }
 QStringList LauncherController::controlProfiles() const {
     QStringList names;
     for (const auto& [name, profile] : controls.profiles) { Q_UNUSED(profile); names.push_back(QString::fromStdString(name)); }
@@ -916,10 +889,5 @@ bool LauncherController::openSavesFolder() {
     QDesktopServices::openUrl(QUrl::fromLocalFile(savesFolder));
     emit savesChanged(); return true;
 }
-void LauncherController::browserChooseFolder() {
-    bool ok = false;
-    if (pickerMode == "cardImportFolder") ok = importCardFromPath(pickerPath);
-    else if (pickerMode == "cardExportFolder") ok = exportCardToFolder(pickerPath);
-    if (ok) { pickerOpen = false; emit browserChanged(); }
-}
+
 }

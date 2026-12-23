@@ -101,18 +101,6 @@ QObject* loadUi(QQmlApplicationEngine& engine, launcher::LauncherController& con
 void action(launcher::LauncherController& controller, int a) { controller.triggerGamepadAction(a); }
 QVariantMap row(const launcher::LauncherController& c, int i) { return c.files().value(i).toMap(); }
 QString screenshotPath(const QString& name) { return QDir(QCoreApplication::applicationDirPath()).filePath(name); }
-int entryIndex(launcher::LauncherController& c, const QString& name) {
-    const auto list = c.browserEntries();
-    for (int i=0; i<list.size(); ++i) if (list[i].toMap()["name"].toString() == name) return i;
-    return -1;
-}
-void movePickerTo(launcher::LauncherController& c, QObject* root, const QString& name) {
-    auto* list = root->findChild<QObject*>("browserList");
-    const int target = entryIndex(c, name);
-    if (target < 0 || !list) return;
-    list->setProperty("currentIndex", 0);
-    for (int i=0; i<target; ++i) action(c, 1);
-}
 }
 
 class UiSmokeTest : public QObject {
@@ -120,6 +108,30 @@ class UiSmokeTest : public QObject {
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Basic"); qInstallMessageHandler(messageHandler); }
     void cleanupTestCase() { qInstallMessageHandler(nullptr); }
+    void pickerAcceptedResponsesAlwaysClose() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        launcher::LauncherController controller(temp.path(), {});
+        QSignalSpy picker(&controller, &launcher::LauncherController::pickerRequested);
+
+        const QString originalCard = controller.activeCardPath();
+        const QString invalidCard = temp.path() + "/missing.ps2";
+        controller.openBrowser("card", invalidCard);
+        controller.applyPickedPath("card", QUrl::fromLocalFile(invalidCard));
+        QVERIFY(!controller.browserOpen());
+        QCOMPARE(controller.activeCardPath(), originalCard);
+        QVERIFY(!controller.savesError().isEmpty());
+
+        controller.openBrowser("cardImportFolder", temp.path());
+        const auto request = picker.takeLast();
+        QCOMPARE(request[0].toString(), QString("cardImportFolder"));
+        QCOMPARE(request[1].toUrl(), QUrl::fromLocalFile(temp.path()));
+        QVERIFY(request[3].toStringList().isEmpty());
+        QVERIFY(request[4].toBool());
+        controller.applyPickedPath("cardImportFolder", QUrl("https://example.invalid/card"));
+        QVERIFY(!controller.browserOpen());
+        QCOMPARE(controller.activeCardPath(), originalCard);
+    }
     void missingAndMalformedConfigRefuseLaunch() {
         for (bool malformed : {false, true}) {
             QTemporaryDir dir;
@@ -219,21 +231,8 @@ private slots:
         QCOMPARE(root->property("contentIndex").toInt(), 1);
         action(controller,4);
         QVERIFY(controller.browserOpen());
-        QVERIFY(controller.browserMode() == "bios");
         QVERIFY(!root->findChild<QObject*>("mainInteractive")->property("enabled").toBool());
-        QVERIFY(!root->findChild<QObject*>("bottomBar")->property("enabled").toBool());
-        auto* browserPath = root->findChild<QObject*>("browserPath");
-        QVERIFY(browserPath);
-        QVERIFY(QMetaObject::invokeMethod(browserPath, "forceActiveFocus"));
-        browserPath->setProperty("text", f.root);
-        QTRY_VERIFY(root->property("pathEditing").toBool());
-        auto* quickWindow = qobject_cast<QQuickWindow*>(root);
-        QVERIFY(quickWindow);
-        QTest::keyClick(quickWindow, Qt::Key_Escape);
-        QVERIFY(!root->property("pathEditing").toBool());
-        action(controller,2);
-        QVERIFY(controller.browserPath().endsWith("BIOS") == false);
-        action(controller,5);
+        controller.browserCancel();
         QVERIFY(!controller.browserOpen());
         QCOMPARE(root->property("focusZone").toInt(), 1);
         QVERIFY(root->findChild<QObject*>("mainInteractive")->property("enabled").toBool());
@@ -241,16 +240,38 @@ private slots:
         action(controller,5);
         QCOMPARE(root->property("focusZone").toInt(), 0);
 
+        QSignalSpy picker(&controller, &launcher::LauncherController::pickerRequested);
         controller.openBrowser("iso", f.iso);
+        QCOMPARE(picker.count(), 1);
+        const auto request = picker.takeFirst();
+        QCOMPARE(request[0].toString(), QString("iso"));
+        QCOMPARE(request[1].toUrl(), QUrl::fromLocalFile(QFileInfo(f.iso).absolutePath()));
+        QCOMPARE(request[2].toString(), QString("Выбор ISO"));
+        QCOMPARE(request[3].toStringList(), QStringList{"*.iso *.ISO"});
+        QCOMPARE(request[4].toBool(), false);
+        auto* fileDialog = root->findChild<QObject*>("fileDialog");
+        auto* folderDialog = root->findChild<QObject*>("folderDialog");
+        QVERIFY(fileDialog);
+        QVERIFY(folderDialog);
+        QCOMPARE(fileDialog->property("title").toString(), request[2].toString());
+        QCOMPARE(fileDialog->property("currentFolder").toUrl(), request[1].toUrl());
+        QCOMPARE(fileDialog->property("nameFilters").toStringList(), request[3].toStringList());
+        QCOMPARE(fileDialog->property("fileMode").toInt(), 0); // FileDialog.OpenFile
         QVERIFY(controller.browserOpen());
-        const QString currentDir = controller.browserPath();
-        QVERIFY(currentDir.endsWith("Образ игры"));
-        const int file = entryIndex(controller, "Диск PAL.iso");
-        QVERIFY(file >= 0);
-        movePickerTo(controller, root, "Диск PAL.iso");
-        action(controller,4);
+        controller.openBrowser("bios", f.bios);
+        QCOMPARE(picker.count(), 0);
+        controller.applyPickedPath("bios", QUrl::fromLocalFile(f.bios));
+        QVERIFY(controller.browserOpen()); // A stale dialog response cannot consume the active request.
+        controller.applyPickedPath("iso", QUrl::fromLocalFile(f.iso));
         QVERIFY(!controller.browserOpen());
         QCOMPARE(controller.isoPath(), f.iso);
+        controller.openBrowser("cardImportFolder", f.root);
+        QCOMPARE(folderDialog->property("title").toString(), QString("Импорт карты из папки"));
+        QCOMPARE(folderDialog->property("currentFolder").toUrl(), QUrl::fromLocalFile(f.root));
+        QVERIFY(folderDialog->property("visible").toBool());
+        QVERIFY(fileDialog->property("nameFilters").toStringList().size() == 1);
+        controller.browserCancel();
+        QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
 
         controller.setIsoPath(f.badIso);
         QVERIFY(controller.busy());
@@ -327,11 +348,7 @@ private slots:
         QVERIFY(row(controller,0)["message"].toString().contains("не соответствует поддерживаемому профилю"));
         action(controller,4);
         QVERIFY(controller.browserOpen());
-        QVERIFY(controller.browserMode() == "iso");
-        const int isoEntry = entryIndex(controller, "Диск PAL.iso");
-        QVERIFY(isoEntry >= 0);
-        movePickerTo(controller, root, "Диск PAL.iso");
-        action(controller,4);
+        controller.applyPickedPath("iso", QUrl::fromLocalFile(f.iso));
         QVERIFY(!controller.browserOpen());
         QCOMPARE(controller.isoPath(), f.iso);
         QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 5000);
@@ -340,11 +357,7 @@ private slots:
         QCOMPARE(root->property("wizardStep").toInt(), 1);
         action(controller,4);
         QVERIFY(controller.browserOpen());
-        QVERIFY(controller.browserMode() == "bios");
-        const int biosEntry = entryIndex(controller, "Европа.bin");
-        QVERIFY(biosEntry >= 0);
-        movePickerTo(controller, root, "Европа.bin");
-        action(controller,4);
+        controller.applyPickedPath("bios", QUrl::fromLocalFile(f.bios));
         QCOMPARE(controller.biosPath(), f.bios);
         QCOMPARE(controller.mecPath(), f.mec);
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
@@ -835,18 +848,13 @@ private slots:
         const QString importFolder=root+"/import-folder";
         QVERIFY(writeValidCard(importFolder+"/folder-card.ps2",'r'));
         controller.openBrowser("cardImportFolder",importFolder);
-        QVERIFY(qmlAction(3));
+        controller.applyPickedPath("cardImportFolder",QUrl::fromLocalFile(importFolder));
         QVERIFY(!controller.browserOpen());
         QCOMPARE(hash(controller.activeCardPath()),hash(importFolder+"/folder-card.ps2"));
         const QString exportDir=root+"/exports";
         QVERIFY(QDir().mkpath(exportDir+"/nested"));
         controller.openBrowser("cardExportFolder",exportDir);
-        const int nestedIndex=entryIndex(controller,"nested");
-        QVERIFY(nestedIndex>=0);
-        movePickerTo(controller,rootObject,"nested");
-        QVERIFY(qmlAction(4));
-        QCOMPARE(controller.browserPath(),exportDir+"/nested");
-        QVERIFY(qmlAction(3));
+        controller.applyPickedPath("cardExportFolder",QUrl::fromLocalFile(exportDir+"/nested"));
         QVERIFY(!controller.browserOpen());
         QDir exported(exportDir);
         const auto files=QDir(exportDir+"/nested").entryList({"*.ps2"},QDir::Files);

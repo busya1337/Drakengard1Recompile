@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs
 
 ApplicationWindow {
     id: window
@@ -19,6 +20,7 @@ ApplicationWindow {
     property int contentIndex: 0
     property int wizardStep: 0
     property int wizardControlIndex: 0
+    property string pickerMode: ""
     property bool wizardOpen: controller.configValid && !controller.ready && !controller.busy
     property bool initialSetupChecked: false
     property bool pathEditing: false
@@ -246,15 +248,7 @@ ApplicationWindow {
             restoreKeyboardFocus()
         }
         if (nameEditing) restoreKeyboardFocus()
-        if (controller.browserOpen) {
-            if (action === 0) browserList.currentIndex = browserList.currentIndex <= 0 ? 0 : browserList.currentIndex - 1
-            else if (action === 1) browserList.currentIndex = Math.min(controller.browserEntries.length - 1, browserList.currentIndex + 1)
-            else if (action === 2) controller.browserUp()
-            else if (action === 4) controller.browserEnter(browserList.currentIndex)
-            else if (action === 3 && (controller.browserMode==="cardImportFolder"||controller.browserMode==="cardExportFolder")) controller.browserChooseFolder()
-            else if (action === 5) controller.browserCancel()
-            return
-        }
+        if (controller.browserOpen) return
         if (wizardOpen) {
             const controls = wizardControls()
             if (action === 0) wizardControlIndex = firstEnabled(controls, wizardControlIndex, -1)
@@ -945,97 +939,36 @@ ApplicationWindow {
         }
     }
 
-    Rectangle {
-        anchors.fill: parent
-        visible: controller.browserOpen
-        color: "#e00b0708"
-        z: 20
-        MouseArea {
-            anchors.fill: parent
-            hoverEnabled: true
-            onPressed: function(mouse) { mouse.accepted = true }
-            onWheel: function(wheel) { wheel.accepted = true }
-        }
-        GPanel {
-            anchors.centerIn: parent
-            width: Math.min(parent.width - 50, 900)
-            height: Math.min(parent.height - 70, 670)
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: 25
-                spacing: 12
-                Text { text: "Выбор · " + ({"iso":"Образ игры","bios":"BIOS","mec":"MEC","card":"Карта памяти","cardImportFile":"Импорт карты (файл)","cardImportFolder":"Импорт карты (папка)","cardExportFolder":"Экспорт карты (папка)"}[controller.browserMode] || controller.browserMode); color: "#e0c47e"; font.family: window.serif; font.pixelSize: 23 }
-                TextField {
-                    id: pathField
-                    objectName: "browserPath"
-                    Layout.fillWidth: true
-                    Binding { target: pathField; property: "text"; value: controller.browserPath; when: !pathField.activeFocus }
-                    color: "#efe6d3"
-                    selectionColor: "#75404a"
-                    selectedTextColor: "#fff0c1"
-                    placeholderText: "Введите путь к папке и нажмите Enter"
-                    background: Rectangle { color: "#100a0b"; border.color: pathField.activeFocus ? "#e0c47e" : "#806343"; border.width: pathField.activeFocus ? 2 : 1 }
-                    onActiveFocusChanged: window.pathEditing = activeFocus
-                    Keys.priority: Keys.BeforeItem
-                    Keys.onReturnPressed: function(event) {
-                        event.accepted = true
-                        window.suppressNextKey = true
-                        controller.browserSetPath(text)
-                        mainColumn.forceActiveFocus()
-                    }
-                    Keys.onEscapePressed: function(event) {
-                        event.accepted = true
-                        window.pathEditing = false
-                        mainColumn.forceActiveFocus()
-                    }
-                }
-                Text { text: controller.browserMode==="cardImportFolder"||controller.browserMode==="cardExportFolder" ? "→ — выбрать эту папку; Enter — открыть папку." : "Введите папку вручную или выберите её из списка."; color: "#a99e8e"; font.pixelSize: 12 }
-                Text { text: controller.browserError; color: "#d58a81"; visible: text.length > 0 }
-                ListView {
-                    id: browserList
-                    objectName: "browserList"
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    model: controller.browserEntries
-                    currentIndex: model && model.length ? 0 : -1
-                    onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
-                    delegate: Item {
-                        required property var modelData
-                        required property int index
-                        width: ListView.view.width
-                        height: 42
-                        Rectangle {
-                            anchors.fill: parent
-                            color: browserList.currentIndex === index ? "#4b1820" : "#160d0e"
-                            border.color: browserList.currentIndex === index ? "#e0c47e" : "#392326"
-                            border.width: browserList.currentIndex === index ? 2 : 1
-                        }
-                        Text {
-                            anchors.left: parent.left
-                            anchors.leftMargin: 13
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: (modelData.isDir ? "▸  " : "   ") + modelData.name
-                            color: browserList.currentIndex === index ? "#fff0c1" : "#d8cfc0"
-                            elide: Text.ElideMiddle
-                            width: parent.width - 25
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: { mainColumn.forceActiveFocus(); window.pathEditing = false; browserList.currentIndex = index; if (!modelData.isDir) controller.browserEnter(index) }
-                            onDoubleClicked: controller.browserEnter(index)
-                        }
-                    }
-                }
-                RowLayout {
-                    Layout.alignment: Qt.AlignRight
-                    GButton { text: "Вверх"; selected: false; onClicked: controller.browserUp() }
-                    GButton { text: "Выбрать"; selected: false; enabled: browserList.currentIndex >= 0; onClicked: controller.browserEnter(browserList.currentIndex) }
-                    GButton { visible:controller.browserMode==="cardImportFolder"||controller.browserMode==="cardExportFolder"; text:controller.browserMode==="cardExportFolder"?"Экспортировать сюда":"Выбрать эту папку"; selected:false; onClicked:controller.browserChooseFolder() }
-                    GButton { text: "Отмена"; selected: false; onClicked: controller.browserCancel() }
-                }
+    Connections {
+        target: controller
+        function onPickerRequested(mode, startFolder, title, nameFilters, folderMode) {
+            window.pickerMode = mode
+            if (folderMode) {
+                folderDialog.title = title
+                folderDialog.currentFolder = startFolder
+                folderDialog.open()
+            } else {
+                fileDialog.title = title
+                fileDialog.currentFolder = startFolder
+                fileDialog.nameFilters = nameFilters
+                fileDialog.open()
             }
         }
+    }
+    FileDialog {
+        id: fileDialog
+        objectName: "fileDialog"
+        parentWindow: window
+        fileMode: FileDialog.OpenFile
+        onAccepted: controller.applyPickedPath(window.pickerMode, selectedFile)
+        onRejected: controller.browserCancel()
+    }
+    FolderDialog {
+        id: folderDialog
+        objectName: "folderDialog"
+        parentWindow: window
+        onAccepted: controller.applyPickedPath(window.pickerMode, selectedFolder)
+        onRejected: controller.browserCancel()
     }
 
     Rectangle {

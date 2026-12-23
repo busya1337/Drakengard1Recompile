@@ -19,7 +19,7 @@ The GPU path is experimental. GPU execution alone does not establish a performan
 
 ## Standalone launcher (Stages 1–3)
 
-`native/launcher` contains a Qt 6 (C++20/QML) launcher with first-run setup, verification, controls, sound, saves and Big Picture support. The UI is Russian and supports keyboard/gamepad navigation. XInput is loaded dynamically on Windows; Linux uses evdev. Graphics settings remain disabled until supported by the engine; statistics/updates and developer mode are not implemented.
+`native/launcher` contains a Qt 6 (C++20/QML) launcher with first-run setup, verification, controls, sound, saves and Big Picture support. The UI is Russian and supports keyboard/gamepad navigation; native file dialogs use OS controls, so navigation inside them is not gamepad-driven. XInput is loaded dynamically on Windows; Linux uses evdev. Graphics settings remain disabled until supported by the engine; statistics/updates and developer mode are not implemented.
 
 With Qt 6.5 or later installed (CI is configured for Qt 6.8.3), build and test on Linux or Windows:
 
