@@ -74,9 +74,6 @@ jobs:
             test -n "$candidate"
             cp "$candidate" dist/launcher/
           fi
-          if [ -f build/launcher/ui_smoke_test.txt ]; then
-            cp build/launcher/ui_smoke_test.txt dist/launcher/
-          fi
           if [ "$RUNNER_OS" = Windows ]; then
             windeployqt --release --no-translations --qmldir native/launcher/qml --dir dist/launcher dist/launcher/DrakengardLauncher.exe
             test -f dist/launcher/Qt6QuickControls2.dll
@@ -122,6 +119,8 @@ jobs:
               exit 1
             fi
           fi
+          rm -rf dist/launcher/config dist/launcher/ui_smoke_test.txt
+          find dist/launcher -maxdepth 1 -name '*.log' -delete
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: launcher-${{ matrix.os }}

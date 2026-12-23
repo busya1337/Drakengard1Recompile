@@ -1,13 +1,17 @@
 function(drakengard_add_iop_primitives target)
-execute_process(COMMAND git -C "${IOP_ROOT}" rev-parse HEAD
-    OUTPUT_VARIABLE revision OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE status)
-if(NOT status EQUAL 0 OR NOT revision STREQUAL "eb8688b2fd191129f103a39543002c005b33409c")
-    message(FATAL_ERROR "Install the pinned PS2Recomp revision before using this optional probe")
-endif()
-execute_process(COMMAND git -C "${IOP_ROOT}" status --porcelain
-    OUTPUT_VARIABLE changes OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE status)
-if(NOT status EQUAL 0 OR NOT changes STREQUAL "")
-    message(FATAL_ERROR "The optional IOP probe requires a clean pinned checkout")
+if(EXISTS "${IOP_ROOT}/.git" OR EXISTS "${IOP_ROOT}/../.git")
+    execute_process(COMMAND git -C "${IOP_ROOT}" rev-parse HEAD
+        OUTPUT_VARIABLE revision OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE status)
+    if(NOT status EQUAL 0 OR NOT revision STREQUAL "eb8688b2fd191129f103a39543002c005b33409c")
+        message(FATAL_ERROR "Install the pinned PS2Recomp revision before using this optional probe")
+    endif()
+    execute_process(COMMAND git -C "${IOP_ROOT}" status --porcelain
+        OUTPUT_VARIABLE changes OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE status)
+    if(NOT status EQUAL 0 OR NOT changes STREQUAL "")
+        message(FATAL_ERROR "The optional IOP probe requires a clean pinned checkout")
+    endif()
+elseif(NOT "$ENV{DRAKENGARD_PS2RECOMP_COMMIT}" STREQUAL "eb8688b2fd191129f103a39543002c005b33409c")
+    message(FATAL_ERROR "Packaged PS2Recomp snapshot requires DRAKENGARD_PS2RECOMP_COMMIT=eb8688b2fd191129f103a39543002c005b33409c")
 endif()
 # Isolate the bare bootstrap experiment from upstream HLE services. UDNL places
 # SYSMEM at start-address + 0x30, which is only 16-byte aligned. Preserve every

@@ -5,11 +5,57 @@ from build_paths import runner_executable
 import argparse
 import os
 import shutil
+import stat
+import tempfile
 from pathlib import Path
 
 from intake import ROOT, fingerprint
 
 
+def _check_destination(path):
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
+        raise ValueError(f"Refusing non-regular destination: {path}")
+
+
+def atomic_write(path, data):
+    _check_destination(path)
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        os.chmod(temporary, 0o644)
+        _check_destination(path)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def atomic_copy(source, destination, copy2=False):
+    _check_destination(destination)
+    fd, temporary = tempfile.mkstemp(prefix=f".{destination.name}.", dir=destination.parent)
+    os.close(fd)
+    try:
+        if copy2:
+            shutil.copy2(source, temporary)
+        else:
+            shutil.copyfile(source, temporary)
+            os.chmod(temporary, stat.S_IMODE(source.stat().st_mode))
+        _check_destination(destination)
+        os.replace(temporary, destination)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def main():
@@ -24,6 +70,8 @@ def main():
     runner = runner_executable(ROOT)
     if not runner.is_file():
         parser.error("Build the native runner first: " + str(runner))
+    if args.out.is_symlink():
+        parser.error("Refusing symlinked output directory")
     out = args.out.resolve()
     data = out / "data"
     if data.is_symlink():
@@ -45,30 +93,40 @@ def main():
     except ValueError:
         disc_path = iso.as_posix()
     config = ["data/boot.elf", disc_path]
-    for name in [
-        "iop-boot-plan-001/boot-plan.bin",
-        "iop-hardware-002/hardware-state.bin",
-        "pcsx2-reference/bios/Europe.bin",
-        "pcsx2-reference/bios/Europe.mec",
-    ]:
-        source = work / name
-        shutil.copyfile(source, data / source.name)
-        config.extend(["data/" + source.name, fingerprint(source)["sha256"]])
-    (out / "Drakengard.ini").write_text("\n".join(config) + "\n", encoding="utf-8")
-    for name, value in (("volume.txt", "5"), ("gs-live-scale.txt", "1")):
-        setting = out / name
-        if not setting.exists():
-            setting.write_text(value + "\n", encoding="ascii")
-    if runner.suffix.lower() == ".exe":
-        for dll in runner.parent.glob("*.dll"):
-            shutil.copyfile(dll, out / dll.name)
-        if args.clang_bin:
-            for name in ["libc++.dll", "libunwind.dll", "libwinpthread-1.dll"]:
-                source = args.clang_bin / name
-                if source.is_file():
-                    shutil.copyfile(source, out / name)
-    target = out / ("Drakengard.exe" if runner.suffix.lower() == ".exe" else "Drakengard")
-    shutil.copy2(runner, target)
+    try:
+        for name, key in [
+            ("iop-boot-plan-001/boot-plan.bin", "boot_plan"),
+            ("iop-hardware-002/hardware-state.bin", "hardware_state"),
+            ("pcsx2-reference/bios/Europe.bin", "bios"),
+            ("pcsx2-reference/bios/Europe.mec", "mec"),
+        ]:
+            source = work / name
+            destination = data / source.name
+            atomic_copy(source, destination)
+            digest = fingerprint(destination)["sha256"]
+            if digest != expected(key):
+                parser.error(f"Packaged {source.name} SHA-256 does not match expected {key}")
+            config.extend(["data/" + source.name, digest])
+        atomic_write(out / "Drakengard.ini", ("\n".join(config) + "\n").encode("utf-8"))
+        for name, value in (("volume.txt", "5"), ("gs-live-scale.txt", "1")):
+            setting = out / name
+            _check_destination(setting)
+            if not setting.exists():
+                atomic_write(setting, (value + "\n").encode("ascii"))
+        if runner.suffix.lower() == ".exe":
+            for dll in runner.parent.glob("*.dll"):
+                atomic_copy(dll, out / dll.name)
+            if args.clang_bin:
+                for name in ["libc++.dll", "libunwind.dll", "libwinpthread-1.dll"]:
+                    source = args.clang_bin / name
+                    if source.is_file():
+                        atomic_copy(source, out / name)
+        target = out / ("Drakengard.exe" if runner.suffix.lower() == ".exe" else "Drakengard")
+        atomic_copy(runner, target, copy2=True)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    if boot_elf.exists() or boot_elf.is_symlink():
+        parser.error("Unexpected data/boot.elf remains in package")
     print(target)
 
 

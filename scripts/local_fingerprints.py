@@ -10,50 +10,61 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
+PROFILE_MANIFEST = ROOT / "config/profile.json"
 MANIFEST = ROOT / "work/fingerprints.json"
 HEADER = ROOT / "work/fingerprints.h"
 PROFILE = "SLES-52322-1.01"
-KEYS = {"elf", "iso", "bios", "bios_kernel", "bios_image", "kernel_image", "boot_plan"}
+KEYS = {"elf", "iso", "bios", "bios_kernel", "bios_image", "kernel_image",
+        "boot_plan", "hardware_state", "mec"}
 
 
-def read_manifest(path=MANIFEST):
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
-    if data.get("schema") != 1 or data.get("profile") != PROFILE:
-        raise ValueError("Unsupported local fingerprint profile")
+def read_manifest(path=PROFILE_MANIFEST):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError("Invalid public fingerprint manifest") from error
+    if not isinstance(data, dict) or type(data.get("schema")) is not int or data["schema"] != 1 or data.get("profile") != PROFILE:
+        raise ValueError("Unsupported public fingerprint profile")
     hashes = data.get("sha256", {})
     if not isinstance(hashes, dict) or not KEYS <= hashes.keys() or any(
         not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
         for value in hashes.values()
     ):
-        raise ValueError("Invalid local fingerprint manifest")
+        raise ValueError("Invalid public fingerprint manifest")
+    if "input_sizes" in data and (
+        not isinstance(data["input_sizes"], dict)
+        or any(type(size) is not int or size <= 0 for size in data["input_sizes"].values())
+    ):
+        raise ValueError("Invalid public fingerprint input sizes")
     return hashes
 
 
 def expected(key):
     try:
         return read_manifest()[key]
-    except (OSError, KeyError, ValueError) as error:
-        raise ValueError("Missing or invalid local fingerprints; enroll inputs first") from error
+    except (KeyError, ValueError) as error:
+        raise ValueError("Missing or invalid public profile fingerprints") from error
 
 
 def write_header():
     hashes = read_manifest()
-    text = "// Generated locally. Never publish.\n#pragma once\n"
+    text = "// Generated locally from the public profile.\n#pragma once\n"
     for key, name in (("elf", "LocalElfSha256"), ("iso", "LocalIsoSha256"),
                       ("bios", "LocalBiosSha256")):
         text += f'inline constexpr char {name}[] = "{hashes[key]}";\n'
     if not HEADER.exists() or HEADER.read_text(encoding="utf-8") != text:
+        HEADER.parent.mkdir(parents=True, exist_ok=True)
         HEADER.write_text(text, encoding="utf-8")
     # Migrate an existing local extraction only after matching the enrolled hash.
     target = ROOT / "work/local_input/boot.elf"
     if target.exists():
-        if digest(target.read_bytes()) != hashes["elf"]:
-            raise ValueError("Local probe ELF differs from enrolled fingerprint")
+        if digest(target.read_bytes()) != expected("elf"):
+            raise ValueError("Local probe ELF differs from public profile")
         return
     for candidate in sorted((ROOT / "work").glob("extracted-*/*")):
         if candidate.is_file() and candidate.stat().st_size == 4873284:
             data = candidate.read_bytes()
-            if digest(data) == hashes["elf"]:
+            if digest(data) == expected("elf"):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with target.open("xb") as stream:
                     stream.write(data)
@@ -131,6 +142,9 @@ def enroll(iso, bios):
               "bios_kernel": digest(kernel),
               "bios_image": digest(translation_elf([(0x80000000, kernel)], 0x80006240)),
               "kernel_image": digest(translation_elf(regions, 0x80076000)), "boot_plan": digest(bundle)}
+    for key, value in hashes.items():
+        if value != expected(key):
+            raise ValueError(f"Input does not match supported public profile: {key}")
     return hashes
 
 
@@ -144,18 +158,28 @@ def main():
     sub.add_parser("header")
     args = parser.parse_args()
     if args.command == "enroll":
-        if MANIFEST.exists():
-            parser.error("Local manifest already exists; preserve it or remove it explicitly")
-        hashes = enroll(args.iso, args.bios)
+        computed = enroll(args.iso, args.bios)
+        hashes = read_manifest()
+        if computed != {key: hashes[key] for key in ("iso", "elf", "bios", "bios_kernel",
+                                                       "bios_image", "kernel_image", "boot_plan")}:
+            parser.error("Inputs do not match the public profile")
         MANIFEST.parent.mkdir(parents=True, exist_ok=True)
-        with MANIFEST.open("x", encoding="utf-8") as stream:
-            from intake import relative_label
-            inputs = {"iso": relative_label(args.iso.resolve(), ROOT),
-                      "bios": relative_label(args.bios.resolve(), ROOT)}
-            json.dump({"schema": 1, "profile": PROFILE, "sha256": hashes,
-                       "inputs": {key: value for key, value in inputs.items() if value is not None}},
-                      stream, indent=2)
-            stream.write("\n")
+        from intake import relative_label
+        inputs = {"iso": relative_label(args.iso.resolve(), ROOT),
+                  "bios": relative_label(args.bios.resolve(), ROOT)}
+        record = {"schema": 1, "profile": PROFILE, "sha256": hashes,
+                  "inputs": {key: value for key, value in inputs.items() if value is not None}}
+        if MANIFEST.exists():
+            try:
+                existing = json.loads(MANIFEST.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                parser.error("Conflicting local fingerprint record already exists")
+            if existing != record:
+                parser.error("Conflicting local fingerprint record already exists")
+        else:
+            with MANIFEST.open("x", encoding="utf-8") as stream:
+                json.dump(record, stream, indent=2)
+                stream.write("\n")
     write_header()
 
 

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import stat
 import struct
 import subprocess
 import sys
@@ -23,7 +24,9 @@ def main():
         [sys.executable, str(ROOT / "scripts/prepare_rus.py"), str(args.iso)],
         check=True,
     )
-    if fingerprint(args.bios)["sha256"] != expected("bios") or args.mec.stat().st_size != 4:
+    if (fingerprint(args.bios)["sha256"] != expected("bios")
+            or not stat.S_ISREG(args.mec.stat().st_mode) or args.mec.stat().st_size != 4
+            or fingerprint(args.mec)["sha256"] != expected("mec")):
         parser.error("Expected tested European BIOS v2.00 and four-byte MEC")
     work = ROOT / "work"
 
@@ -57,10 +60,12 @@ def main():
     rom = save("pcsx2-reference/bios/Europe.bin", bios)
     save("pcsx2-reference/bios/Europe.mec", args.mec.read_bytes())
     # Passive ICFG and DMA gate from the reviewed PAL RU profile.
-    save(
+    hardware = save(
         "iop-hardware-002/hardware-state.bin",
         b"D1HW001\0" + struct.pack("<IIIII", 2, 0x1F801450, 1, 0x1F801578, 1),
     )
+    if fingerprint(hardware)["sha256"] != expected("hardware_state"):
+        parser.error("Unexpected hardware state")
     with args.iso.open("rb") as f:
         f.seek(2704 * 2048)
         update = save("IOPRP280.IMG", f.read(269889))

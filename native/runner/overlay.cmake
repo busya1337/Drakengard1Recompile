@@ -6,7 +6,7 @@ function(drakengard_configure_runner)
     get_filename_component(REPO_ROOT "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../.." ABSOLUTE)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        "${REPO_ROOT}/work/fingerprints.json"
+        "${REPO_ROOT}/config/profile.json"
         "${REPO_ROOT}/scripts/local_fingerprints.py")
     execute_process(COMMAND "${Python3_EXECUTABLE}"
         "${REPO_ROOT}/scripts/local_fingerprints.py" header RESULT_VARIABLE fingerprint_result)

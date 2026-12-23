@@ -27,6 +27,8 @@ class SourceOnlyPublicTree(unittest.TestCase):
                      "native/../graphify-out/report.txt"):
             with self.subTest(name=name):
                 self.assertFalse(allowed_path(name))
+        self.assertTrue(allowed_path("config/profile.json"))
+        self.assertFalse(allowed_path("config/other.json"))
     def test_binary_paths_and_text_disguises_remain_closed(self):
         for name in ("native/image.png", "docs/images/game.iso", "work/frame.png"):
             self.assertFalse(allowed_path(name))
