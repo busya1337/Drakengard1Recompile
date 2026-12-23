@@ -160,15 +160,16 @@ private slots:
         QFile extracted(destination);
         QVERIFY(extracted.open(QIODevice::ReadOnly));
         QCOMPARE(extracted.readAll(), elf);
+        extracted.close();
         QString error;
         QVERIFY(extractElfFromIso(isoPath, destination, expected.elf, &error));
         QVERIFY(error.isEmpty());
 
         QVERIFY(writeHashFile(destination, "wrong destination").size() == 64);
         QVERIFY(verifyAndExtract(expected, inputs).ready);
-        extracted.close();
         QVERIFY(extracted.open(QIODevice::ReadOnly));
         QCOMPARE(extracted.readAll(), elf);
+        extracted.close();
 
         QVERIFY(QFile::remove(destination));
         const QString originalIsoHash = expected.iso;
@@ -184,7 +185,6 @@ private slots:
         QVERIFY(writeHashFile(destination, "preserve this destination").size() == 64);
         QVERIFY(!extractElfFromIso(isoPath, destination, expected.elf, &error));
         QVERIFY(!error.isEmpty());
-        extracted.close();
         QVERIFY(extracted.open(QIODevice::ReadOnly));
         QCOMPARE(extracted.readAll(), QByteArray("preserve this destination"));
         extracted.close();
@@ -255,6 +255,7 @@ private slots:
         QFile custom(inputs.bootElf);
         QVERIFY(custom.open(QIODevice::ReadOnly));
         QCOMPARE(custom.readAll(), QByteArray("incorrect"));
+        custom.close();
 
         QVERIFY(QFile::remove(inputs.bootElf));
         result = verifyAndExtract(expected, inputs);

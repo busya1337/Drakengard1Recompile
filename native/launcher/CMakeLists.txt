@@ -71,7 +71,7 @@ qt_add_executable(DrakengardLauncher main.cpp LauncherController.cpp LauncherCon
 target_link_libraries(DrakengardLauncher PRIVATE launcher_core drakengard_launcher_gamepad
   drakengard_controls drakengard_saves Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
 set_source_files_properties(qml/Main.qml PROPERTIES QT_RESOURCE_ALIAS Main.qml)
-qt_add_qml_module(DrakengardLauncher URI DrakengardLauncher VERSION 0.1
+qt_add_qml_module(DrakengardLauncher URI DrakengardLauncher VERSION 0.1 RESOURCE_PREFIX "/qt/qml"
   QML_FILES qml/Main.qml qml/GButton.qml qml/GPanel.qml
            qml/FileStatusRow.qml qml/FilePathRow.qml qml/SavesPage.qml)
 set_target_properties(DrakengardLauncher PROPERTIES
