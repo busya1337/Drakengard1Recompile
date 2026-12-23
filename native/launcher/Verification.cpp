@@ -297,8 +297,9 @@ bool safeDerivedDestination(const VerificationInputs& inputs, const QString& con
     if (inputs.gameDir.isEmpty()) return reject();
     const QFileInfo gameInfo(inputs.gameDir);
     if (!gameInfo.exists() || !gameInfo.isDir() || gameInfo.isSymLink()) return reject();
-    const QString root = gameInfo.canonicalFilePath();
-    if (root.isEmpty()) return reject();
+    const QString root = QDir::cleanPath(gameInfo.absoluteFilePath());
+    const QString canonicalRoot = gameInfo.canonicalFilePath();
+    if (root.isEmpty() || canonicalRoot.isEmpty()) return reject();
     const QString dataPath = QDir(root).filePath("data");
     const QFileInfo dataInfo(dataPath);
     if (dataInfo.isSymLink() || (dataInfo.exists() && !dataInfo.isDir())) return reject();
@@ -325,8 +326,8 @@ bool safeDerivedDestination(const VerificationInputs& inputs, const QString& con
         if (!other.isEmpty() && samePath(trusted, other)) return reject();
     if (!dataInfo.exists() && !QDir().mkpath(dataPath)) return reject();
     const QString canonicalData = QFileInfo(dataPath).canonicalFilePath();
-    if (canonicalData.isEmpty() || QDir::cleanPath(canonicalData).compare(QDir::cleanPath(QFileInfo(trusted).absolutePath()), sensitivity) != 0)
-        return reject();
+    const QString canonicalRelative = QDir(canonicalRoot).relativeFilePath(canonicalData);
+    if (canonicalData.isEmpty() || canonicalRelative.compare("data", sensitivity) != 0) return reject();
     if (destination) *destination = trusted;
     return true;
 }
