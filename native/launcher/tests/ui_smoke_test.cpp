@@ -1,5 +1,6 @@
 #include "LauncherController.h"
 #include <QtTest>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QQmlApplicationEngine>
@@ -263,6 +264,35 @@ private slots:
         QVERIFY(changed.count() > 0);
         engine.rootObjects().clear();
         QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
+    }
+    void controllerExtractsMissingBootElfAndRepairsItOnReverification() {
+        Fixture f;
+        QVERIFY(f.create());
+        QByteArray elf(4873284, 's');
+        elf.replace(0, 7, QByteArray("\x7f" "ELF\x01\x01\x01", 7));
+        QByteArray iso(287 * 2048, 'i');
+        iso += elf;
+        QVERIFY(writeFile(f.iso, iso));
+        f.expected.iso = hash(f.iso);
+        f.expected.elf = QString::fromLatin1(
+            QCryptographicHash::hash(elf, QCryptographicHash::Sha256).toHex());
+        QVERIFY(QFile::remove(f.elf));
+        QVERIFY(f.install(f.iso, f.bios, f.mec));
+
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QCOMPARE(row(controller, 3)["state"].toString(), "ok");
+        QVERIFY(row(controller, 3)["message"].toString().contains("извлечён"));
+        QFile extracted(f.elf);
+        QVERIFY(extracted.open(QIODevice::ReadOnly));
+        QCOMPARE(extracted.readAll(), elf);
+
+        extracted.close();
+        QVERIFY(QFile::remove(f.elf));
+        controller.verifyNow();
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QVERIFY(extracted.open(QIODevice::ReadOnly));
+        QCOMPARE(extracted.readAll(), elf);
     }
     void wizardAutoDiscoversMecSavesAndRestarts() {
         Fixture f;

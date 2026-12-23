@@ -15,6 +15,7 @@ struct VerificationInputs {
  QString iso, bios, mec, bootElf, bootPlan, hardwareState;
  QString bootPlanHash, hardwareStateHash, biosHash, mecHash;
  bool checkSelectedHashes = true;
+ QString gameDir;
 };
 QString sha256File(const QString& path, QString* error = nullptr);
 QString discoverMec(const QString& biosPath);
@@ -23,4 +24,7 @@ VerificationInputs wizardVerificationInputs(const GameConfig& config, const QStr
                                              const QString& iso, const QString& bios,
                                              const QString& mec);
 VerificationResult verifyFiles(const ExpectedHashes& expected, const VerificationInputs& inputs);
+bool extractElfFromIso(const QString& isoPath, const QString& destinationPath,
+                       const QString& expectedElfSha256, QString* error = nullptr);
+VerificationResult verifyAndExtract(const ExpectedHashes& expected, const VerificationInputs& inputs);
 }

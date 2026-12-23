@@ -191,7 +191,7 @@ void LauncherController::startVerification() {
     const bool saved = i==savedIso && b==savedBios && m==savedMec && !hashRepairNeeded;
     const VerificationInputs inputs = saved ? configVerificationInputs(c,d) : wizardVerificationInputs(c,d,i,b,m);
     watcher.setFuture(QtConcurrent::run([e,inputs] {
-        return verifyFiles(e, inputs);
+        return verifyAndExtract(e, inputs);
     }));
 }
 void LauncherController::setSelection(QString* target,const QString& path) {

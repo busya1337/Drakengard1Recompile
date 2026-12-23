@@ -25,20 +25,26 @@ def main():
     if not runner.is_file():
         parser.error("Build the native runner first: " + str(runner))
     out = args.out.resolve()
-    out.mkdir(parents=True, exist_ok=True)
     data = out / "data"
+    if data.is_symlink():
+        parser.error("Refusing symlinked data directory")
+    if data.exists() and not data.is_dir():
+        parser.error("Refusing non-directory data path")
+    boot_elf = data / "boot.elf"
+    if boot_elf.is_symlink():
+        parser.error("Refusing symlinked data/boot.elf")
+    if boot_elf.exists() and not boot_elf.is_file():
+        parser.error("Refusing non-regular data/boot.elf")
+    out.mkdir(parents=True, exist_ok=True)
     data.mkdir(exist_ok=True)
     work = ROOT / "work"
-    elf = work / "local_input/boot.elf"
-    if fingerprint(elf)["sha256"] != expected("elf"):
-        parser.error("Wrong ELF")
-    shutil.copyfile(elf, data / elf.name)
+    boot_elf.unlink(missing_ok=True)
     # A packaged executable needs a usable path even across Windows drives.
     try:
         disc_path = Path(os.path.relpath(iso, out)).as_posix()
     except ValueError:
         disc_path = iso.as_posix()
-    config = ["data/" + elf.name, disc_path]
+    config = ["data/boot.elf", disc_path]
     for name in [
         "iop-boot-plan-001/boot-plan.bin",
         "iop-hardware-002/hardware-state.bin",

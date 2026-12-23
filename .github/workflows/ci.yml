@@ -77,6 +77,51 @@ jobs:
           if [ -f build/launcher/ui_smoke_test.txt ]; then
             cp build/launcher/ui_smoke_test.txt dist/launcher/
           fi
+          if [ "$RUNNER_OS" = Windows ]; then
+            windeployqt --release --no-translations --qmldir native/launcher/qml --dir dist/launcher dist/launcher/DrakengardLauncher.exe
+            test -f dist/launcher/Qt6QuickControls2.dll
+            test -f dist/launcher/Qt6Quick.dll
+            test -f dist/launcher/platforms/qwindows.dll
+            for dll in d3dcompiler_47.dll opengl32sw.dll; do
+              if [ -f "$QT_ROOT_DIR/bin/$dll" ] && [ ! -f "dist/launcher/$dll" ]; then
+                cp "$QT_ROOT_DIR/bin/$dll" dist/launcher/
+              fi
+            done
+          else
+            mkdir -p dist/launcher/lib dist/launcher/plugins dist/launcher/qml
+            cp -a "$QT_ROOT_DIR"/lib/libQt6*.so* dist/launcher/lib/
+            shopt -s nullglob
+            for lib in "$QT_ROOT_DIR"/lib/libicu*.so*; do
+              cp -a "$lib" dist/launcher/lib/
+            done
+            cp -a "$QT_ROOT_DIR"/plugins/. dist/launcher/plugins/
+            cp -a "$QT_ROOT_DIR"/qml/. dist/launcher/qml/
+            printf '[Paths]\nPrefix=.\nPlugins=plugins\nQmlImports=qml\n' > dist/launcher/qt.conf
+            cat > dist/launcher/run-drakengard-launcher.sh <<'EOF'
+          #!/bin/sh
+          DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+          export LD_LIBRARY_PATH="$DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export QT_PLUGIN_PATH="$DIR/plugins"
+          export QML2_IMPORT_PATH="$DIR/qml"
+          exec "$DIR/DrakengardLauncher" "$@"
+          EOF
+            chmod +x dist/launcher/run-drakengard-launcher.sh dist/launcher/DrakengardLauncher
+            find dist/launcher/lib -maxdepth 1 -name 'libQt6QuickControls2.so*' | grep -q .
+            if LD_LIBRARY_PATH=dist/launcher/lib ldd dist/launcher/DrakengardLauncher | grep -q 'not found'; then
+              echo "Staged launcher has unresolved shared libraries"
+              exit 1
+            fi
+            log="$RUNNER_TEMP/launcher-stage.log"
+            set +e
+            env -i HOME="$RUNNER_TEMP" PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_QUICK_CONTROLS_STYLE=Basic timeout 4s dist/launcher/run-drakengard-launcher.sh > "$log" 2>&1
+            rc=$?
+            set -e
+            if [ "$rc" -ne 124 ]; then
+              echo "Staged launcher failed rc=$rc"
+              cat "$log"
+              exit 1
+            fi
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: launcher-${{ matrix.os }}
@@ -166,7 +211,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          find artifacts -type f \( -name DrakengardLauncher -o -name ps2_recomp \) -exec chmod +x {} +
+          find artifacts -type f \( -name DrakengardLauncher -o -name ps2_recomp -o -name run-drakengard-launcher.sh \) -exec chmod +x {} +
           {
             echo "Commit: $GITHUB_SHA"
             echo "Ref: $GITHUB_REF"
