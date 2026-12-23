@@ -27,6 +27,8 @@ class BuildKitTests(unittest.TestCase):
                      "translate_pal.py", "build_pal.py", "package_pal.py"):
             (self.source / "scripts" / name).write_text("print('ok')\n")
         (self.source / "config/profile.json").write_text('{"schema":1}\n')
+        (self.source / "config/Drakengard.ini").write_text(
+            (Path(__file__).resolve().parents[1] / "config/Drakengard.ini").read_text(encoding="utf-8"))
         (self.source / "native/launcher/main.cpp").write_text("// public\n")
         (self.source / "LICENSE").write_text("license\n")
         for directory in ("work", "generated", "tools", "build", "out"):
@@ -77,6 +79,7 @@ class BuildKitTests(unittest.TestCase):
         manifest = self.build()
         self.assertEqual(self.verify(), manifest)
         self.assertTrue((self.out / "source/scripts/build_pal.py").is_file())
+        self.assertTrue((self.out / "source/config/Drakengard.ini").is_file())
         self.assertFalse((self.out / "source/work").exists())
         self.assertFalse((self.out / "source/generated").exists())
 

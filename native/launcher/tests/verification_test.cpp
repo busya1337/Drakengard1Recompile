@@ -66,7 +66,8 @@ private slots:
         QTemporaryDir dir;
         const QString root = dir.path();
         const QString source = root + "/source";
-        const QString configPath = root + "/Drakengard.ini";
+         const QString configPath = GameConfig::configPath(root);
+        QDir().mkpath(QFileInfo(configPath).absolutePath());
         QDir().mkpath(root + "/data");
         const auto elf = writeHashFile(root + "/elf", "elf");
         const auto isoHash = writeHashFile(root + "/iso", "iso");
@@ -75,9 +76,10 @@ private slots:
         const auto boot = writeHashFile(root + "/boot", "boot");
         const auto hw = writeHashFile(root + "/hardware", "hardware");
         ExpectedHashes expected{elf, isoHash, biosHash, boot, hw, mecHash};
-        QByteArray config = "elf\niso\nboot\n" + boot.toLatin1() + "\nhardware\n" +
-            hw.toLatin1() + "\noldbios\n" + QByteArray(64, '0') + "\noldmec\n" +
-            QByteArray(64, '0') + "\n";
+        QByteArray config = "[Config]\nversion=1\n[Firmware]\nboot_elf=elf\niso=iso\nboot_plan=boot\n"
+            "boot_plan_sha256=" + boot.toLatin1() + "\nhardware_state=hardware\n" +
+            "hardware_state_sha256=" + hw.toLatin1() + "\nbios=oldbios\nbios_sha256=" +
+            QByteArray(64, '0') + "\nmec=oldmec\nmec_sha256=" + QByteArray(64, '0') + "\n";
         QFile file(configPath);
         QVERIFY(file.open(QIODevice::WriteOnly));
         file.write(config);

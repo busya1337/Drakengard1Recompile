@@ -7,6 +7,7 @@
 #include "gs_production_metrics.h"
 #include "host_pad_input.h"
 #include "host_audio_output.h"
+#include "DrakengardConfig.h"
 #include "runtime/ee_scheduler.h"
 #include "ee_write_watch.h"
 #include <exception>
@@ -127,34 +128,42 @@ bool extractBootElf(const std::filesystem::path& base, const char* destinationAr
 
 int main(int argc, char** argv) {
     const auto base = std::filesystem::absolute(argv[0]).parent_path();
-    configureHostPadControls((base / "config" / "controls.ini").string());
+    const auto configPath=base/"config"/"Drakengard.ini";
+    drakengard::config::setActiveConfigPath(configPath);
+    configureHostPadControls(configPath.string());
     std::array<std::string,12> params;
     std::array<char*,13> args{};
     int volume = 0;
     if (argc == 1) {
-        std::ifstream config(base / "Drakengard.ini");
-        params[0] = argv[0];
-        std::ifstream settings(base / "volume.txt");
-        int percent = 5;
-        if (!settings) volume = 5;
-        else if (settings >> percent && percent >= 0 && percent <= 100) volume = percent;
-        for (int i=1;i<=10;i++) {
-            if (!std::getline(config, params[i]) || params[i].empty()) {
-                std::cerr << "Missing or incomplete Drakengard.ini beside executable\n";
-                return 2;
-            }
-            if (i <= 2 || i%2 == 1)
-                params[i] = (base / params[i]).string();
+        std::string error;
+        if (!drakengard::config::ensureConfig(base,&error)) {
+            std::cerr << "Could not create unified configuration: " << error << '\n'; return 2;
         }
+        drakengard::config::DrakengardConfig config;
+        if (!drakengard::config::loadConfig(base,&config,nullptr,&error)) {
+            std::cerr << "Could not load config/Drakengard.ini: " << error << '\n'; return 2;
+        }
+        if (!drakengard::config::hasValidFirmwareShape(config)) {
+            std::cerr << "Invalid or incomplete firmware entries in config/Drakengard.ini\n"; return 2;
+        }
+        configureHostPadControls(configPath.string());
+        params[0] = argv[0];
+        const auto& fw=config.firmware;
+        params[1]=fw.bootElf;params[2]=fw.iso;params[3]=fw.bootPlan;params[4]=fw.bootPlanSha256;
+        params[5]=fw.hardwareState;params[6]=fw.hardwareStateSha256;params[7]=fw.bios;
+        params[8]=fw.biosSha256;params[9]=fw.mec;params[10]=fw.mecSha256;
+        for (int i : {1,2,3,5,7,9}) params[i]=(base/params[i]).string();
+        volume=config.volume;
         params[11] = "--ee-firmware-entry";
         for (int i=0;i<12;i++) args[i] = params[i].data();
         argc=12;
         argv=args.data();
 #ifdef _WIN32
-        auto card = base / "saves" / "Slot1.ps2";
-        if (!std::getenv("DRAKENGARD_READ_ONLY_MEMORY_CARD") &&
-            !std::getenv("DRAKENGARD_MEMORY_CARD") && std::filesystem::is_regular_file(card))
-            _wputenv_s(L"DRAKENGARD_MEMORY_CARD", card.c_str());
+        auto card = drakengard::config::resolveSafeActiveCard(base,config.activeCard);
+        if (!std::getenv("DRAKENGARD_READ_ONLY_MEMORY_CARD") && !std::getenv("DRAKENGARD_MEMORY_CARD")) {
+            if (card && std::filesystem::is_regular_file(*card)) _wputenv_s(L"DRAKENGARD_MEMORY_CARD", card->c_str());
+            else std::cerr << "Configured memory card is unavailable or managed; leaving DRAKENGARD_MEMORY_CARD unset\n";
+        }
         _putenv_s("DRAKENGARD_VIRTUAL_PAD","1");
         _putenv_s("DRAKENGARD_IOP_VIDEO_EVENTS","1");
         _putenv_s("DRAKENGARD_IOP_RUNTIME_BUDGET","1000000");
@@ -165,10 +174,11 @@ int main(int argc, char** argv) {
         if (!std::getenv("DRAKENGARD_GS_DIRECT_TINY"))
             _putenv_s("DRAKENGARD_GS_DIRECT_TINY","1");
 #else
-        auto card = base / "saves" / "Slot1.ps2";
-        if (!std::getenv("DRAKENGARD_READ_ONLY_MEMORY_CARD") &&
-            !std::getenv("DRAKENGARD_MEMORY_CARD") && std::filesystem::is_regular_file(card))
-            setenv("DRAKENGARD_MEMORY_CARD", card.c_str(), 1);
+        auto card = drakengard::config::resolveSafeActiveCard(base,config.activeCard);
+        if (!std::getenv("DRAKENGARD_READ_ONLY_MEMORY_CARD") && !std::getenv("DRAKENGARD_MEMORY_CARD")) {
+            if (card && std::filesystem::is_regular_file(*card)) setenv("DRAKENGARD_MEMORY_CARD", card->c_str(), 1);
+            else std::cerr << "Configured memory card is unavailable or managed; leaving DRAKENGARD_MEMORY_CARD unset\n";
+        }
         setenv("DRAKENGARD_VIRTUAL_PAD","1",1);
         setenv("DRAKENGARD_IOP_VIDEO_EVENTS","1",1);
         setenv("DRAKENGARD_IOP_RUNTIME_BUDGET","1000000",1);

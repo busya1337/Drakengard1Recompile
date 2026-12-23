@@ -7,7 +7,8 @@ import sys
 ROOT_FILES = {"README.md", "LICENSE", "AGENTS.md", "PROJECT_MAP.md",
               ".gitignore", ".gitattributes"}
 EXACT_SOURCE_FILES = {".agents/skills/graphify/SKILL.md"}
-EXACT_CONFIG_FILES = {"config/profile.json"}
+EXACT_CONFIG_FILES = {"config/profile.json", "config/Drakengard.ini"}
+EXACT_NATIVE_FILES = {"native/config/DefaultConfigText.h.in"}
 # Explicitly requested and visually reviewed progress images.
 REVIEWED_IMAGES = {
     "assets/screenshots/chapter-i-approach.png":
@@ -33,6 +34,7 @@ def allowed_path(name):
     if path.parts[0] in {'graphify-out', 'generated', 'work', 'tools', 'build', 'out', 'run'}:
         return False
     return (name in ROOT_FILES or name in EXACT_SOURCE_FILES or name in EXACT_CONFIG_FILES
+            or name in EXACT_NATIVE_FILES
             or name in REVIEWED_IMAGES
             or (len(path.parts) > 1 and path.parts[0] in EXTENSIONS
                 and path.suffix in EXTENSIONS[path.parts[0]])

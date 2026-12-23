@@ -28,7 +28,14 @@ class SourceOnlyPublicTree(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertFalse(allowed_path(name))
         self.assertTrue(allowed_path("config/profile.json"))
+        self.assertTrue(allowed_path("config/Drakengard.ini"))
         self.assertFalse(allowed_path("config/other.json"))
+        self.assertFalse(allowed_path("config/launcher.ini"))
+        self.assertTrue(allowed_path("native/config/DefaultConfigText.h.in"))
+        for name in ("native/config/OtherConfig.h.in", "native/config/DefaultConfigText.in",
+                     "native/other.in"):
+            with self.subTest(name=name):
+                self.assertFalse(allowed_path(name))
     def test_binary_paths_and_text_disguises_remain_closed(self):
         for name in ("native/image.png", "docs/images/game.iso", "work/frame.png"):
             self.assertFalse(allowed_path(name))

@@ -4,15 +4,15 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDesktopServices>
-#include <QSaveFile>
 #include <QUrl>
 #include <QFuture>
-#include <QSettings>
+#include "DrakengardConfig.h"
 #include <Qt>
 #include <QtConcurrent>
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <filesystem>
 
 namespace launcher {
 namespace {
@@ -53,10 +53,30 @@ bool isPathInside(const QString& path, const QString& directory) {
     if (!parent.endsWith('/')) parent += '/';
     return child.startsWith(parent);
 }
+std::filesystem::path fsPath(const QString& path) {
+#ifdef Q_OS_WIN
+    return std::filesystem::path(path.toStdWString());
+#else
+    const auto encoded = QFile::encodeName(path);
+    return std::filesystem::path(encoded.constData());
+#endif
+}
+bool updateConfigFile(const QString& dir, QByteArray* raw,
+                      const std::function<bool(drakengard::config::DrakengardConfig&)>& mutate,
+                      QString* error) {
+    std::string updated, detail;
+    if (!drakengard::config::updateConfig(fsPath(dir), std::string(raw->constData(), static_cast<std::size_t>(raw->size())),
+                                          mutate, &updated, &detail)) {
+        if (error) *error = QString::fromStdString(detail);
+        return false;
+    }
+    *raw = QByteArray(updated.data(), static_cast<qsizetype>(updated.size()));
+    return true;
+}
 }
 
 LauncherController::LauncherController(QString gameDir, ExpectedHashes hashes, QObject* parent)
-    : QObject(parent), dir(QDir::cleanPath(std::move(gameDir))), configFile(QDir(dir).filePath("Drakengard.ini")), expected(std::move(hashes)), game(this), pad(this) {
+    : QObject(parent), dir(QDir::cleanPath(std::move(gameDir))), configFile(GameConfig::configPath(dir)), expected(std::move(hashes)), game(this), pad(this) {
     connect(&watcher, &QFutureWatcher<VerificationResult>::finished, this, [this] {
         const auto result = watcher.result();
         verifying = false;
@@ -92,49 +112,34 @@ LauncherController::LauncherController(QString gameDir, ExpectedHashes hashes, Q
         if (!gameActive() && !suppressPadNavigation && !(captureActive && captureType == "pad"))
             emit gamepadAction(static_cast<int>(action));
     });
-    const auto controlsPath = QDir(dir).filePath("config/controls.ini");
-    QFile controlsFile(controlsPath);
-    controlsFileExisted = QFileInfo::exists(controlsPath);
-    if (controlsFileExisted) {
-        if (!controlsFile.open(QIODevice::ReadOnly)) {
-            controlsIOError = true;
-            controlError = "Не удалось прочитать config/controls.ini.";
-        } else {
-            controlsOriginalBytes = controlsFile.readAll();
-            if (controlsFile.error() != QFileDevice::NoError) {
-                controlsIOError = true;
-                controlsOriginalBytes.clear();
-                controlError = "Не удалось прочитать config/controls.ini.";
-            } else {
-                controls = drakengard::ControlSettings::parse(
-                    std::string(controlsOriginalBytes.constData(), static_cast<std::size_t>(controlsOriginalBytes.size())));
-            }
-        }
+    validConfig = GameConfig::read(configFile, &config, &errorConfig);
+    if (validConfig) {
+        configOriginalBytes = config.rawBytes();
+        controls = config.controls();
+        gameVolume = config.volume() >= 0 && config.volume() <= 100 ? config.volume() : 5;
+        lastNonZeroVolume = config.lastVolume() > 0 && config.lastVolume() <= 100 ? config.lastVolume() : 5;
+        const QString configuredCard = config.activeCard();
+        activeCard = configuredCard.isEmpty() || configuredCard.contains('\n') ||
+                configuredCard.contains('\r') || configuredCard.contains(QChar(0))
+            ? GameConfig::resolvePath(dir, "saves/Slot1.ps2")
+            : GameConfig::resolvePath(dir, configuredCard);
+    } else {
+        controlsIOError = true;
+        controlError = "Не удалось прочитать config/Drakengard.ini.";
+        activeCard = GameConfig::resolvePath(dir, "saves/Slot1.ps2");
     }
     if (!controls.profiles.contains("default"))
         controls.profiles.emplace("default", drakengard::ControlSettings::defaults().activeProfile());
     if (!controls.profiles.contains(controls.active)) controls.active = "default";
     savedControls = controls;
-    QFile volumeFile(QDir(dir).filePath("volume.txt"));
-    if (volumeFile.open(QIODevice::ReadOnly)) {
-        bool ok = false;
-        const int value = QString::fromUtf8(volumeFile.readAll()).trimmed().toInt(&ok);
-        gameVolume = ok && value >= 0 && value <= 100 ? value : 5;
-    }
-    QSettings audioSettings(QDir(dir).filePath("config/launcher.ini"), QSettings::IniFormat);
-    activeCard = GameConfig::resolvePath(dir, audioSettings.value("saves/activeCard", "saves/Slot1.ps2").toString());
     if (isManagedBackupPath(activeCard)) {
         activeCard = GameConfig::resolvePath(dir, "saves/Slot1.ps2");
         savesErrorText = QStringLiteral("Нельзя выбрать файл из папки резервных копий.");
     }
-    const int remembered = audioSettings.value("audio/lastVolume", gameVolume > 0 ? gameVolume : 5).toInt();
-    lastNonZeroVolume = remembered > 0 && remembered <= 100 ? remembered : 5;
     refreshSaves();
     if (gameVolume > 0) {
         lastNonZeroVolume = gameVolume;
-        persistLastVolume(gameVolume);
     }
-    validConfig = GameConfig::read(configFile, &config, &errorConfig);
     if (validConfig) {
         iso=GameConfig::resolvePath(dir,config.iso()); bios=GameConfig::resolvePath(dir,config.bios()); mec=GameConfig::resolvePath(dir,config.mec());
         savedIso=iso; savedBios=bios; savedMec=mec;
@@ -227,6 +232,7 @@ bool LauncherController::writeConfigNow() {
     QString error;
     if (!config.writeVerified(configFile,iso,bios,expected.bios,mec,expected.mec,&error)) { launchErr=error; emit statusChanged(); return false; }
     if (!GameConfig::read(configFile,&config,&error)) { launchErr=error; emit statusChanged(); return false; }
+    configOriginalBytes = config.rawBytes();
     iso=GameConfig::resolvePath(dir,config.iso()); bios=GameConfig::resolvePath(dir,config.bios()); mec=GameConfig::resolvePath(dir,config.mec());
     savedIso=iso; savedBios=bios; savedMec=mec; isDirty=false; hashRepairNeeded=false;
     verifying=false; pending=false; ++generation;
@@ -250,18 +256,39 @@ void LauncherController::launchGame() {
     emit gameRunningChanged();
     emit savesChanged();
     QFile snapshotFile(configFile);
-    if (!snapshotFile.open(QIODevice::ReadOnly)) { finishLaunchError("Не удалось прочитать Drakengard.ini перед запуском."); return; }
+    if (!snapshotFile.open(QIODevice::ReadOnly)) { finishLaunchError("Не удалось прочитать config/Drakengard.ini перед запуском."); return; }
     launchConfigSnapshot=snapshotFile.readAll();
-    if (snapshotFile.error() != QFileDevice::NoError) { finishLaunchError("Не удалось прочитать Drakengard.ini перед запуском."); return; }
+    if (snapshotFile.error() != QFileDevice::NoError) { finishLaunchError("Не удалось прочитать config/Drakengard.ini перед запуском."); return; }
     GameConfig fresh;
     QString error;
     if (!GameConfig::read(configFile, &fresh, &error)) { finishLaunchError(error); return; }
     QFile checkSnapshot(configFile);
     if (!checkSnapshot.open(QIODevice::ReadOnly) || checkSnapshot.readAll() != launchConfigSnapshot) {
-        finishLaunchError("Drakengard.ini изменён во время проверки; повторите запуск.");
+        finishLaunchError("config/Drakengard.ini изменён во время проверки; повторите запуск.");
         return;
     }
+    const QString configuredCard = fresh.activeCard();
+    if (configuredCard.contains('\n') || configuredCard.contains('\r') ||
+        configuredCard.contains(QChar(0))) {
+        finishLaunchError("Некорректный путь к карте памяти в config/Drakengard.ini.");
+        return;
+    }
+    const QString freshCard = GameConfig::resolvePath(
+        dir, configuredCard.isEmpty() ? "saves/Slot1.ps2" : configuredCard);
+    if (isManagedBackupPath(freshCard)) {
+        finishLaunchError("Нельзя запускать игру с файлом из папки резервных копий.");
+        return;
+    }
+    const int freshVolume = fresh.volume() >= 0 && fresh.volume() <= 100 ? fresh.volume() : 5;
+    const int freshLastVolume = fresh.lastVolume() > 0 && fresh.lastVolume() <= 100
+        ? fresh.lastVolume() : 5;
+    const bool audioChangedState = gameVolume != freshVolume ||
+        lastNonZeroVolume != (freshVolume > 0 ? freshVolume : freshLastVolume);
     config=fresh;
+    configOriginalBytes = fresh.rawBytes();
+    activeCard = freshCard;
+    gameVolume = freshVolume;
+    lastNonZeroVolume = freshVolume > 0 ? freshVolume : freshLastVolume;
     validConfig=true;
     errorConfig.clear();
     iso=GameConfig::resolvePath(dir,config.iso());
@@ -270,6 +297,12 @@ void LauncherController::launchGame() {
     savedIso=iso; savedBios=bios; savedMec=mec;
     hashRepairNeeded=config.biosHash()!=expected.bios || config.mecHash()!=expected.mec;
     isDirty=hashRepairNeeded;
+    refreshSaves();
+    if (SavesManager::isCardInUse(activeCard)) {
+        finishLaunchError("Карта памяти используется другим процессом.");
+        return;
+    }
+    if (audioChangedState) emit audioChanged();
     emit selectionChanged();
     emit configChanged();
     launchAfter=true;
@@ -290,14 +323,19 @@ void LauncherController::startGameAfterVerification() {
         }
         QFile savedConfig(configFile);
         if (!savedConfig.open(QIODevice::ReadOnly)) {
-            finishLaunchError("Drakengard.ini изменён во время проверки; повторите запуск.");
+            finishLaunchError("config/Drakengard.ini изменён во время проверки; повторите запуск.");
             return;
         }
         launchConfigSnapshot=savedConfig.readAll();
+        configOriginalBytes = launchConfigSnapshot;
         if (savedConfig.error() != QFileDevice::NoError) {
-            finishLaunchError("Drakengard.ini изменён во время проверки; повторите запуск.");
+            finishLaunchError("config/Drakengard.ini изменён во время проверки; повторите запуск.");
             return;
         }
+    }
+    if (isManagedBackupPath(activeCard)) {
+        finishLaunchError("Нельзя запускать игру с файлом из папки резервных копий.");
+        return;
     }
     if (SavesManager::isCardInUse(activeCard)) {
         finishLaunchError("Карта памяти используется другим процессом.");
@@ -344,7 +382,7 @@ void LauncherController::startGameAfterVerification() {
     } else launchPlan.unsetEnvironment.append("DRAKENGARD_MEMORY_CARD");
     QFile currentConfig(configFile);
     if (!currentConfig.open(QIODevice::ReadOnly) || currentConfig.readAll() != launchConfigSnapshot) {
-        finishLaunchError("Drakengard.ini изменён во время проверки; повторите запуск.");
+        finishLaunchError("config/Drakengard.ini изменён во время проверки; повторите запуск.");
         return;
     }
     if (!game.start(launchPlan,verified) && !game.isRunning())
@@ -641,32 +679,20 @@ void LauncherController::setAxisInvert(int axis, bool invert) {
 }
 bool LauncherController::saveControls() {
     if (gameActive()) { controlError = "Нельзя сохранять управление во время игры."; emit controlsChanged(); return false; }
-    if (controlsIOError) { controlError = "Не удалось прочитать config/controls.ini; сохранение заблокировано."; emit controlsChanged(); return false; }
+    if (controlsIOError || !validConfig) { controlError = "Не удалось прочитать config/Drakengard.ini; сохранение заблокировано."; emit controlsChanged(); return false; }
     if (!controlConflicts().isEmpty()) { controlError = "Устраните конфликты назначений перед сохранением."; emit controlsChanged(); return false; }
     if (!controls.validate().empty()) { controlError = "Настройки управления не прошли проверку."; emit controlsChanged(); return false; }
-    const QString path = QDir(dir).filePath("config/controls.ini");
-    if (controlsFileExisted) {
-        QFile current(path);
-        if (!current.open(QIODevice::ReadOnly) || current.readAll() != controlsOriginalBytes ||
-            current.error() != QFileDevice::NoError) {
-            controlError = "config/controls.ini изменён на диске; перезагрузите настройки.";
-            emit controlsChanged();
-            return false;
-        }
-    } else if (QFileInfo::exists(path)) {
-        controlError = "config/controls.ini изменён на диске; перезагрузите настройки.";
+    QString error;
+    if (!updateConfigFile(dir, &configOriginalBytes, [this](auto& value) {
+            value.controls = controls;
+            return true;
+        }, &error)) {
+        controlError = "config/Drakengard.ini изменён на диске или не удалось сохранить управление: " + error;
         emit controlsChanged();
         return false;
     }
-    if (!QDir().mkpath(QFileInfo(path).absolutePath())) { controlError = "Не удалось создать папку config."; emit controlsChanged(); return false; }
-    QSaveFile file(path);
-    file.setDirectWriteFallback(false);
-    const auto data = QByteArray::fromStdString(controls.serialize());
-    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
-        controlError = "Не удалось атомарно сохранить controls.ini."; emit controlsChanged(); return false;
-    }
-    controlsOriginalBytes = data;
-    controlsFileExisted = true;
+    GameConfig::read(configFile, &config, nullptr);
+    configOriginalBytes = config.rawBytes();
     controlsIOError = false;
     savedControls = controls; controlsDirtyState = false; controlError.clear(); status = "Управление сохранено.";
     emit controlsChanged(); emit statusChanged(); return true;
@@ -674,21 +700,21 @@ bool LauncherController::saveControls() {
 void LauncherController::setVolume(int value) {
     if (gameActive()) { audioErrorText = "Громкость нельзя менять во время игры."; emit audioChanged(); return; }
     value = std::clamp(value, 0, 100);
-    if (value > 0 && !persistLastVolume(value)) { emit audioChanged(); return; }
-    const int old = gameVolume;
-    const QString path = QDir(dir).filePath("volume.txt");
-    QSaveFile file(path);
-    file.setDirectWriteFallback(false);
-    const auto bytes = QByteArray::number(value) + "\n";
-    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
-        gameVolume = old;
-        if (value > 0) persistLastVolume(lastNonZeroVolume);
-        audioErrorText = "Не удалось атомарно сохранить volume.txt.";
+    const int remembered = value > 0 ? value : lastNonZeroVolume;
+    QString error;
+    if (!updateConfigFile(dir, &configOriginalBytes, [=](auto& cfg) {
+            cfg.volume = value;
+            cfg.lastVolume = remembered;
+            return true;
+        }, &error)) {
+        audioErrorText = "Не удалось сохранить config/Drakengard.ini: " + error;
         emit audioChanged();
         return;
     }
     gameVolume = value;
-    if (value > 0) lastNonZeroVolume = value;
+    lastNonZeroVolume = remembered;
+    GameConfig::read(configFile, &config, nullptr);
+    configOriginalBytes = config.rawBytes();
     audioErrorText.clear(); emit audioChanged();
 }
 void LauncherController::setMuted(bool value) {
@@ -698,26 +724,34 @@ void LauncherController::setMuted(bool value) {
     setVolume(value ? 0 : (lastNonZeroVolume > 0 ? lastNonZeroVolume : 5));
 }
 bool LauncherController::persistLastVolume(int value) {
-    if (!QDir().mkpath(QDir(dir).filePath("config"))) {
-        audioErrorText = "Не удалось создать папку config для громкости.";
+    QString error;
+    if (!updateConfigFile(dir, &configOriginalBytes, [=](auto& cfg) {
+            cfg.lastVolume = value;
+            return true;
+        }, &error)) {
+        audioErrorText = "Не удалось сохранить config/Drakengard.ini: " + error;
         return false;
     }
-    QSettings settings(QDir(dir).filePath("config/launcher.ini"), QSettings::IniFormat);
-    settings.setValue("audio/lastVolume", value);
-    settings.sync();
-    if (settings.status() != QSettings::NoError) {
-        audioErrorText = "Не удалось сохранить последнюю громкость.";
-        return false;
-    }
+    lastNonZeroVolume = value;
     audioErrorText.clear();
     return true;
 }
 void LauncherController::saveUiGeometry(int w,int h){
-    if (!QDir(dir).mkpath("config")) { launchErr="Не удалось создать папку config для настроек интерфейса."; emit statusChanged(); return; }
-    QSettings s(QDir(dir).filePath("config/launcher.ini"),QSettings::IniFormat);s.setValue("window/width",w);s.setValue("window/height",h);s.sync();
-    if (s.status()!=QSettings::NoError) { launchErr="Не удалось сохранить размер окна."; emit statusChanged(); }
+    if (w < 320 || w > 16384) w = 1280;
+    if (h < 240 || h > 16384) h = 800;
+    QString error;
+    if (!updateConfigFile(dir, &configOriginalBytes, [=](auto& cfg) {
+            cfg.windowWidth = w; cfg.windowHeight = h; return true;
+        }, &error)) { launchErr="Не удалось сохранить размер окна: " + error; emit statusChanged(); }
+    else { GameConfig::read(configFile, &config, nullptr); configOriginalBytes=config.rawBytes(); }
 }
-QVariantList LauncherController::loadUiGeometry()const{QSettings s(QDir(dir).filePath("config/launcher.ini"),QSettings::IniFormat);return {s.value("window/width",1280),s.value("window/height",800)};}
+QVariantList LauncherController::loadUiGeometry()const{
+    const int width = validConfig && config.windowWidth() >= 320 && config.windowWidth() <= 16384
+        ? config.windowWidth() : 1280;
+    const int height = validConfig && config.windowHeight() >= 240 && config.windowHeight() <= 16384
+        ? config.windowHeight() : 800;
+    return {width, height};
+}
 void LauncherController::triggerGamepadAction(int a){
     if (!gameActive() && !suppressPadNavigation && !(captureActive && captureType == "pad"))
         emit gamepadAction(a);
@@ -738,18 +772,17 @@ bool LauncherController::savesMutationAllowed() {
     return false;
 }
 bool LauncherController::persistActiveCard(const QString& path) {
-    const QString settingsPath = QDir(dir).filePath("config/launcher.ini");
-    if (!QDir().mkpath(QFileInfo(settingsPath).absolutePath())) {
-        savesErrorText = QStringLiteral("Не удалось создать папку config.");
+    QString error;
+    const QString formattedPath = GameConfig::formatPath(dir, path);
+    if (!updateConfigFile(dir, &configOriginalBytes, [formattedPath](auto& cfg) {
+            cfg.activeCard = formattedPath.toUtf8().toStdString();
+            return true;
+        }, &error)) {
+        savesErrorText = QStringLiteral("Не удалось сохранить выбранную карту: ") + error;
         return false;
     }
-    QSettings settings(settingsPath, QSettings::IniFormat);
-    settings.setValue("saves/activeCard", GameConfig::formatPath(dir, path));
-    settings.sync();
-    if (settings.status() != QSettings::NoError) {
-        savesErrorText = QStringLiteral("Не удалось сохранить выбранную карту.");
-        return false;
-    }
+    GameConfig::read(configFile, &config, nullptr);
+    configOriginalBytes = config.rawBytes();
     return true;
 }
 void LauncherController::refreshSaves() {

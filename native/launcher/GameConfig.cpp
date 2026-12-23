@@ -1,97 +1,94 @@
 #include "GameConfig.h"
 
 #include <QDir>
-#include <QFile>
 #include <QFileInfo>
-#include <QSaveFile>
+#include <QFile>
 #include <algorithm>
+#include <filesystem>
 
 namespace launcher {
 namespace {
-QString clean(const QString& value) { return value; }
-
+std::filesystem::path fsPath(const QString& path) {
+#ifdef Q_OS_WIN
+    return std::filesystem::path(path.toStdWString());
+#else
+    const auto encoded = QFile::encodeName(path);
+    return std::filesystem::path(encoded.constData());
+#endif
+}
+QString qString(const std::string& value) {
+    return QString::fromUtf8(value.data(), static_cast<qsizetype>(value.size()));
+}
+std::string bytes(const QByteArray& value) {
+    return std::string(value.constData(), static_cast<std::size_t>(value.size()));
+}
+bool safePath(const QString& path) {
+    return !path.isEmpty() && !path.contains('\n') && !path.contains('\r') && !path.contains(QChar(0));
+}
+bool validUtf8Path(const std::string& value) {
+    const QString decoded = qString(value);
+    return safePath(decoded) && decoded.toUtf8() == QByteArray(value.data(), static_cast<qsizetype>(value.size()));
+}
 bool validHash(const QString& value) {
-    return value.size() == 64 &&
-           std::all_of(value.cbegin(), value.cend(), [](QChar c) {
-               return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-           });
+    return value.size() == 64 && std::all_of(value.cbegin(), value.cend(), [](QChar c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    });
+}
 }
 
-bool safePath(const QString& value) {
-    return !value.isEmpty() && !value.contains('\n') && !value.contains('\r') &&
-           !value.contains(QChar(0));
-}
+QString GameConfig::configPath(const QString& gameDir) {
+    return QDir(gameDir).filePath("config/Drakengard.ini");
 }
 
 bool GameConfig::read(const QString& file, GameConfig* out, QString* error) {
-    QFile input(file);
-    if (!input.open(QIODevice::ReadOnly)) {
-        if (error) *error = "Cannot open Drakengard.ini: " + input.errorString();
+    const QString gameDir = QFileInfo(file).fileName() == "Drakengard.ini" &&
+        QFileInfo(file).absolutePath().endsWith("/config")
+        ? QFileInfo(file).absolutePath() + "/.." : QFileInfo(file).absolutePath();
+    const QString normalizedDir = QDir::cleanPath(gameDir);
+    std::string detail;
+    if (!drakengard::config::ensureConfig(fsPath(normalizedDir), &detail)) {
+        if (error) *error = QString::fromStdString(detail);
         return false;
     }
-
-    const QByteArray bytes = input.readAll();
-    if (bytes.startsWith("\xef\xbb\xbf")) {
-        if (error) *error = "UTF-8 BOM is not supported in Drakengard.ini";
+    drakengard::config::DrakengardConfig parsed;
+    std::string raw;
+    if (!drakengard::config::loadConfig(fsPath(normalizedDir), &parsed, &raw, &detail)) {
+        if (error) *error = QString::fromStdString(detail);
         return false;
     }
-    const QString text = QString::fromUtf8(bytes);
-    if (text.toUtf8() != bytes) {
-        if (error) *error = "Drakengard.ini is not valid UTF-8";
+    const auto& f = parsed.firmware;
+    const QStringList paths{qString(f.bootElf), qString(f.iso), qString(f.bootPlan),
+                            qString(f.hardwareState), qString(f.bios), qString(f.mec)};
+    const QStringList hashes{qString(f.bootPlanSha256), qString(f.hardwareStateSha256),
+                             qString(f.biosSha256), qString(f.mecSha256)};
+    if (!drakengard::config::hasValidFirmwareShape(parsed) ||
+        std::any_of(paths.cbegin(), paths.cend(), [](const QString& path) { return !safePath(path); }) ||
+        !validUtf8Path(f.bootElf) || !validUtf8Path(f.iso) || !validUtf8Path(f.bootPlan) ||
+        !validUtf8Path(f.hardwareState) || !validUtf8Path(f.bios) || !validUtf8Path(f.mec) ||
+        std::any_of(hashes.cbegin(), hashes.cend(), [](const QString& hash) { return !validHash(hash); })) {
+        if (error) *error = "config/Drakengard.ini has an invalid firmware path or lowercase SHA-256";
         return false;
     }
-
     GameConfig config;
-    config.originalBytes = bytes;
-    int start = 0;
-    for (int i = 0; i < text.size(); ++i) {
-        if (text[i] == '\r' && (i + 1 == text.size() || text[i + 1] != '\n')) {
-            if (error) *error = "Lone CR is not supported in Drakengard.ini";
-            return false;
-        }
-        if (text[i] == '\n') {
-            const bool crlf = i > start && text[i - 1] == '\r';
-            config.lines.push_back(text.mid(start, i - start - (crlf ? 1 : 0)));
-            config.endings.push_back(crlf ? "\r\n" : "\n");
-            start = i + 1;
-        }
-    }
-    if (start < text.size() || text.isEmpty() || !text.endsWith('\n')) {
-        config.lines.push_back(text.mid(start));
-        config.endings.push_back({});
-    }
-
-    if (config.lines.size() < 10) {
-        if (error) *error = "Drakengard.ini must contain ten lines";
-        return false;
-    }
-    for (int i : {0, 1, 2, 4, 6, 8}) {
-        if (!safePath(config.lines[i])) {
-            if (error) *error = "Drakengard.ini has an empty or invalid path";
-            return false;
-        }
-    }
-    for (int i : {3, 5, 7, 9}) {
-        if (!validHash(config.lines[i])) {
-            if (error) *error = "Drakengard.ini has an invalid lowercase SHA-256";
-            return false;
-        }
-    }
+    config.value = std::move(parsed);
+    config.originalBytes = QByteArray(raw.data(), static_cast<qsizetype>(raw.size()));
+    config.gameDirectory = normalizedDir;
     config.initializedState = true;
-    *out = config;
+    *out = std::move(config);
     return true;
 }
 
-QString GameConfig::bootElf() const { return lines.value(0); }
-QString GameConfig::iso() const { return lines.value(1); }
-QString GameConfig::bootPlan() const { return lines.value(2); }
-QString GameConfig::bootPlanHash() const { return lines.value(3); }
-QString GameConfig::hardwareState() const { return lines.value(4); }
-QString GameConfig::hardwareHash() const { return lines.value(5); }
-QString GameConfig::bios() const { return lines.value(6); }
-QString GameConfig::biosHash() const { return lines.value(7); }
-QString GameConfig::mec() const { return lines.value(8); }
-QString GameConfig::mecHash() const { return lines.value(9); }
+QString GameConfig::bootElf() const { return qString(value.firmware.bootElf); }
+QString GameConfig::iso() const { return qString(value.firmware.iso); }
+QString GameConfig::bootPlan() const { return qString(value.firmware.bootPlan); }
+QString GameConfig::bootPlanHash() const { return qString(value.firmware.bootPlanSha256); }
+QString GameConfig::hardwareState() const { return qString(value.firmware.hardwareState); }
+QString GameConfig::hardwareHash() const { return qString(value.firmware.hardwareStateSha256); }
+QString GameConfig::bios() const { return qString(value.firmware.bios); }
+QString GameConfig::biosHash() const { return qString(value.firmware.biosSha256); }
+QString GameConfig::mec() const { return qString(value.firmware.mec); }
+QString GameConfig::mecHash() const { return qString(value.firmware.mecSha256); }
+QString GameConfig::activeCard() const { return qString(value.activeCard); }
 
 QString GameConfig::resolvePath(const QString& dir, const QString& path) {
     if (QDir::isAbsolutePath(path) || path.startsWith("//") ||
@@ -99,7 +96,6 @@ QString GameConfig::resolvePath(const QString& dir, const QString& path) {
         return QDir::cleanPath(path);
     return QDir::cleanPath(QDir(dir).absoluteFilePath(path));
 }
-
 QString GameConfig::formatPath(const QString& dir, const QString& path) {
     QString p = QDir::cleanPath(path).replace('\\', '/');
     QString d = QDir::cleanPath(dir).replace('\\', '/');
@@ -113,56 +109,31 @@ QString GameConfig::formatPath(const QString& dir, const QString& path) {
     }
     return QDir(d).relativeFilePath(p).replace('\\', '/');
 }
-
-bool GameConfig::writeVerified(const QString& file, const QString& isoPath,
-                               const QString& biosPath, const QString& biosSha,
-                               const QString& mecPath, const QString& mecSha,
+bool GameConfig::writeVerified(const QString& file, const QString& isoPath, const QString& biosPath,
+                               const QString& biosSha, const QString& mecPath, const QString& mecSha,
                                QString* error) const {
-    if (!initializedState || lines.size() < 10) {
-        if (error) *error = "Drakengard.ini was not loaded before saving";
+    if (!initializedState || !safePath(isoPath) || !safePath(biosPath) || !safePath(mecPath) ||
+        !validHash(biosSha) || !validHash(mecSha)) {
+        if (error) *error = "Invalid verified firmware paths or hashes";
         return false;
     }
-    if (!safePath(isoPath) || !safePath(biosPath) || !safePath(mecPath)) {
-        if (error) *error = "ISO, BIOS, and MEC paths must be non-empty and contain no line breaks or NUL";
-        return false;
-    }
-    if (!validHash(biosSha) || !validHash(mecSha)) {
-        if (error) *error = "Invalid verified hash";
-        return false;
-    }
-    QStringList updated = lines;
-    const QString dir = QFileInfo(file).absolutePath();
-    updated[1] = formatPath(dir, isoPath);
-    updated[6] = formatPath(dir, biosPath);
-    updated[7] = biosSha;
-    updated[8] = formatPath(dir, mecPath);
-    updated[9] = mecSha;
-    for (int i : {1, 6, 8}) {
-        if (!safePath(updated[i])) {
-            if (error) *error = "Formatted path is invalid";
-            return false;
-        }
-    }
-
-    {
-        QFile current(file);
-        if (!current.open(QIODevice::ReadOnly) || current.readAll() != originalBytes) {
-            if (error) *error = "Drakengard.ini is missing or changed since it was read";
-            return false;
-        }
-    }
-    QByteArray data;
-    for (qsizetype i = 0; i < updated.size(); ++i) {
-        data += updated[i].toUtf8();
-        if (i < endings.size()) data += endings[i];
-    }
-    QSaveFile output(file);
-    output.setDirectWriteFallback(false);
-    if (!output.open(QIODevice::WriteOnly) || output.write(data) != data.size() ||
-        !output.commit()) {
-        if (error) *error = output.errorString();
-        return false;
-    }
-    return true;
+    const QString gameDir = QFileInfo(file).absolutePath().endsWith("/config")
+        ? QFileInfo(file).absolutePath() + "/.." : QFileInfo(file).absolutePath();
+    const QString formattedIso = formatPath(QDir::cleanPath(gameDir), isoPath);
+    const QString formattedBios = formatPath(QDir::cleanPath(gameDir), biosPath);
+    const QString formattedMec = formatPath(QDir::cleanPath(gameDir), mecPath);
+    std::string raw;
+    std::string detail;
+    const bool ok = drakengard::config::updateConfig(fsPath(gameDirectory), bytes(originalBytes),
+        [&](drakengard::config::DrakengardConfig& updated) {
+            updated.firmware.iso = formattedIso.toUtf8().toStdString();
+            updated.firmware.bios = formattedBios.toUtf8().toStdString();
+            updated.firmware.biosSha256 = biosSha.toStdString();
+            updated.firmware.mec = formattedMec.toUtf8().toStdString();
+            updated.firmware.mecSha256 = mecSha.toStdString();
+            return true;
+        }, &raw, &detail);
+    if (!ok && error) *error = QString::fromStdString(detail);
+    return ok;
 }
 }

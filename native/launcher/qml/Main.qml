@@ -428,7 +428,7 @@ ApplicationWindow {
                             visible: !controller.configValid && window.currentPage !== "Сохранения"
                             Text {
                                 objectName: "configErrorText"
-                                text: "Установка неполная\n\n" + controller.configError + "\n\nПроверьте Drakengard.ini рядом с файлами игры."
+                                text: "Установка неполная\n\n" + controller.configError + "\n\nПроверьте config/Drakengard.ini рядом с файлами игры."
                                 color: "#d8cfc0"
                                 font.family: window.serif
                                 font.pixelSize: 18

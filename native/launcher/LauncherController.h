@@ -10,7 +10,6 @@
 #include <QByteArray>
 #include <QStringList>
 #include <QVariantList>
-#include <QSettings>
 
 class UiSmokeTest;
 
@@ -204,9 +203,9 @@ private:
     drakengard::ControlSettings controls = drakengard::ControlSettings::defaults();
     drakengard::ControlSettings savedControls = drakengard::ControlSettings::defaults();
     bool controlsDirtyState = false;
-    bool controlsFileExisted = false, controlsIOError = false, suppressPadNavigation = false;
+    bool controlsIOError = false, suppressPadNavigation = false;
     QString deferredPadToken;
-    QByteArray controlsOriginalBytes;
+    QByteArray configOriginalBytes;
     QString controlError, captureType, captureId;
     bool captureActive = false;
     int gameVolume = 5, lastNonZeroVolume = 5;

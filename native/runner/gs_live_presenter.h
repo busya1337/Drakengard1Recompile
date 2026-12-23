@@ -11,11 +11,11 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <memory>
 #include <string_view>
 
 namespace drakengard {
+namespace config { bool readActiveLiveScale(int* scale); }
 
 // Replay scaling is limited to the explicit CPU reference mode
 // because the primary compute backend already rasterizes the guest draws.
@@ -44,17 +44,13 @@ public:
     void beforeLatch() {
         activeRows = 0;
         if (!useGpuRaster() && !std::getenv("DRAKENGARD_GS_REPLAY_TICK") && ++checkTick % 5 == 0) {
-            std::ifstream file("gs-live-scale.txt");
-            if (!file.is_open()) file.open("../../gs-live-scale.txt");
-            if (file.is_open()) {
-                int newScale = 0;
-                if (file >> newScale && newScale >= 1 && newScale <= 4) {
-                    const int effectiveScale = (newScale == 1) ? 0 : newScale;
-                    if (effectiveScale != scale) {
-                        std::cerr << "[gs-live] dynamic scale changed from " << scale << "x to " << newScale << "x\n";
-                        release();
-                        scale = effectiveScale;
-                    }
+            int newScale = 0;
+            if (config::readActiveLiveScale(&newScale)) {
+                const int effectiveScale = (newScale == 1) ? 0 : newScale;
+                if (effectiveScale != scale) {
+                    std::cerr << "[gs-live] dynamic scale changed from " << scale << "x to " << newScale << "x\n";
+                    release();
+                    scale = effectiveScale;
                 }
             }
         }

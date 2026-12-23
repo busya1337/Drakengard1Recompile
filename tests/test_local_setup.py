@@ -11,6 +11,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import local_setup
+from config_ini import Ini
 import make_build_kit
 import offline_deps
 
@@ -42,6 +43,8 @@ class LocalSetupTests(unittest.TestCase):
         self.source = self.base / "source"
         (self.source / "config").mkdir(parents=True)
         (self.source / "config/profile.json").write_text(json.dumps(self.profile), encoding="utf-8")
+        (self.source / "config/Drakengard.ini").write_text(
+            (ROOT / "config/Drakengard.ini").read_text(encoding="utf-8"), encoding="utf-8")
         scripts = self.source / "scripts"
         scripts.mkdir()
         (scripts / "local_setup.py").write_text("pass\n", encoding="utf-8")
@@ -67,9 +70,7 @@ p.add_argument('--out',required=True)
 p.add_argument('--clang-bin')
 p.add_argument('iso')
 a=p.parse_args()
-out=Path(a.out); (out/'data').mkdir(parents=True)
-(out/'volume.txt').write_text('10')
-(out/'gs-live-scale.txt').write_text('1')
+out=Path(a.out); (out/'data').mkdir(parents=True); (out/'config').mkdir()
 runner=out/('Drakengard.exe' if os.name=='nt' else 'Drakengard')
 runner.write_bytes(b'runner'); runner.chmod(0o755)
 profile=json.loads((Path(__file__).resolve().parents[1]/'config/profile.json').read_text())
@@ -78,7 +79,12 @@ for name,key in [('boot-plan.bin','boot_plan'),('hardware-state.bin','hardware_s
  if os.environ.get('BAD_PACKAGE') and name=='boot-plan.bin': data=b'bad'
  (out/'data'/name).write_bytes(data)
 h=profile['sha256']
-(out/'Drakengard.ini').write_text('\\n'.join(['data/boot.elf','','',h['boot_plan'],'',h['hardware_state'],'',h['bios'],'',h['mec']])+'\\n')
+(out/'config/Drakengard.ini').write_text(
+ '[Config]\\nversion=1\\n[Firmware]\\nboot_elf=data/boot.elf\\niso='+a.iso+'\\n'
+ 'boot_plan=data/boot-plan.bin\\nboot_plan_sha256='+h['boot_plan']+'\\n'
+ 'hardware_state=data/hardware-state.bin\\nhardware_state_sha256='+h['hardware_state']+'\\n'
+ 'bios=data/Europe.bin\\nbios_sha256='+h['bios']+'\\n'
+ 'mec=data/Europe.mec\\nmec_sha256='+h['mec']+'\\n')
         """
         (scripts / "package_pal.py").write_text(package, encoding="utf-8")
         subprocess.run(["git", "init", "-q", str(self.source)], check=True)
@@ -137,6 +143,7 @@ h=profile['sha256']
         scripts.mkdir(parents=True)
         copied_setup = scripts / "local_setup.py"
         copied_setup.write_bytes((ROOT / "scripts/local_setup.py").read_bytes())
+        (scripts / "config_ini.py").write_bytes((ROOT / "scripts/config_ini.py").read_bytes())
         imports = self.base / "imports"
         imports.mkdir()
         (imports / "make_build_kit.py").write_text("", encoding="utf-8")
@@ -208,18 +215,31 @@ h=profile['sha256']
         (self.install / "saves").mkdir()
         (self.install / "saves/card.bin").write_bytes(b"save")
         (self.install / "config").mkdir()
-        (self.install / "config/launcher.ini").write_bytes(b"user config")
+        (self.install / "config/launcher.ini").write_text(
+            "[audio]\nlastVolume=88\n[window]\nwidth=1440\nheight=900\n"
+            "[saves]\nactiveCard=saves/custom.ps2\n", encoding="utf-8")
+        (self.install / "config/controls.ini").write_text(
+            "[controls]\nversion=1\nactive=custom\n[profile.custom]\ndevice=2\n", encoding="utf-8")
         (self.install / "volume.txt").write_text("77")
         (self.install / "gs-live-scale.txt").write_text("3")
+        (self.install / "config/extra.ini").write_text("keep")
         result, events = self.run_setup()
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertEqual([e["stage"] for e in events if e["event"] == "stage" and e["status"] == "started"],
                          ["verify-inputs", "workspace", "prepare", "translate", "build",
                           "package", "launcher", "validate", "activate"])
         self.assertEqual((self.install / "saves/card.bin").read_bytes(), b"save")
-        self.assertEqual((self.install / "config/launcher.ini").read_bytes(), b"user config")
-        self.assertEqual((self.install / "volume.txt").read_text(), "77")
-        self.assertEqual((self.install / "gs-live-scale.txt").read_text(), "3")
+        migrated = (self.install / "config/Drakengard.ini").read_text(encoding="utf-8")
+        self.assertIn("volume=77", migrated)
+        self.assertIn("last_volume=88", migrated)
+        self.assertIn("live_scale=3", migrated)
+        self.assertIn("window_width=1440", migrated)
+        self.assertIn("window_height=900", migrated)
+        self.assertIn("active_card=saves/custom.ps2", migrated)
+        self.assertIn("[Input.profile.custom]", migrated)
+        self.assertEqual((self.install / "config/extra.ini").read_text(), "keep")
+        for legacy in ("volume.txt", "gs-live-scale.txt", "config/launcher.ini", "config/controls.ini"):
+            self.assertFalse((self.install / legacy).exists())
         if (self.launcher / "lib/link.so").is_symlink():
             self.assertTrue((self.install / "lib/link.so").is_symlink())
         self.assertTrue(json.loads((self.workspace / "setup-state.json").read_text())["complete"])
@@ -231,6 +251,7 @@ h=profile['sha256']
         backups = list(self.base.glob("install.previous-*"))
         self.assertEqual(len(backups), 1)
         self.assertEqual((backups[0] / "saves/card.bin").read_bytes(), b"save")
+        self.assertTrue((backups[0] / "volume.txt").is_file())
         cache = self.workspace / "scripts/__pycache__"
         cache.mkdir()
         (cache / "junk.pyc").write_bytes(b"old bytecode")
@@ -256,6 +277,89 @@ h=profile['sha256']
         self.assertEqual((self.install / runner).read_bytes(), original)
         self.assertFalse((self.base / "workspace.setup.lock").exists())
         self.assertFalse((self.base / "install.setup.lock").exists())
+
+    def test_activation_preserves_unified_user_sections_but_refreshes_firmware(self):
+        staging = self.base / "staging"
+        (staging / "config").mkdir(parents=True)
+        new_ini = (ROOT / "config/Drakengard.ini").read_text(encoding="utf-8")
+        (staging / "config/Drakengard.ini").write_text(new_ini, encoding="utf-8")
+        old_ini = self.install / "config/Drakengard.ini"
+        old_ini.parent.mkdir(parents=True)
+        old_ini.write_text(
+            "[Config]\nversion=1\n[Firmware]\niso=old.iso\n"
+            "[Audio]\n; user note\nvolume=42\nlast_volume=91\n[Unknown]\nx=y\n",
+            encoding="utf-8")
+        state = self.base / "state.json"
+        state.write_text('{"complete":false}', encoding="utf-8")
+        local_setup._activate(staging, self.install, state)
+        result = (self.install / "config/Drakengard.ini").read_text(encoding="utf-8")
+        self.assertIn("iso=game.iso", result)
+        self.assertIn("; user note", result)
+        self.assertIn("volume=42", result)
+        self.assertIn("[Unknown]\nx=y", result)
+        self.assertNotIn("old.iso", result)
+
+    def test_legacy_volume_migrates_without_launcher_ini(self):
+        staging = self.base / "staging"
+        (staging / "config").mkdir(parents=True)
+        (staging / "config/Drakengard.ini").write_text(
+            (ROOT / "config/Drakengard.ini").read_text(), encoding="utf-8")
+        self.install.mkdir()
+        (self.install / "volume.txt").write_text(" 73 \n")
+        state = self.base / "state.json"
+        state.write_text('{"complete":false}', encoding="utf-8")
+        local_setup._activate(staging, self.install, state)
+        self.assertIn("volume=73", (self.install / "config/Drakengard.ini").read_text())
+
+    def test_invalid_multiline_legacy_values_are_ignored_and_cannot_inject(self):
+        ini = Ini((ROOT / "config/Drakengard.ini").read_text())
+        root = self.base
+        (root / "volume.txt").write_text("70\n[Firmware]\niso=evil\n")
+        (root / "gs-live-scale.txt").write_text("2 extra\n")
+        (root / "config").mkdir()
+        (root / "config/launcher.ini").write_text(
+            "[window]\nwidth=999999999\nheight=800\n[saves]\nactiveCard=x\n[Firmware]\niso=evil\n")
+        migrate = __import__("config_ini").migrate_legacy
+        migrate(ini, root)
+        ini.validate()
+        self.assertEqual(ini.get("Audio", "volume"), "5")
+        self.assertEqual(ini.get("Graphics", "live_scale"), "1")
+        self.assertEqual(ini.get("Launcher", "window_width"), "1280")
+        self.assertEqual(ini.get("Launcher", "window_height"), "800")
+        self.assertEqual(ini.get("Firmware", "iso"), "game.iso")
+
+    def test_final_merged_config_validation_prevents_activation(self):
+        staging = self.base / "staging"
+        (staging / "config").mkdir(parents=True)
+        (staging / "config/Drakengard.ini").write_text(
+            (ROOT / "config/Drakengard.ini").read_text(), encoding="utf-8")
+        self.install.mkdir()
+        (self.install / "config").mkdir()
+        (self.install / "config/Drakengard.ini").write_text(
+            "[Audio]\nvolume=101\n", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            local_setup._activate(staging, self.install, self.base / "state.json")
+        self.assertFalse((self.install / "config/Drakengard.ini").read_text().startswith("[Config]"))
+
+    def test_malformed_legacy_ini_aborts_activation_and_keeps_old_install(self):
+        self.install.mkdir()
+        (self.install / "config").mkdir()
+        (self.install / "config/controls.ini").write_text("[broken\n", encoding="utf-8")
+        (self.install / "sentinel").write_text("old install", encoding="utf-8")
+        result, _ = self.run_setup()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.install / "sentinel").read_text(), "old install")
+        self.assertEqual((self.install / "config/controls.ini").read_text(), "[broken\n")
+        self.assertFalse((self.install / "config/Drakengard.ini").exists())
+        self.assertFalse(list(self.base.glob(".install.staging-*")))
+
+    def test_ini_parser_matches_strict_syntax_and_last_duplicate_wins(self):
+        ini = Ini("[Audio]\nvolume=3\nvolume=4\n; comment\n# comment\n")
+        self.assertEqual(ini.get("Audio", "volume"), "4")
+        for text in ("\ufeff[Audio]\nvolume=5\n", "[Audio]\nvolume:5\n",
+                     "[Audio]\nvolume=5\nbad line\n", "[Audio\nvolume=5\n"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                Ini(text)
 
     def test_tampered_cached_dependency_sources_are_refused_before_stages(self):
         for dependency in ("tools/ps2recomp", "deps/raylib"):
