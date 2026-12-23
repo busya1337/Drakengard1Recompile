@@ -21,6 +21,8 @@ def digest(data):
 
 class LocalSetupTests(unittest.TestCase):
     def setUp(self):
+        self.target = local_setup._host_target()
+        self.windows = self.target == "windows-x64"
         self.temp = tempfile.TemporaryDirectory()
         self.base = Path(self.temp.name)
         self.data = {
@@ -48,7 +50,8 @@ class LocalSetupTests(unittest.TestCase):
         (scripts / "translate_pal.py").write_text(
             "from pathlib import Path\n"
             "import sys\n"
-            "recompiler = Path('build/linux/ps2recomp-tools/ps2xRecomp/ps2_recomp')\n"
+            "recompiler = Path('build/ps2recomp-tools/ps2xRecomp/ps2_recomp.exe' if "
+            "sys.platform == 'win32' else 'build/linux/ps2recomp-tools/ps2xRecomp/ps2_recomp')\n"
             "if not recompiler.is_file() or recompiler.read_bytes() != b'recompiler': sys.exit(1)\n"
             "Path('translate-sentinel').write_text('ok')\n", encoding="utf-8")
         (scripts / "build_pal.py").write_text(
@@ -61,12 +64,14 @@ class LocalSetupTests(unittest.TestCase):
 from pathlib import Path
 p=argparse.ArgumentParser()
 p.add_argument('--out',required=True)
+p.add_argument('--clang-bin')
 p.add_argument('iso')
 a=p.parse_args()
 out=Path(a.out); (out/'data').mkdir(parents=True)
 (out/'volume.txt').write_text('10')
 (out/'gs-live-scale.txt').write_text('1')
-(out/'Drakengard').write_bytes(b'runner'); (out/'Drakengard').chmod(0o755)
+runner=out/('Drakengard.exe' if os.name=='nt' else 'Drakengard')
+runner.write_bytes(b'runner'); runner.chmod(0o755)
 profile=json.loads((Path(__file__).resolve().parents[1]/'config/profile.json').read_text())
 for name,key in [('boot-plan.bin','boot_plan'),('hardware-state.bin','hardware_state'),('Europe.bin','bios'),('Europe.mec','mec')]:
  data=({'boot-plan.bin':b'boot plan','hardware-state.bin':b'hardware state','Europe.bin':b'fake bios','Europe.mec':b'mec'}[name])
@@ -90,22 +95,34 @@ h=profile['sha256']
         (self.raylib / "CMakeLists.txt").write_text("project(fake)\n", encoding="utf-8")
         self.launcher = self.base / "launcher"
         (self.launcher / "lib").mkdir(parents=True)
-        launcher_bin = self.launcher / "DrakengardLauncher"
+        launcher_bin = self.launcher / ("DrakengardLauncher.exe" if self.windows else "DrakengardLauncher")
         launcher_bin.write_bytes(b"launcher")
         launcher_bin.chmod(0o755)
         (self.launcher / "lib/libX.so").write_bytes(b"lib")
-        (self.launcher / "lib/link.so").symlink_to("libX.so")
-        self.recompiler = self.base / "recompiler"
+        try:
+            (self.launcher / "lib/link.so").symlink_to("libX.so")
+        except OSError:
+            pass
+        self.recompiler = self.base / ("recompiler.exe" if self.windows else "recompiler")
         self.recompiler.write_bytes(b"recompiler")
+        self.ffmpeg = None
+        if self.windows:
+            self.ffmpeg = self.base / "ffmpeg"
+            (self.ffmpeg / "include").mkdir(parents=True)
+            (self.ffmpeg / "bin").mkdir()
+            (self.ffmpeg / "bin/avcodec.lib").write_bytes(b"ffmpeg")
         self.kit = self.base / "kit"
         with mock.patch.object(make_build_kit, "_check_ps2recomp"):
-            make_build_kit.create_kit(self.kit, "linux-x64", self.recompiler, self.raylib,
-                                      self.launcher, self.ps2, source_root=self.source)
+            make_build_kit.create_kit(self.kit, self.target, self.recompiler, self.raylib,
+                                      self.launcher, self.ps2, self.ffmpeg, source_root=self.source)
         self.iso = self._input("iso")
         self.bios = self._input("bios")
         self.mec = self._input("mec")
         self.install = self.base / "install"
         self.workspace = self.base / "workspace"
+        self.tools = self.base / "tools"
+        self.tools.mkdir()
+        (self.tools / ("clang++.exe" if self.windows else "clang++")).write_text("")
 
     def tearDown(self):
         self.temp.cleanup()
@@ -119,8 +136,9 @@ h=profile['sha256']
         command = [sys.executable, str(ROOT / "scripts/local_setup.py"), "--kit", str(self.kit),
                    "--iso", str(self.iso), "--bios", str(self.bios), "--mec", str(self.mec),
                    "--install-dir", str(self.install), "--workspace", str(self.workspace), *map(str, extra)]
-        result = subprocess.run(command, cwd=ROOT, text=True, capture_output=True,
-                                env={**os.environ, **(env or {})})
+        process_env = {**os.environ, **(env or {})}
+        process_env["PATH"] = str(self.tools) + os.pathsep + process_env.get("PATH", "")
+        result = subprocess.run(command, cwd=ROOT, text=True, capture_output=True, env=process_env)
         events = [json.loads(line) for line in result.stdout.splitlines()]
         return result, events
 
@@ -141,16 +159,21 @@ h=profile['sha256']
             local_setup.verify_inputs(profile, directory, self.bios, self.mec)
         if hasattr(os, "symlink"):
             alias = self.base / "iso-link"
-            alias.symlink_to(self.iso)
-            with self.assertRaises(local_setup.SetupError):
-                local_setup.verify_inputs(profile, alias, self.bios, self.mec)
-            old_cwd = Path.cwd()
             try:
-                os.chdir(self.base)
-                with self.assertRaises(local_setup.SetupError):
-                    local_setup.verify_inputs(profile, Path("iso-link"), self.bios, self.mec)
-            finally:
-                os.chdir(old_cwd)
+                alias.symlink_to(self.iso)
+            except OSError:
+                alias = None
+            if alias is not None:
+                with self.subTest(symlink="absolute"):
+                    with self.assertRaises(local_setup.SetupError):
+                        local_setup.verify_inputs(profile, alias, self.bios, self.mec)
+                old_cwd = Path.cwd()
+                try:
+                    os.chdir(self.base)
+                    with self.assertRaises(local_setup.SetupError):
+                        local_setup.verify_inputs(profile, Path("iso-link"), self.bios, self.mec)
+                finally:
+                    os.chdir(old_cwd)
         self.iso.write_bytes(b"")
         result, events = self.run_setup()
         self.assertNotEqual(result.returncode, 0)
@@ -176,7 +199,8 @@ h=profile['sha256']
         self.assertEqual((self.install / "config/launcher.ini").read_bytes(), b"user config")
         self.assertEqual((self.install / "volume.txt").read_text(), "77")
         self.assertEqual((self.install / "gs-live-scale.txt").read_text(), "3")
-        self.assertTrue((self.install / "lib/link.so").is_symlink())
+        if (self.launcher / "lib/link.so").is_symlink():
+            self.assertTrue((self.install / "lib/link.so").is_symlink())
         self.assertTrue(json.loads((self.workspace / "setup-state.json").read_text())["complete"])
         self.assertTrue((self.workspace / "translate-sentinel").is_file())
         self.assertEqual((self.workspace / "bytecode-env-sentinel").read_text(), "ok")
@@ -201,13 +225,14 @@ h=profile['sha256']
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         cached = self.workspace / "scripts/translate_pal.py"
         cached.write_text("raise RuntimeError('must not run')\n", encoding="utf-8")
-        original = (self.install / "Drakengard").read_bytes()
+        runner = "Drakengard.exe" if self.windows else "Drakengard"
+        original = (self.install / runner).read_bytes()
         result, events = self.run_setup()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("workspace source changed/does not match cache key", result.stdout)
         self.assertEqual([e["stage"] for e in events if e["event"] == "stage" and e["status"] == "started"],
                          ["verify-inputs", "workspace"])
-        self.assertEqual((self.install / "Drakengard").read_bytes(), original)
+        self.assertEqual((self.install / runner).read_bytes(), original)
         self.assertFalse((self.base / "workspace.setup.lock").exists())
         self.assertFalse((self.base / "install.setup.lock").exists())
 
