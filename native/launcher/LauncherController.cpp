@@ -183,17 +183,32 @@ void LauncherController::showCheckingRows() {
         fileRows.push_back(QVariantMap{{"name",names[i]},{"path",paths[i]},{"state","checking"},{"message","Проверка…"}});
 }
 void LauncherController::applyVerification(const VerificationResult& result) {
+    const bool primaryOk = result.files.size() > 3 &&
+        result.files[0].state == FileState::Ok && result.files[1].state == FileState::Ok &&
+        result.files[3].state == FileState::Ok;
     if (result.ready) logEvent("Verification complete: ready");
     else {
         QStringList failures;
-        for (const auto& file : result.files) if (file.state != FileState::Ok)
-            failures << QString("%1 (%2): %3").arg(file.name, file.path, file.message);
+        for (const int index : {0, 1, 3, 8}) {
+            if (index < result.files.size() && result.files[index].state != FileState::Ok) {
+                const auto& file = result.files[index];
+                failures << QString("%1 (%2): %3").arg(file.name, file.path, file.message);
+            }
+        }
+        if (primaryOk) {
+            for (const int index : {2, 4, 5, 6, 7, 9}) {
+                if (index < result.files.size() && result.files[index].state != FileState::Ok) {
+                    const auto& file = result.files[index];
+                    failures << QString("%1 (%2): %3").arg(file.name, file.path, file.message);
+                }
+            }
+        }
         logEvent("Verification complete: " + failures.join("; "));
     }
     verified = result;
     if (!result.ready) isDirty = true;
     verificationMessageText.clear();
-    if (!result.ready) {
+    if (!result.ready && primaryOk) {
         QStringList details;
         for (const int index : {2, 4, 5, 6, 7, 9}) {
             if (index >= result.files.size() || result.files[index].state == FileState::Ok) continue;

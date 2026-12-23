@@ -18,6 +18,13 @@
 
 namespace {
 QStringList qmlProblems;
+struct ScopedEnvironment {
+    QByteArray key, oldValue;
+    bool existed;
+    ScopedEnvironment(const char* name, const char* value)
+        : key(name), oldValue(qgetenv(name)), existed(qEnvironmentVariableIsSet(name)) { qputenv(key, value); }
+    ~ScopedEnvironment() { if (existed) qputenv(key, oldValue); else qunsetenv(key); }
+};
 void messageHandler(QtMsgType type, const QMessageLogContext&, const QString& message) {
     // QtQuick.Dialogs' offscreen FolderListModel warning is internal to Qt, not launcher QML.
     if (type == QtWarningMsg &&
@@ -1026,6 +1033,21 @@ private slots:
         engine.rootObjects().clear();
         QVERIFY(qmlProblems.isEmpty());
     }
+    void incompletePrimaryVerificationHidesDerivedDiagnostics() {
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.badIso, f.badBios, f.mec));
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 5000);
+        QVERIFY(!controller.ready());
+        QVERIFY(controller.verificationMessage().isEmpty());
+        QFile log(f.root + "/logs/launcher.log");
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        const QString text = QString::fromUtf8(log.readAll());
+        QVERIFY(!text.contains("MEC"));
+        QVERIFY(!text.contains("boot-plan.bin"));
+        QVERIFY(!text.contains("hardware-state.bin"));
+    }
     void missingGeneratableHardwareStateIsRecreatedAndEnablesPlay() {
         Fixture f;
         QVERIFY(f.create());
@@ -1196,11 +1218,12 @@ private slots:
         QCOMPARE(controller.backupEntries().size(),2);
     }
     void gamepadIsSuppressedUntilStubProcessFinishes() {
+        ScopedEnvironment debugTab("DRAKENGARD_DEBUG_TAB", "1");
         Fixture f;
         QVERIFY(f.create());
         QVERIFY(f.install(f.iso, f.bios, f.mec));
         const QString stub = f.root+"/Drakengard";
-        QVERIFY(writeFile(stub, "#!/bin/sh\nsleep 0.2\nexit 7\n"));
+        QVERIFY(writeFile(stub, "#!/bin/sh\nsleep 0.4\nexit 7\n"));
         QVERIFY(QFile::setPermissions(stub, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         launcher::LauncherController controller(f.root, f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
@@ -1238,8 +1261,22 @@ private slots:
         QCOMPARE(controller.isoPath(), originalIso);
         QCOMPARE(controller.biosPath(), originalBios);
         QCOMPARE(controller.mecPath(), originalMec);
-        QVERIFY(!root->findChild<QObject*>("mainInteractive")->property("enabled").toBool());
-        QVERIFY(!root->findChild<QObject*>("bottomBar")->property("enabled").toBool());
+        QVERIFY(root->findChild<QObject*>("mainInteractive")->property("enabled").toBool());
+        QVERIFY(root->findChild<QObject*>("bottomBar")->property("enabled").toBool());
+        root->setProperty("focusZone", 0);
+        root->setProperty("navIndex", 0);
+        QVERIFY(QMetaObject::invokeMethod(root, "handleGamepadAction", Q_ARG(QVariant, 1)));
+        QCOMPARE(root->property("navIndex").toInt(), 1);
+        QVERIFY(QMetaObject::invokeMethod(root, "handleGamepadAction", Q_ARG(QVariant, 4)));
+        QCOMPARE(root->property("currentPage").toString(), QString("Файлы игры"));
+        QVERIFY(!root->findChild<QObject*>("verifyButton")->property("enabled").toBool());
+        root->setProperty("focusZone", 0);
+        root->setProperty("navIndex", 7);
+        QVERIFY(QMetaObject::invokeMethod(root, "handleGamepadAction", Q_ARG(QVariant, 1)));
+        QVERIFY(QMetaObject::invokeMethod(root, "handleGamepadAction", Q_ARG(QVariant, 4)));
+        QCOMPARE(root->property("currentPage").toString(), QString("Debug"));
+        QVERIFY(root->findChild<QObject*>("debugPage")->property("enabled").toBool());
+        QVERIFY(root->findChild<QObject*>("debugLogView")->property("enabled").toBool());
         controller.setVolume(35);
         QCOMPARE(controller.volume(), 5);
         QVERIFY(!controller.audioError().isEmpty());

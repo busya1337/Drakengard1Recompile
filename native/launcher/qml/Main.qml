@@ -228,7 +228,14 @@ ApplicationWindow {
         else if (controller.ready && (!controller.dirty || controller.saveConfig())) closeSetupWizard()
     }
     function handleGamepadAction(action) {
-        if (controller.gameActive) return
+        if (controller.gameActive) {
+            if (focusZone === 0) {
+                if (action === 0) navIndex = (navIndex + pages.length - 1) % pages.length
+                else if (action === 1) navIndex = (navIndex + 1) % pages.length
+                else if (action === 3 || action === 4) activateSidebar()
+            } else if (action === 2 || action === 5) focusZone = 0
+            return
+        }
         if (confirmOpen) {
             if (action===0||action===2) confirmIndex=0
             else if (action===1||action===3) confirmIndex=1
@@ -361,7 +368,7 @@ ApplicationWindow {
         spacing: 0
         RowLayout {
             objectName: "mainInteractive"
-            enabled: !(window.wizardOpen || window.confirmOpen || controller.browserOpen || controller.capturing || controller.gameActive)
+            enabled: !(window.wizardOpen || window.confirmOpen || controller.browserOpen || controller.capturing)
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
@@ -420,6 +427,7 @@ ApplicationWindow {
                         ColumnLayout {
                             anchors.fill: parent
                             spacing: 13
+                            enabled: !controller.gameActive
                             visible: !controller.configValid && window.currentPage !== "Сохранения" && window.currentPage !== "Debug"
                             Text {
                                 objectName: "configErrorText"
@@ -434,6 +442,7 @@ ApplicationWindow {
                         ColumnLayout {
                             anchors.fill: parent
                             spacing: 13
+                            enabled: !controller.gameActive
                             visible: controller.configValid && window.currentPage === "Главная"
                             Text {
                                 text: controller.ready ? "Профиль PAL RU SLES-52322 1.01 готов к запуску."
@@ -480,6 +489,7 @@ ApplicationWindow {
                         ColumnLayout {
                             anchors.fill: parent
                             spacing: 10
+                            enabled: !controller.gameActive
                             visible: controller.configValid && window.currentPage === "Файлы игры"
                             Repeater {
                                 id: filePathsRepeater
@@ -530,6 +540,7 @@ ApplicationWindow {
                         }
                         ColumnLayout {
                             anchors.fill: parent
+                            enabled: !controller.gameActive
                             visible: controller.configValid && window.currentPage === "Управление"
                             spacing: 8
                             Text { text: "Профиль " + controller.activeControlProfile + " · устройство " + (controller.controlDevice + 1); color: "#e0c47e"; font.pixelSize: 16 }
@@ -790,7 +801,7 @@ ApplicationWindow {
                             }
                         }
                         ColumnLayout {
-                            anchors.fill: parent; visible: controller.configValid && window.currentPage === "Звук"; spacing: 18
+                            anchors.fill: parent; enabled: !controller.gameActive; visible: controller.configValid && window.currentPage === "Звук"; spacing: 18
                             Text { text: "Громкость игры · " + controller.volume + "%"; color:"#e0c47e"; font.pixelSize:22 }
                             Rectangle { Layout.fillWidth:true; height:22; color:"#1a1011";border.color:"#806343"; Rectangle { width:parent.width*controller.volume/100;height:parent.height;color:"#94784a" } }
                             RowLayout {
@@ -803,6 +814,7 @@ ApplicationWindow {
                         }
                         ColumnLayout {
                             anchors.fill:parent; visible:controller.configValid&&window.currentPage==="Графика"; spacing:8
+                            enabled: !controller.gameActive
                             Text { text:"Пункты станут доступны после поддержки движком."; color:"#a99e8e" }
                             Repeater {
                                 objectName:"graphicsOptions"
@@ -812,6 +824,7 @@ ApplicationWindow {
                         }
                         ColumnLayout {
                             anchors.fill:parent
+                            enabled: !controller.gameActive
                             visible: controller.configValid && ["Модификации","О проекте"].indexOf(window.currentPage)>=0
                             Text {
                                 text: window.currentPage === "Модификации" ? "Поддержка модификаций будет отдельным обновлением."
@@ -822,6 +835,7 @@ ApplicationWindow {
                         SavesPage {
                             id: savesPage
                             anchors.fill: parent
+                            enabled: !controller.gameActive
                             visible: window.currentPage === "Сохранения"
                             onConfirmRequested: function(actionName,id,name) {
                                 window.confirmAction=actionName
@@ -858,7 +872,7 @@ ApplicationWindow {
         }
         GPanel {
             objectName: "bottomBar"
-            enabled: !(window.wizardOpen || controller.browserOpen || controller.capturing || controller.gameActive)
+            enabled: !(window.wizardOpen || controller.browserOpen || controller.capturing)
             Layout.fillWidth: true
             Layout.preferredHeight: window.bigPicture ? 84 : 72
             RowLayout {
