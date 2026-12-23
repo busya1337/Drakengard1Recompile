@@ -44,6 +44,12 @@ bool writeValidCard(const QString& path, char tail = 'a') {
     image.replace(0, signature.size(), signature);
     return writeFile(path, image);
 }
+QByteArray hardwareSeed() {
+    QByteArray data("D1HW001\0", 8);
+    for (quint32 value : {2u, 0x1F801450u, 1u, 0x1F801578u, 1u})
+        for (int i = 0; i < 4; ++i) data.append(char(value >> (i * 8)));
+    return data;
+}
 struct Fixture {
     QTemporaryDir temp;
     QString root, iso, badIso, bios, badBios, mec, badMec, elf, boot, hardware, subDir;
@@ -70,7 +76,7 @@ struct Fixture {
             !writeFile(badMec, "wrong MEC") ||
             !writeFile(elf, "boot elf fixture") ||
             !writeFile(boot, "boot plan fixture") ||
-            !writeFile(hardware, "hardware fixture") ||
+            !writeFile(hardware, hardwareSeed()) ||
             !writeFile(root + "/Образ игры/Альфа.iso", "another ISO fixture") ||
             !writeFile(subDir + "/выбор.iso", "browser ISO fixture")) return false;
         expected = {hash(elf), hash(iso), hash(bios), hash(boot), hash(hardware), hash(mec)};
@@ -999,6 +1005,7 @@ private slots:
         QVERIFY(controller.verificationMessage().contains("boot-plan.bin"));
         QVERIFY(controller.verificationMessage().contains("data/boot-plan.bin"));
         QVERIFY(controller.verificationMessage().contains("Файл не найден."));
+        QVERIFY(controller.verificationMessage().contains("Генерация boot-plan.bin не выполнена"));
 
         QQmlApplicationEngine engine;
         qmlProblems.clear();
@@ -1016,6 +1023,24 @@ private slots:
         controller.verifyNow();
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
         QVERIFY(controller.verificationMessage().isEmpty());
+        engine.rootObjects().clear();
+        QVERIFY(qmlProblems.isEmpty());
+    }
+    void missingGeneratableHardwareStateIsRecreatedAndEnablesPlay() {
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        QVERIFY(QFile::remove(f.hardware));
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QCOMPARE(hash(f.hardware), f.expected.hardwareState);
+        QVERIFY(controller.verificationMessage().isEmpty());
+        QQmlApplicationEngine engine;
+        qmlProblems.clear();
+        auto* root = loadUi(engine, controller);
+        QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
+        auto* play = root->findChild<QObject*>("playButton");
+        QVERIFY(play && play->property("enabled").toBool());
         engine.rootObjects().clear();
         QVERIFY(qmlProblems.isEmpty());
     }

@@ -18,6 +18,96 @@ QString writeHashFile(const QString& path, const QByteArray& bytes) {
     file.close();
     return sha256File(path);
 }
+void put16(QByteArray& data, quint16 value) {
+    data.append(char(value)); data.append(char(value >> 8));
+}
+void put32(QByteArray& data, quint32 value) {
+    for (int i = 0; i < 4; ++i) data.append(char(value >> (i * 8)));
+}
+struct RomFile { QByteArray name, data; quint16 version = 0; };
+QByteArray syntheticRomfs(qsizetype tableOffset, const QList<RomFile>& files) {
+    struct Item { QByteArray name, data; quint16 version; };
+    QList<Item> items{{"RESET", QByteArray(tableOffset, 'R'), 0}, {"ROMDIR", {}, 0},
+                      {"EXTINFO", {}, 0}};
+    for (const auto& file : files) items.push_back({file.name, file.data, file.version});
+    QByteArray ext;
+    for (int i = 0; i < items.size(); ++i) {
+        if (i >= 3 && items[i].version) {
+            put16(ext, items[i].version); ext.append('\0'); ext.append(char(2));
+        }
+    }
+    items[1].data = QByteArray((items.size() + 1) * 16, '\0');
+    items[2].data = ext;
+    QByteArray table;
+    for (int i = 0; i < items.size(); ++i) {
+        const auto& item = items[i];
+        table.append(item.name.leftJustified(10, '\0'));
+        const quint16 extSize = i >= 3 && item.version ? 4 : 0;
+        put16(table, extSize);
+        put32(table, item.data.size());
+    }
+    table.append(QByteArray(16, '\0'));
+    items[1].data = table;
+    QByteArray image;
+    for (auto& item : items) {
+        image.append(item.data);
+        while (image.size() % 16) image.append('\0');
+    }
+    return image;
+}
+QByteArray syntheticElfModule() {
+    QByteArray elf(52, '\0');
+    elf.replace(0, 7, QByteArray("\x7f" "ELF\x01\x01\x01", 7));
+    elf[18] = 8; // EM_MIPS
+    elf[20] = 1; // EV_CURRENT
+    return elf;
+}
+QByteArray hardwareSeed() {
+    QByteArray data("D1HW001\0", 8);
+    for (quint32 value : {2u, 0x1F801450u, 1u, 0x1F801578u, 1u}) put32(data, value);
+    return data;
+}
+struct DerivedFixture {
+    QTemporaryDir temp;
+    QString root, iso, bios, elf, mec, boot, hardware;
+    QByteArray biosBytes, isoBytes, bootBytes, hardwareBytes, mecBytes;
+    ExpectedHashes expected;
+    bool create() {
+        root = temp.path();
+        QDir().mkpath(root + "/data");
+        iso = root + "/disc.iso"; bios = root + "/bios.bin"; elf = root + "/data/boot.elf";
+        mec = root + "/data/Europe.mec"; boot = root + "/data/boot-plan.bin";
+        hardware = root + "/data/hardware-state.bin";
+        const QByteArray module = syntheticElfModule();
+        const QByteArray config = "@8000\nSYSMEM\nLOADCORE\n";
+        biosBytes = syntheticRomfs(0x2740, {{"ROMVER", "0200E-test"},
+            {"IOPBTCONF", config}, {"SYSMEM", module, 3}, {"LOADCORE", module, 2}});
+        const QByteArray updateRomfs = syntheticRomfs(0, {{"IOPBTCONF", config}});
+        QByteArray update(269889, '\0');
+        update.replace(0, updateRomfs.size(), updateRomfs);
+        isoBytes = QByteArray(2704 * 2048 + update.size(), 'i');
+        isoBytes.replace(2704 * 2048, update.size(), update);
+        mecBytes = QByteArray("\x03\x06\x02\x00", 4);
+        hardwareBytes = hardwareSeed();
+        bootBytes = QByteArray("D1IOP01\0", 8);
+        put32(bootBytes, 0x8000); put32(bootBytes, 2);
+        for (const QByteArray& name : {QByteArray("SYSMEM"), QByteArray("LOADCORE")}) {
+            bootBytes.append(name.leftJustified(10, '\0'));
+            put16(bootBytes, 0); put32(bootBytes, module.size()); bootBytes.append(module);
+        }
+        expected.iso = writeHashFile(iso, isoBytes);
+        expected.bios = writeHashFile(bios, biosBytes);
+        expected.elf = writeHashFile(elf, "elf");
+        expected.bootPlan = QString::fromLatin1(QCryptographicHash::hash(bootBytes, QCryptographicHash::Sha256).toHex());
+        expected.hardwareState = QString::fromLatin1(QCryptographicHash::hash(hardwareBytes, QCryptographicHash::Sha256).toHex());
+        expected.mec = QString::fromLatin1(QCryptographicHash::hash(mecBytes, QCryptographicHash::Sha256).toHex());
+        return expected.complete();
+    }
+    VerificationInputs inputs() const {
+        return {iso, bios, mec, elf, boot, hardware, expected.bootPlan, expected.hardwareState,
+                expected.bios, expected.mec, true, root};
+    }
+};
 QByteArray syntheticElf() {
     QByteArray elf(4873284, 's');
     elf.replace(0, 7, QByteArray("\x7f" "ELF\x01\x01\x01", 7));
@@ -33,6 +123,52 @@ bool writeIsoWithElf(const QString& path, const QByteArray& elf) {
 class VerificationTest : public QObject {
     Q_OBJECT
 private slots:
+    void generatesAndRepairsVerifiedDerivedFiles() {
+        DerivedFixture fixture;
+        QVERIFY(fixture.create());
+        auto inputs = fixture.inputs();
+        auto result = verifyAndExtract(fixture.expected, inputs);
+        QVERIFY2(result.ready, qPrintable(result.files[4].message));
+        QCOMPARE(result.files[2].state, FileState::Ok);
+        QCOMPARE(result.files[4].state, FileState::Ok);
+        QCOMPARE(result.files[5].state, FileState::Ok);
+        QCOMPARE(sha256File(fixture.mec), fixture.expected.mec);
+        QCOMPARE(sha256File(fixture.boot), fixture.expected.bootPlan);
+        QCOMPARE(sha256File(fixture.hardware), fixture.expected.hardwareState);
+        QFile planFile(fixture.boot);
+        QVERIFY(planFile.open(QIODevice::ReadOnly));
+        QCOMPARE(planFile.readAll(), fixture.bootBytes);
+
+        QVERIFY(writeHashFile(fixture.mec, "wrong mec").size() == 64);
+        QVERIFY(writeHashFile(fixture.boot, "wrong plan").size() == 64);
+        QVERIFY(writeHashFile(fixture.hardware, "wrong hardware").size() == 64);
+        inputs.bootPlanHash = QString(64, '0');
+        QVERIFY(QFile::remove(fixture.boot));
+        result = verifyAndExtract(fixture.expected, inputs);
+        QVERIFY(!result.ready);
+        QCOMPARE(result.files[4].state, FileState::Ok);
+        QCOMPARE(result.files[6].state, FileState::Mismatch);
+        QCOMPARE(sha256File(fixture.boot), fixture.expected.bootPlan);
+        inputs.bootPlanHash = fixture.expected.bootPlan;
+        result = verifyAndExtract(fixture.expected, inputs);
+        QVERIFY(result.ready);
+        QCOMPARE(sha256File(fixture.mec), fixture.expected.mec);
+        QCOMPARE(sha256File(fixture.boot), fixture.expected.bootPlan);
+        QCOMPARE(sha256File(fixture.hardware), fixture.expected.hardwareState);
+    }
+
+    void derivedGenerationRejectsNonCanonicalDestination() {
+        DerivedFixture fixture;
+        QVERIFY(fixture.create());
+        auto inputs = fixture.inputs();
+        inputs.bootPlan = fixture.root + "/outside/boot-plan.bin";
+        const auto result = verifyAndExtract(fixture.expected, inputs);
+        QVERIFY(!result.ready);
+        QVERIFY(result.files[4].message.contains("data/boot-plan.bin"));
+        QVERIFY(!QFileInfo::exists(inputs.bootPlan));
+        QVERIFY(!QFileInfo::exists(fixture.root + "/data/boot-plan.bin"));
+    }
+
     void configuredPathsAndHashes() {
         QTemporaryDir dir;
         const QString root = dir.path();
