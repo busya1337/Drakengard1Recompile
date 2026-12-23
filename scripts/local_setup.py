@@ -202,7 +202,9 @@ def _prepare_workspace(workspace, key, target, profile, profile_hash, kit, sourc
         if ffmpeg:
             make_build_kit.copy_tree(ffmpeg, workspace / "deps/ffmpeg",
                                      _tree_exclude(".git", "__pycache__"))
-            patch_offline_ffmpeg(workspace / "tools/ps2recomp")
+            runtime_cmake = workspace / "tools/ps2recomp/ps2xRuntime/CMakeLists.txt"
+            if target == "windows-x64" and runtime_cmake.is_file():
+                patch_offline_ffmpeg(workspace / "tools/ps2recomp")
         state = {"key": key, "complete": False, "target": target,
                  "profile": PROFILE, "install": str(profile["install"]),
                  "source_digest": _source_digest(workspace)}

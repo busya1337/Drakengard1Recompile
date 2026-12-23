@@ -257,7 +257,7 @@ h=profile['sha256']
         cmake = ps2recomp / "ps2xRuntime/CMakeLists.txt"
         cmake.parent.mkdir(parents=True)
         cmake.write_text(offline_deps._ORIGINAL, encoding="utf-8")
-        ffmpeg = self.base / "ffmpeg"
+        ffmpeg = self.base / "patch-ffmpeg"
         ffmpeg.mkdir()
         profile = local_setup.load_profile(self.source / "config/profile.json")
         profile.update(install=str(self.base / "install"), manifest=make_build_kit.verify_kit(self.kit))
