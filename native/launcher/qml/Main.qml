@@ -453,6 +453,26 @@ ApplicationWindow {
                                 wrapMode: Text.WordWrap
                                 Layout.fillWidth: true
                             }
+                            ColumnLayout {
+                                objectName: "buildProgressBar"
+                                visible: controller.buildActive
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    height: 12
+                                    radius: 5
+                                    color: "#261719"
+                                    border.color: "#806343"
+                                    Rectangle {
+                                        height: parent.height
+                                        width: parent.width * controller.buildProgress / 100
+                                        radius: parent.radius
+                                        color: "#b58b4b"
+                                    }
+                                }
+                                Text { text: controller.buildProgress + "%"; color: "#d8cfc0"; font.pixelSize: 12 }
+                            }
                             GButton {
                                 objectName: "retryBuildButton"
                                 text: "Повторить сборку"
@@ -480,18 +500,47 @@ ApplicationWindow {
                                 wrapMode: Text.WordWrap
                                 Layout.fillWidth: true
                             }
-                            Repeater {
-                                model: controller.files
-                                delegate: FileStatusRow {
-                                                    required property var modelData
-                                                    required property int index
-                                    objectName: "fileStatusRow-" + index
-                                    Layout.fillWidth: true
-                                    fileName: modelData.name
-                                    filePath: modelData.path
-                                    fileState: modelData.state
-                                    message: modelData.message
-                                    visible: window.currentPage === "Главная"
+                            GridLayout {
+                                id: homeStats
+                                objectName: "homeStats"
+                                visible: window.currentPage === "Главная"
+                                Layout.fillWidth: true
+                                columns: 2
+                                columnSpacing: 10
+                                rowSpacing: 8
+                                GPanel {
+                                    objectName: "homePlayTimeCard"
+                                    Layout.fillWidth: true; Layout.preferredHeight: 82
+                                    ColumnLayout {
+                                        anchors.fill: parent; anchors.margins: 10; spacing: 3
+                                        Text { text: "Время в игре"; color: "#e0c47e"; font.pixelSize: 14 }
+                                        Text { text: "— · учёт пока не реализован"; color: "#d8cfc0"; font.pixelSize: 12; wrapMode: Text.WordWrap }
+                                    }
+                                }
+                                GPanel {
+                                    objectName: "homeSaveCard"
+                                    Layout.fillWidth: true; Layout.preferredHeight: 82
+                                    ColumnLayout {
+                                        anchors.fill: parent; anchors.margins: 10; spacing: 3
+                                        Text { text: "Карта памяти"; color: "#e0c47e"; font.pixelSize: 14 }
+                                        Text {
+                                            text: controller.activeCardName + " · " +
+                                                  (controller.cardInUse ? "используется" :
+                                                   controller.cardValid ? controller.activeCardInfo :
+                                                   controller.cardError.length ? controller.cardError : "не проверена")
+                                            color: controller.cardValid ? "#d8cfc0" : "#d58a81"
+                                            font.pixelSize: 12; wrapMode: Text.WordWrap; Layout.fillWidth: true
+                                        }
+                                    }
+                                }
+                                GPanel {
+                                    objectName: "homeProfileCard"
+                                    Layout.fillWidth: true; Layout.preferredHeight: 70
+                                    ColumnLayout {
+                                        anchors.fill: parent; anchors.margins: 10; spacing: 3
+                                        Text { text: "Профиль"; color: "#e0c47e"; font.pixelSize: 14 }
+                                        Text { text: "PAL RU · SLES-52322 · 1.01"; color: "#d8cfc0"; font.pixelSize: 12 }
+                                    }
                                 }
                             }
                             GButton {
@@ -954,9 +1003,10 @@ ApplicationWindow {
                 }
                 Rectangle { Layout.fillWidth: true; height: 1; color: "#94784a" }
                 Text {
+                    objectName: "wizardStepText"
                     text: ["Выберите ISO образ игры.",
-                           "Выберите BIOS. MEC создаётся из образа BIOS.",
-                           "Проверьте файлы пакета. Завершение сохранит профиль."][window.wizardStep]
+                           "Выберите BIOS.",
+                           "Проверьте выбранные файлы."][window.wizardStep]
                     color: "#d8cfc0"
                     font.pixelSize: 17
                     wrapMode: Text.WordWrap

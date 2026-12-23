@@ -114,6 +114,7 @@ LauncherController::LauncherController(QString gameDir, ExpectedHashes hashes, Q
         }
         kitBuildActive = false;
         kitBuildFailed = false;
+        kitBuildProgress = 100;
         kitBuildStatus = "Сборка завершена.";
         logEvent("Kit build succeeded: " + installedLauncher);
         emit buildChanged();
@@ -239,6 +240,7 @@ void LauncherController::startKitBuild() {
     kitBuildLineBuffer.clear();
     kitBuildActive = true;
     kitBuildFailed = false;
+    kitBuildProgress = 0;
     kitBuildStatus = "Сборка раннера…";
     emit buildChanged();
     const QString python = QDir(kitRoot).filePath("toolchain/python/python.exe");
@@ -278,12 +280,16 @@ void LauncherController::handleKitBuildOutput(const QByteArray& output) {
         const auto json = QJsonDocument::fromJson(lines[i]).object();
         const QString stage = json.value("stage").toString().toLower();
         if (stage.isEmpty()) continue;
+        const QMap<QString, int> progress{{"verify-inputs",5},{"workspace",10},{"prepare",30},
+            {"translate",50},{"build",75},{"package",85},{"launcher",90},{"validate",95},{"activate",99}};
+        for (auto it = progress.cbegin(); it != progress.cend(); ++it)
+            if (stage.contains(it.key())) kitBuildProgress = qMax(kitBuildProgress, it.value());
         if (stage.contains("prepar")) kitBuildStatus = "Сборка: подготовка…";
         else if (stage.contains("translat")) kitBuildStatus = "Сборка: трансляция…";
         else if (stage.contains("build") || stage.contains("compile")) kitBuildStatus = "Сборка: сборка…";
         else if (stage.contains("packag")) kitBuildStatus = "Сборка: упаковка…";
         else if (stage.contains("launcher")) kitBuildStatus = "Сборка: лаунчер…";
-        else if (stage.contains("verif")) kitBuildStatus = "Сборка: проверка…";
+        else if (stage.contains("verif") || stage.contains("validat")) kitBuildStatus = "Сборка: проверка…";
         else if (stage.contains("activat")) kitBuildStatus = "Сборка: активация…";
         else kitBuildStatus = "Сборка раннера…";
         emit buildChanged();
@@ -291,27 +297,38 @@ void LauncherController::handleKitBuildOutput(const QByteArray& output) {
 }
 void LauncherController::showCheckingRows() {
     verificationMessageText.clear();
-    const QStringList names{"Образ игры (ISO)", "BIOS", "boot.elf"};
-    const QStringList paths{iso,bios, validConfig ? GameConfig::resolvePath(dir,config.bootElf()) : QString()};
+    const QStringList names{"Образ игры (ISO)", "BIOS"};
+    const QStringList paths{iso,bios};
     fileRows.clear();
     for (int i=0;i<names.size();++i)
         fileRows.push_back(QVariantMap{{"name",names[i]},{"path",paths[i]},{"state","checking"},{"message","Проверка…"}});
 }
 void LauncherController::applyVerification(const VerificationResult& result) {
-    const bool primaryOk = result.files.size() > 3 &&
-        result.files[0].state == FileState::Ok && result.files[1].state == FileState::Ok &&
-        result.files[3].state == FileState::Ok;
+    const bool primaryOk = result.files.size() > 1 &&
+        result.files[0].state == FileState::Ok && result.files[1].state == FileState::Ok;
+    if (result.files.size() > 0 && result.files[0].state == FileState::Ok) {
+        const QFileInfo info(iso);
+        cachedIsoPath = QDir::cleanPath(info.absoluteFilePath());
+        cachedIsoSize = info.size();
+        cachedIsoMtime = info.lastModified().toMSecsSinceEpoch();
+        cachedIsoHash = expected.iso;
+    } else {
+        cachedIsoPath.clear();
+        cachedIsoHash.clear();
+        cachedIsoSize = -1;
+        cachedIsoMtime = -1;
+    }
     if (result.ready) logEvent("Verification complete: ready");
     else {
         QStringList failures;
-        for (const int index : {0, 1, 3, 8}) {
+        for (const int index : {0, 1, 8}) {
             if (index < result.files.size() && result.files[index].state != FileState::Ok) {
                 const auto& file = result.files[index];
                 failures << QString("%1 (%2): %3").arg(file.name, file.path, file.message);
             }
         }
         if (primaryOk) {
-            for (const int index : {2, 4, 5, 6, 7, 9}) {
+            for (const int index : {2, 3, 4, 5, 6, 7, 9}) {
                 if (index < result.files.size() && result.files[index].state != FileState::Ok) {
                     const auto& file = result.files[index];
                     failures << QString("%1 (%2): %3").arg(file.name, file.path, file.message);
@@ -325,7 +342,7 @@ void LauncherController::applyVerification(const VerificationResult& result) {
     verificationMessageText.clear();
     if (!result.ready && primaryOk) {
         QStringList details;
-        for (const int index : {2, 4, 5, 6, 7, 9}) {
+        for (const int index : {2, 3, 4, 5, 6, 7, 9}) {
             if (index >= result.files.size() || result.files[index].state == FileState::Ok) continue;
             const auto& failure = result.files[index];
             QString detail = failure.name;
@@ -336,17 +353,15 @@ void LauncherController::applyVerification(const VerificationResult& result) {
         }
         verificationMessageText = details.join('\n');
     }
-    const QStringList names{"Образ игры (ISO)", "BIOS", "boot.elf"};
-    const QStringList paths{iso,bios,GameConfig::resolvePath(dir,config.bootElf())};
+    const QStringList names{"Образ игры (ISO)", "BIOS"};
+    const QStringList paths{iso,bios};
     fileRows.clear();
-    for (int i=0; i<3; ++i) {
-        const int resultIndex = i == 2 ? 3 : i;
+    for (int i=0; i<2; ++i) {
+        const int resultIndex = i;
         FileResult f = resultIndex < result.files.size() ? result.files[resultIndex] : FileResult{};
         if (i == 1) {
-            const QString prefix = "BIOS";
             for (const auto& core : result.files)
-                if (core.name.startsWith(prefix) &&
-                    core.state != FileState::Ok) f = core;
+                if (core.name.startsWith("BIOS") && core.state != FileState::Ok) f = core;
         }
         QString stateName;
         switch (f.state) { case FileState::Ok: stateName="ok"; break; case FileState::Missing: stateName="missing"; break; case FileState::Mismatch: stateName="mismatch"; break; case FileState::UnsupportedProfile: stateName="unsupported"; break; }
@@ -368,7 +383,13 @@ void LauncherController::startVerification() {
     runningGeneration=generation;
     const auto c=config; const auto e=expected; const auto d=dir; const auto i=iso, b=bios, m=mec;
     const bool saved = i==savedIso && b==savedBios && m==savedMec && !hashRepairNeeded;
-    const VerificationInputs inputs = saved ? configVerificationInputs(c,d) : wizardVerificationInputs(c,d,i,b);
+    VerificationInputs inputs = saved ? configVerificationInputs(c,d) : wizardVerificationInputs(c,d,i,b);
+    if (!launchAfter) {
+        inputs.cachedIsoPath = cachedIsoPath;
+        inputs.cachedIsoSize = cachedIsoSize;
+        inputs.cachedIsoMtime = cachedIsoMtime;
+        inputs.cachedIsoHash = cachedIsoHash;
+    }
     watcher.setFuture(QtConcurrent::run([e,inputs] {
         return verifyAndExtract(e, inputs);
     }));

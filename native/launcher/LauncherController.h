@@ -23,6 +23,7 @@ class LauncherController : public QObject {
     Q_PROPERTY(bool buildActive READ buildActive NOTIFY buildChanged)
     Q_PROPERTY(bool buildFailed READ buildFailed NOTIFY buildChanged)
     Q_PROPERTY(QString buildStatus READ buildStatus NOTIFY buildChanged)
+    Q_PROPERTY(int buildProgress READ buildProgress NOTIFY buildChanged)
     Q_PROPERTY(bool configValid READ configValid NOTIFY configChanged)
     Q_PROPERTY(QString configError READ configError NOTIFY configChanged)
     Q_PROPERTY(QString isoPath READ isoPath NOTIFY selectionChanged)
@@ -78,6 +79,7 @@ public:
     bool buildActive() const { return kitBuildActive; }
     bool buildFailed() const { return kitBuildFailed; }
     QString buildStatus() const { return kitBuildStatus; }
+    int buildProgress() const { return kitBuildProgress; }
     bool configValid() const { return validConfig; }
     QString configError() const { return errorConfig; }
     QString isoPath() const { return iso; }
@@ -233,6 +235,9 @@ private:
     QString kitRoot, kitInstallDir, kitBuildStatus;
     QByteArray kitBuildLineBuffer;
     bool kitBuildActive = false, kitBuildFailed = false, autoKitBuildAttempted = false;
+    int kitBuildProgress = 0;
+    QString cachedIsoPath, cachedIsoHash;
+    qint64 cachedIsoSize = -1, cachedIsoMtime = -1;
     drakengard::GamepadInput pad;
     bool pickerOpen = false;
     QString pickerMode;

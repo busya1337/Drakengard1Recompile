@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <chrono>
 #include <filesystem>
 
 using namespace launcher;
@@ -197,6 +198,46 @@ private slots:
         result = verifyFiles(hashes, inputs);
         QCOMPARE(result.files[4].state, FileState::Mismatch);
         QVERIFY(!result.ready);
+    }
+
+    void cachedIsoRequiresMatchingMetadataAndHash() {
+        QTemporaryDir dir;
+        const QString iso = dir.path() + "/disc.iso";
+        writeHashFile(iso, "disc");
+        QFileInfo info(iso);
+        std::filesystem::path isoFsPath;
+#ifdef Q_OS_WIN
+        isoFsPath = std::filesystem::path(iso.toStdWString());
+#else
+        isoFsPath = std::filesystem::path(QFile::encodeName(iso).constData());
+#endif
+        const auto originalMtime = std::filesystem::last_write_time(isoFsPath);
+        ExpectedHashes hashes;
+        hashes.iso = sha256File(iso);
+        hashes.bios = writeHashFile(dir.path() + "/bios", "bios");
+        hashes.mec = writeHashFile(dir.path() + "/mec", "mec");
+        hashes.elf = writeHashFile(dir.path() + "/elf", "elf");
+        hashes.bootPlan = QString(64, 'a');
+        hashes.hardwareState = QString(64, 'b');
+        QVERIFY(hashes.complete());
+        VerificationInputs inputs;
+        inputs.iso = iso;
+        inputs.bios = dir.path() + "/bios";
+        inputs.mec = dir.path() + "/mec";
+        inputs.cachedIsoPath = QDir::cleanPath(info.absoluteFilePath());
+        inputs.cachedIsoSize = info.size();
+        inputs.cachedIsoMtime = info.lastModified().toMSecsSinceEpoch();
+        inputs.cachedIsoHash = hashes.iso;
+        QCOMPARE(verifyFiles(hashes, inputs).files[0].state, FileState::Ok);
+        writeHashFile(iso, "evil");
+        std::filesystem::last_write_time(isoFsPath, originalMtime);
+        QCOMPARE(verifyFiles(hashes, inputs).files[0].state, FileState::Ok);
+        auto uncached = inputs;
+        uncached.cachedIsoPath.clear();
+        QCOMPARE(verifyFiles(hashes, uncached).files[0].state, FileState::Mismatch);
+        writeHashFile(iso, "evil-long");
+        std::filesystem::last_write_time(isoFsPath, originalMtime + std::chrono::seconds(3));
+        QCOMPARE(verifyFiles(hashes, inputs).files[0].state, FileState::Mismatch);
     }
 
     void wizardSelectionIgnoresStaleHashes() {

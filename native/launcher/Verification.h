@@ -16,6 +16,8 @@ struct VerificationInputs {
  QString bootPlanHash, hardwareStateHash, biosHash, mecHash;
  bool checkSelectedHashes = true;
  QString gameDir;
+ QString cachedIsoPath, cachedIsoHash;
+ qint64 cachedIsoSize = -1, cachedIsoMtime = -1;
 };
 QString sha256File(const QString& path, QString* error = nullptr);
 VerificationInputs configVerificationInputs(const GameConfig& config, const QString& gameDir);

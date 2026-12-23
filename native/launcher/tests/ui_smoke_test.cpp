@@ -179,9 +179,9 @@ private slots:
         QSignalSpy changed(&controller, &launcher::LauncherController::verificationChanged);
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
         QCOMPARE(row(controller,0)["state"].toString(), "ok");
-        QCOMPARE(controller.files().size(), 3);
-        QCOMPARE(row(controller,2)["name"].toString(), "boot.elf");
-        QCOMPARE(row(controller,2)["state"].toString(), "ok");
+        QCOMPARE(controller.files().size(), 2);
+        QCOMPARE(controller.cachedIsoPath, QDir::cleanPath(QFileInfo(f.iso).absoluteFilePath()));
+        QCOMPARE(controller.cachedIsoHash, f.expected.iso);
         controller.setIsoPath("Образ игры/неверный.iso");
         QCOMPARE(controller.isoPath(), f.badIso);
         QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 5000);
@@ -331,8 +331,8 @@ private slots:
 
         launcher::LauncherController controller(f.root, f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
-        QCOMPARE(row(controller, 2)["state"].toString(), "ok");
-        QVERIFY(row(controller, 2)["message"].toString().contains("извлечён"));
+        QVERIFY(QFileInfo::exists(f.elf));
+        QVERIFY(controller.verificationMessage().isEmpty());
         QFile extracted(f.elf);
         QVERIFY(extracted.open(QIODevice::ReadOnly));
         QCOMPARE(extracted.readAll(), elf);
@@ -377,6 +377,7 @@ private slots:
         action(controller,1);
         action(controller,4);
         QCOMPARE(root->property("wizardStep").toInt(), 1);
+        QVERIFY(!root->findChild<QObject*>("wizardStepText")->property("text").toString().contains("MEC"));
         action(controller,4);
         QVERIFY(controller.browserOpen());
         controller.applyPickedPath("bios", QUrl::fromLocalFile(f.bios));
@@ -421,7 +422,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
         QVERIFY(controller.dirty());
         QCOMPARE(row(controller,1)["state"].toString(), "ok");
-        QCOMPARE(row(controller,2)["state"].toString(), "ok");
+        QCOMPARE(controller.files().size(), 2);
         controller.setIsoPath(f.badIso);
         controller.setIsoPath(f.iso);
         QVERIFY(controller.dirty());
@@ -989,9 +990,17 @@ private slots:
         QVERIFY(controller.dirty());
         QVERIFY(controller.verificationMessage().contains("boot-plan config hash"));
         QVERIFY(controller.verificationMessage().contains("hardware-state config hash"));
-        QCOMPARE(controller.files().size(), 3);
+        QCOMPARE(controller.files().size(), 2);
         QCOMPARE(row(controller,0)["state"].toString(), "ok");
-        QCOMPARE(row(controller,2)["state"].toString(), "ok");
+        auto hiddenBootFailure = controller.verified;
+        hiddenBootFailure.ready = false;
+        hiddenBootFailure.files.resize(10);
+        hiddenBootFailure.files[8] = {"BIOS config hash", {}, "Хэш не соответствует профилю.", launcher::FileState::Mismatch};
+        hiddenBootFailure.files[3] = {"boot.elf", f.elf, "Файл не найден.", launcher::FileState::Missing};
+        controller.applyVerification(hiddenBootFailure);
+        QCOMPARE(row(controller,1)["state"].toString(), "mismatch");
+        QVERIFY(row(controller,1)["message"].toString().contains("Хэш не соответствует"));
+        QVERIFY(controller.verificationMessage().contains("boot.elf"));
         QVERIFY(!controller.saveConfig());
         QFile current(launcher::GameConfig::configPath(f.root));
         QVERIFY(current.open(QIODevice::ReadOnly));
@@ -1005,7 +1014,7 @@ private slots:
         QVERIFY(QFile::remove(f.boot));
         launcher::LauncherController controller(f.root, f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 5000);
-        QCOMPARE(controller.files().size(), 3);
+        QCOMPARE(controller.files().size(), 2);
         for (const auto& visible : controller.files())
             QCOMPARE(visible.toMap()["state"].toString(), "ok");
         QVERIFY(!controller.ready());
@@ -1073,6 +1082,7 @@ private slots:
         QSignalSpy installed(&controller, &launcher::LauncherController::installedLauncherReady);
         QVERIFY(controller.buildRequired());
         QTRY_VERIFY_WITH_TIMEOUT(controller.buildActive(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.buildProgress() > 0, 5000);
         QQmlApplicationEngine engine;
         qmlProblems.clear();
         QObject* root = loadUi(engine, controller);
@@ -1083,6 +1093,7 @@ private slots:
         QVERIFY(window->isVisible());
         QVERIFY(root->findChild<QObject*>("mainInteractive")->property("enabled").toBool());
         QVERIFY(root->findChild<QObject*>("buildStatusText")->property("visible").toBool());
+        QVERIFY(root->findChild<QObject*>("buildProgressBar")->property("visible").toBool());
         root->setProperty("focusZone", 0);
         root->setProperty("navIndex", 7);
         QVERIFY(QMetaObject::invokeMethod(root, "handleGamepadAction", Q_ARG(QVariant, 1)));
@@ -1134,6 +1145,10 @@ private slots:
         QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
         auto* play = root->findChild<QObject*>("playButton");
         QVERIFY(play && play->property("enabled").toBool());
+        QCOMPARE(controller.files().size(), 2);
+        QVERIFY(root->findChild<QObject*>("homeStats"));
+        QVERIFY(root->findChild<QObject*>("homeSaveCard"));
+        QVERIFY(!root->findChild<QObject*>("fileStatusRow-0"));
         engine.rootObjects().clear();
         QVERIFY(qmlProblems.isEmpty());
     }
@@ -1147,7 +1162,7 @@ private slots:
         QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), staleConfig));
         launcher::LauncherController controller(f.root, f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 5000);
-        QCOMPARE(controller.files().size(), 3);
+        QCOMPARE(controller.files().size(), 2);
         for (const auto& visible : controller.files())
             QCOMPARE(visible.toMap()["state"].toString(), "ok");
         QVERIFY(!controller.ready());
@@ -1190,6 +1205,35 @@ private slots:
         QCOMPARE(planFailed.count(), 1);
         QVERIFY(noExecutable.launchError().contains("missing"));
         QVERIFY(!noExecutable.gameRunning());
+    }
+    void failedFreshLaunchClearsIsoCacheBeforeOrdinaryVerification() {
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QVERIFY(!controller.cachedIsoPath.isEmpty());
+
+        const QDateTime originalMtime = QFileInfo(f.iso).lastModified();
+        QFile changedIso(f.iso);
+        QVERIFY(changedIso.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        const QByteArray changed(32 * 1024 * 1024, 'z');
+        QCOMPARE(changedIso.write(changed), qint64(changed.size()));
+        QVERIFY(changedIso.setFileTime(originalMtime, QFileDevice::FileModificationTime));
+        changedIso.close();
+        QCOMPARE(QFileInfo(f.iso).size(), qint64(changed.size()));
+
+        QSignalSpy failed(&controller, &launcher::LauncherController::gameFailed);
+        controller.launchGame();
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.gameActive(), 5000);
+        QCOMPARE(failed.count(), 1);
+        QVERIFY(controller.cachedIsoPath.isEmpty());
+        QCOMPARE(controller.cachedIsoSize, qint64(-1));
+
+        controller.verifyNow();
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 5000);
+        QVERIFY(!controller.ready());
+        QCOMPARE(row(controller, 0)["state"].toString(), "mismatch");
     }
     void launchRejectsIniChangedDuringFreshVerification() {
         Fixture f;

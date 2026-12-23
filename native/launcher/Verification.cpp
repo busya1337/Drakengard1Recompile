@@ -11,6 +11,13 @@
 #include <QSaveFile>
 #include <algorithm>
 #include <filesystem>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <bcrypt.h>
+#endif
 
 namespace launcher {
 namespace {
@@ -362,6 +369,41 @@ QString sha256File(const QString& path, QString* error) {
         if (error) *error = file.errorString();
         return {};
     }
+#ifdef Q_OS_WIN
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    struct Handles {
+        BCRYPT_ALG_HANDLE& algorithm;
+        BCRYPT_HASH_HANDLE& hash;
+        ~Handles() {
+            if (hash) BCryptDestroyHash(hash);
+            if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
+        }
+    } handles{algorithm, hash};
+    QByteArray digest(32, Qt::Uninitialized);
+    auto fail = [&](NTSTATUS status) {
+        if (error) *error = QStringLiteral("Windows SHA-256 failed (0x%1).")
+            .arg(static_cast<quint32>(status), 8, 16, QLatin1Char('0'));
+    };
+    NTSTATUS status = BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0);
+    if (status < 0) { fail(status); return {}; }
+    status = BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0);
+    if (status < 0) { fail(status); return {}; }
+    while (!file.atEnd()) {
+        const QByteArray chunk = file.read(1024 * 1024);
+        if (chunk.isEmpty() && file.error() != QFile::NoError) {
+            if (error) *error = file.errorString();
+            return {};
+        }
+        status = BCryptHashData(hash, reinterpret_cast<PUCHAR>(
+            const_cast<char*>(chunk.constData())), static_cast<ULONG>(chunk.size()), 0);
+        if (status < 0) { fail(status); return {}; }
+    }
+    status = BCryptFinishHash(hash, reinterpret_cast<PUCHAR>(digest.data()),
+                              static_cast<ULONG>(digest.size()), 0);
+    if (status < 0) { fail(status); return {}; }
+    return QString::fromLatin1(digest.toHex());
+#else
     QCryptographicHash hash(QCryptographicHash::Sha256);
     while (!file.atEnd()) {
         const QByteArray chunk = file.read(1024 * 1024);
@@ -372,6 +414,7 @@ QString sha256File(const QString& path, QString* error) {
         hash.addData(chunk);
     }
     return QString::fromLatin1(hash.result().toHex());
+#endif
 }
 
 VerificationInputs configVerificationInputs(const GameConfig& config, const QString& gameDir) {
@@ -403,6 +446,26 @@ VerificationResult verifyFiles(const ExpectedHashes& expected, const Verificatio
         } else if (path.isEmpty() || !QFileInfo(path).isFile()) {
             item.state = FileState::Missing;
             item.message = name == "MEC" ? "MEC не найден." : "Файл не найден.";
+        } else if (name == "ISO" && trustedHash == inputs.cachedIsoHash &&
+                   !inputs.cachedIsoPath.isEmpty()) {
+            const QFileInfo info(path);
+            const QString cleanPath = QDir::cleanPath(info.absoluteFilePath());
+            if (cleanPath == inputs.cachedIsoPath && info.size() == inputs.cachedIsoSize &&
+                info.lastModified().toMSecsSinceEpoch() == inputs.cachedIsoMtime) {
+                item.message = "Проверка пройдена.";
+            } else {
+                QString error;
+                const QString actual = sha256File(path, &error);
+                if (actual.isEmpty()) {
+                    item.state = FileState::Missing;
+                    item.message = error;
+                } else if (actual != trustedHash) {
+                    item.state = FileState::Mismatch;
+                    item.message = "Файл не соответствует поддерживаемому профилю.";
+                } else {
+                    item.message = "Проверка пройдена.";
+                }
+            }
         } else {
             QString error;
             const QString actual = sha256File(path, &error);
