@@ -27,10 +27,27 @@ class SourceOnlyPublicTree(unittest.TestCase):
                      "native/../graphify-out/report.txt"):
             with self.subTest(name=name):
                 self.assertFalse(allowed_path(name))
+        self.assertTrue(allowed_path("config/profile.json"))
+        self.assertTrue(allowed_path("config/Drakengard.ini"))
+        self.assertFalse(allowed_path("config/other.json"))
+        self.assertFalse(allowed_path("config/launcher.ini"))
+        self.assertTrue(allowed_path("native/config/DefaultConfigText.h.in"))
+        for name in ("native/config/OtherConfig.h.in", "native/config/DefaultConfigText.in",
+                     "native/other.in"):
+            with self.subTest(name=name):
+                self.assertFalse(allowed_path(name))
     def test_binary_paths_and_text_disguises_remain_closed(self):
         for name in ("native/image.png", "docs/images/game.iso", "work/frame.png"):
             self.assertFalse(allowed_path(name))
         self.assertTrue(content_errors("README.md", b"\x89PNG\0\xff"))
+
+    def test_qml_is_allowed_only_under_launcher(self):
+        self.assertTrue(allowed_path("native/launcher/qml/Main.qml"))
+        self.assertTrue(allowed_path("native/launcher/qml/components/Panel.qml"))
+        for name in ("native/qml/Main.qml", "scripts/Main.qml", "qml/Main.qml",
+                     ".github/x.qml"):
+            with self.subTest(name=name):
+                self.assertFalse(allowed_path(name))
 
     def test_only_exact_reviewed_image_content_is_accepted(self):
         name = "assets/screenshots/radar-and-message.png"

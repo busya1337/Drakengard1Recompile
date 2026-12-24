@@ -7,8 +7,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from build_paths import build_root, target_is_windows
+from build_paths import build_root, recompiler_executable, target_is_windows
 from intake import ROOT
+from offline_deps import patch_offline_ffmpeg
 from lift import TOOL_COMMIT
 
 
@@ -19,23 +20,52 @@ def run(*cmd):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ["iso", "bios", "mec"]:
+    for name in ["iso", "bios"]:
         parser.add_argument(name, type=Path)
     parser.add_argument("--jobs", type=int, default=6)
     parser.add_argument(
         "--deps", type=Path, help="Optional local CMake FetchContent sources"
     )
+    parser.add_argument("--packaged", action="store_true", help="Use the packaged toolchain")
+    parser.add_argument("--offline", action="store_true", help="Disable CMake network fetching")
+    parser.add_argument("--recompiler", type=Path, help="Packaged recompiler executable")
+    parser.add_argument("--skip-prepare", action="store_true")
+    parser.add_argument("--skip-translate", action="store_true")
+    parser.add_argument("--skip-package", action="store_true")
     args = parser.parse_args()
-    iso, bios, mec = [p.resolve() for p in (args.iso, args.bios, args.mec)]
-    os.chdir(ROOT)
+    if args.offline and not args.deps:
+        parser.error("--offline requires --deps DIR")
+    if args.deps and not args.deps.is_dir():
+        parser.error("--deps must be an existing directory")
+    if args.offline and not args.packaged:
+        parser.error("--offline requires --packaged; PS2Recomp tool dependencies are not vendored")
+    if args.recompiler and not args.packaged:
+        parser.error("--recompiler requires --packaged")
     source = ROOT / "tools/ps2recomp"
-    version = subprocess.check_output(
-        ["git", "-C", str(source), "rev-parse", "HEAD"], text=True
-    ).strip()
-    if version != TOOL_COMMIT or subprocess.check_output(
-        ["git", "-C", str(source), "status", "--porcelain"]
-    ):
-        parser.error("Expected clean PS2Recomp checkout at " + TOOL_COMMIT)
+    if args.packaged:
+        if not args.recompiler:
+            parser.error("--packaged requires --recompiler PATH")
+        if not source.is_dir():
+            parser.error("Missing tools/ps2recomp directory")
+        if os.environ.get("DRAKENGARD_PS2RECOMP_COMMIT") != TOOL_COMMIT:
+            parser.error("DRAKENGARD_PS2RECOMP_COMMIT must equal " + TOOL_COMMIT)
+        if args.recompiler.is_symlink() or not args.recompiler.is_file():
+            parser.error("--recompiler must be a regular file")
+        packaged_recompiler = recompiler_executable(ROOT)
+        packaged_recompiler.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(args.recompiler, packaged_recompiler)
+    iso, bios = [p.resolve() for p in (args.iso, args.bios)]
+    if not all(path.is_file() for path in (iso, bios)):
+        parser.error("ISO and BIOS inputs must be regular files")
+    os.chdir(ROOT)
+    if not args.packaged:
+        version = subprocess.check_output(
+            ["git", "-C", str(source), "rev-parse", "HEAD"], text=True
+        ).strip()
+        if version != TOOL_COMMIT or subprocess.check_output(
+            ["git", "-C", str(source), "status", "--porcelain"]
+        ):
+            parser.error("Expected clean PS2Recomp checkout at " + TOOL_COMMIT)
     windows = target_is_windows()
     if windows:
         if not all(shutil.which(x) for x in ["clang++", "clang", "ninja", "cmake"]):
@@ -49,7 +79,8 @@ def main():
             parser.error("Add a C/C++ compiler (clang or gcc) to PATH")
     tools = build_root(ROOT, windows) / "ps2recomp-tools"
     native = build_root(ROOT, windows) / "native"
-    run(sys.executable, "scripts/prepare_pal.py", iso, bios, mec)
+    if not args.skip_prepare:
+        run(sys.executable, "scripts/prepare_pal.py", iso, bios)
     common = [
         "-G",
         "Ninja",
@@ -66,25 +97,37 @@ def main():
             for p in args.deps.iterdir()
             if p.is_dir()
         )
-    run(
-        "cmake",
-        "-S",
-        source,
-        "-B",
-        tools,
-        *common,
-        "-DPS2X_BUILD_RUNTIME=OFF",
-    )
-    run(
-        "cmake",
-        "--build",
-        tools,
-        "--target",
-        "ps2_recomp",
-        "-j",
-        args.jobs,
-    )
-    run(sys.executable, "scripts/translate_pal.py")
+    if args.offline:
+        common.append("-DFETCHCONTENT_FULLY_DISCONNECTED=ON")
+        raylib = args.deps / "raylib"
+        if not raylib.is_dir():
+            parser.error("--offline requires deps/raylib")
+        if windows:
+            ffmpeg = args.deps / "ffmpeg"
+            if not ffmpeg.is_dir():
+                parser.error("--offline Windows builds require deps/ffmpeg")
+            patch_offline_ffmpeg(source)
+    if not args.packaged:
+        run(
+            "cmake",
+            "-S",
+            source,
+            "-B",
+            tools,
+            *common,
+            "-DPS2X_BUILD_RUNTIME=OFF",
+        )
+        run(
+            "cmake",
+            "--build",
+            tools,
+            "--target",
+            "ps2_recomp",
+            "-j",
+            args.jobs,
+        )
+    if not args.skip_translate:
+        run(sys.executable, "scripts/translate_pal.py")
     native_args = [
         "-DPS2X_BUILD_RECOMP=OFF",
         "-DPS2X_ENABLE_DEBUG_UI=OFF",
@@ -96,6 +139,8 @@ def main():
     ]
     if windows:
         native_args.append("-DCMAKE_EXE_LINKER_FLAGS=-Wl,--stack,8388608")
+    if args.offline and windows:
+        native_args.append("-DPS2X_OFFLINE_FFMPEG_DIR=" + (args.deps / "ffmpeg").resolve().as_posix())
     run("cmake", "-S", source, "-B", native, *common, *native_args)
     run(
         "cmake",
@@ -106,10 +151,11 @@ def main():
         "-j",
         args.jobs,
     )
-    package = [sys.executable, "scripts/package_pal.py", iso]
-    if windows:
-        package.extend(["--clang-bin", Path(shutil.which("clang++")).parent])
-    run(*package)
+    if not args.skip_package:
+        package = [sys.executable, "scripts/package_pal.py", iso]
+        if windows:
+            package.extend(["--clang-bin", Path(shutil.which("clang++")).parent])
+        run(*package)
 
 
 if __name__ == "__main__":

@@ -16,18 +16,109 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m unittest discover -s tests -v
+      - name: Run preparation tests
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -v 2>&1 | tee preparation-tests.txt
       - run: python scripts/check_public_tree.py
       - run: git diff --check
-
-  native:
+  build:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            artifact: canary-linux-x64
+          - os: windows-latest
+            artifact: canary-windows-x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # v4.3.1, pinned to its verified release commit.
+      - uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730
+        with:
+          version: '6.8.3'
+          host: ${{ runner.os == 'Windows' && 'windows' || 'linux' }}
+          arch: ${{ runner.os == 'Windows' && 'win64_msvc2022_64' || 'linux_gcc_64' }}
+          install-deps: ${{ runner.os == 'Linux' }}
+      - name: Configure launcher
+        run: cmake -S native/launcher -B build/launcher -DCMAKE_BUILD_TYPE=Release -DDRAKENGARD_CANARY=ON
+      - name: Build launcher
+        run: cmake --build build/launcher --config Release -j 4
+      - name: Test launcher
+        shell: bash
+        run: |
+          set +e
+          ctest --test-dir build/launcher -C Release --output-on-failure
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            for f in build/launcher/ui_smoke_test.txt build/launcher/verification_test.txt; do
+              if [ -f "$f" ]; then echo "--- $f ---"; cat "$f"; fi
+            done
+          fi
+          exit $rc
+      - name: Stage launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/canary/launcher
+          if [ -f build/launcher/bin/DrakengardLauncher ]; then
+            cp build/launcher/bin/DrakengardLauncher dist/canary/launcher/
+          elif [ -f build/launcher/bin/Release/DrakengardLauncher.exe ]; then
+            cp build/launcher/bin/Release/DrakengardLauncher.exe dist/canary/launcher/
+          else
+            candidate="$(find build/launcher/bin -type f \( -name DrakengardLauncher -o -name DrakengardLauncher.exe \) -print -quit)"
+            test -n "$candidate"
+            cp "$candidate" dist/canary/launcher/
+          fi
+          if [ "$RUNNER_OS" = Windows ]; then
+            windeployqt --release --no-translations --qmldir native/launcher/qml --dir dist/canary/launcher dist/canary/launcher/DrakengardLauncher.exe
+            test -f dist/canary/launcher/Qt6QuickControls2.dll
+            test -f dist/canary/launcher/Qt6Quick.dll
+            test -f dist/canary/launcher/platforms/qwindows.dll
+            for dll in d3dcompiler_47.dll opengl32sw.dll; do
+              if [ -f "$QT_ROOT_DIR/bin/$dll" ] && [ ! -f "dist/canary/launcher/$dll" ]; then
+                cp "$QT_ROOT_DIR/bin/$dll" dist/canary/launcher/
+              fi
+            done
+          else
+            mkdir -p dist/canary/launcher/lib dist/canary/launcher/plugins dist/canary/launcher/qml
+            cp -a "$QT_ROOT_DIR"/lib/libQt6*.so* dist/canary/launcher/lib/
+            shopt -s nullglob
+            for lib in "$QT_ROOT_DIR"/lib/libicu*.so*; do
+              cp -a "$lib" dist/canary/launcher/lib/
+            done
+            cp -a "$QT_ROOT_DIR"/plugins/. dist/canary/launcher/plugins/
+            cp -a "$QT_ROOT_DIR"/qml/. dist/canary/launcher/qml/
+            printf '[Paths]\nPrefix=.\nPlugins=plugins\nQmlImports=qml\n' > dist/canary/launcher/qt.conf
+            cat > dist/canary/launcher/run-drakengard-launcher.sh <<'EOF'
+          #!/bin/sh
+          DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+          export LD_LIBRARY_PATH="$DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export QT_PLUGIN_PATH="$DIR/plugins"
+          export QML2_IMPORT_PATH="$DIR/qml"
+          exec "$DIR/DrakengardLauncher" "$@"
+          EOF
+            chmod +x dist/canary/launcher/run-drakengard-launcher.sh dist/canary/launcher/DrakengardLauncher
+            find dist/canary/launcher/lib -maxdepth 1 -name 'libQt6QuickControls2.so*' | grep -q .
+            if LD_LIBRARY_PATH=dist/canary/launcher/lib ldd dist/canary/launcher/DrakengardLauncher | grep -q 'not found'; then
+              echo "Staged launcher has unresolved shared libraries"
+              exit 1
+            fi
+            log="$RUNNER_TEMP/launcher-stage.log"
+            set +e
+            env -i HOME="$RUNNER_TEMP" PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_QUICK_CONTROLS_STYLE=Basic timeout 4s dist/canary/launcher/run-drakengard-launcher.sh > "$log" 2>&1
+            rc=$?
+            set -e
+            if [ "$rc" -ne 124 ]; then
+              echo "Staged launcher failed rc=$rc"
+              cat "$log"
+              exit 1
+            fi
+          fi
+          rm -rf dist/canary/launcher/config dist/canary/launcher/ui_smoke_test.txt
+          find dist/canary/launcher -maxdepth 1 -name '*.log' -delete
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
@@ -70,3 +161,56 @@ jobs:
           cmake -S tools/ps2recomp -B build/ps2recomp-tools -DCMAKE_BUILD_TYPE=Release \
             -DPS2X_BUILD_TEST=OFF -DPS2X_BUILD_STUDIO=OFF -DPS2X_BUILD_ANALYZER=OFF -DPS2X_BUILD_RUNTIME=OFF
           cmake --build build/ps2recomp-tools --config Release --target ps2_recomp -j 4
+      - name: Stage ps2_recomp
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/canary
+          if [ -f build/ps2recomp-tools/ps2xRecomp/ps2_recomp.exe ]; then
+            cp build/ps2recomp-tools/ps2xRecomp/ps2_recomp.exe dist/canary/
+          elif [ -f build/ps2recomp-tools/ps2xRecomp/Release/ps2_recomp.exe ]; then
+            cp build/ps2recomp-tools/ps2xRecomp/Release/ps2_recomp.exe dist/canary/
+          elif [ -f build/ps2recomp-tools/ps2xRecomp/ps2_recomp ]; then
+            cp build/ps2recomp-tools/ps2xRecomp/ps2_recomp dist/canary/
+          else
+            cp build/ps2recomp-tools/ps2xRecomp/Release/ps2_recomp dist/canary/
+          fi
+          test -f dist/canary/ps2_recomp -o -f dist/canary/ps2_recomp.exe
+          if [ "$RUNNER_OS" = Linux ]; then chmod +x dist/canary/ps2_recomp; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/canary
+          if-no-files-found: error
+
+  artifacts:
+    needs: [preparation, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: canary-*
+          path: artifacts
+      - name: Build combined bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find artifacts -type f \( -name DrakengardLauncher -o -name ps2_recomp -o -name run-drakengard-launcher.sh \) -exec chmod +x {} +
+          {
+            echo "Commit: $GITHUB_SHA"
+            echo "Ref: $GITHUB_REF"
+            echo "Run ID: $GITHUB_RUN_ID"
+            echo "Generated (UTC): $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+            echo
+            echo "Downloaded artifact files:"
+            find artifacts -type f -print | sort
+          } > dist/MANIFEST.txt
+          (cd artifacts && find . -type f -print0 | sort -z | xargs -0 sha256sum) > dist/SHA256SUMS
+          tar -czf "dist/drakengard-ci-${GITHUB_SHA}.tar.gz" -C artifacts .
+          ls -la dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: drakengard-ci-bundle-${{ github.sha }}
+          path: dist/*
+          if-no-files-found: error

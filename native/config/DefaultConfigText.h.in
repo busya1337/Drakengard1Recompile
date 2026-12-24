@@ -1,0 +1,4 @@
+#pragma once
+namespace drakengard::config {
+inline constexpr char DefaultTemplateText[] = R"DGC(@DRAKENGARD_DEFAULT_CONFIG@)DGC";
+}

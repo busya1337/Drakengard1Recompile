@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "profile": "SLES-52322-1.01",
+  "input_sizes": {"iso": 4443832320, "mec": 4},
+  "sha256": {
+    "iso": "690311a9053490c1ea3fb6b74e86571ad7cb776410b8c6f12d2cbd6b4c1e312d",
+    "elf": "134376d302fedc99107121002f382f2dcb6b4f2804db875a9df1f3c12cd20205",
+    "bios": "effb6484535864d2eb1661432e085499b8539842dd065dd86dae5ea899048f5d",
+    "bios_kernel": "7caa05e1a4e1a6b81ed38016039e6d865567faf5af2b842afff55781da7d5a21",
+    "bios_image": "9884ddf3c1e80a8fd9b89d83b741b3b64ec509c0edf773bd889048eaf3d55dd8",
+    "kernel_image": "11f5a7f8dfa209f87716e0ce6c70bfc24fa7fc5076b113e911666084298d302e",
+    "boot_plan": "8b2afc8f8d41d28acd83096086a060e5ef5245b13682935bc2bd46313c46270c",
+    "hardware_state": "9894494b628ec94e262df7273cebb768072a55b3eca45ab698c6a62632bb0a12",
+    "mec": "fbbfc6c156266ac7e9afb37f0cc53fb78fadf2f09f580e56b2da57e6539e463b"
+  }
+}

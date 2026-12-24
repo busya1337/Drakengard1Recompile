@@ -1,4 +1,4 @@
-file(READ "${REPO_ROOT}/work/fingerprints.json" drakengard_fingerprints)
+file(READ "${REPO_ROOT}/config/profile.json" drakengard_fingerprints)
 string(JSON drakengard_expected_elf GET "${drakengard_fingerprints}" sha256 elf)
 string(LENGTH "${drakengard_expected_elf}" drakengard_hash_length)
 if(NOT drakengard_hash_length EQUAL 64 OR NOT drakengard_expected_elf MATCHES "^[0-9a-f]+$")
