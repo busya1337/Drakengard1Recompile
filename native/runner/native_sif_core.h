@@ -68,6 +68,9 @@ public:
         }
         return false;
     }
+    // MAINADDR is a plain store; MSFLAG and SMFLAG are W1S flag registers.
+    // The target's SifIopReset writes SMFLAG 0x40000, 0x10000, then 0x20000
+    // before polling 0x40000, so flag writes must accumulate rather than replace.
     bool write(uint32_t a, uint32_t v, NativeSifSink& sink) {
         if (!contains(a)) return false;
         if (a & 3u) { m_error = "unaligned SIF MMIO write"; return false; }
@@ -82,8 +85,8 @@ public:
             switch (a) {
             case 0x1000f200: m_eeAddress = v; break;
             case 0x1000f210: if (v >= IopRamSize) { m_error = "invalid IOP command address"; return false; } m_iopAddress = v; break;
-            case 0x1000f220: m_eeFlags = v; break;
-            case 0x1000f230: m_iopFlags = v; break;
+            case 0x1000f220: m_eeFlags |= v; break;
+            case 0x1000f230: m_iopFlags |= v; break;
             case 0x1000f240: m_control = v; break;
             case 0x1000f250: m_sif250 = v; break;
             case 0x1000f260: m_unused = v; break;
@@ -104,13 +107,13 @@ public:
         return false;
     }
     bool setReg(uint32_t n, uint32_t v, uint32_t& prev) {
-        // BIOS SetReg treats 1/3/4 as hardware stores; every other in-range
-        // number (including 2) indexes swRegs and returns the newly stored value.
+        // BIOS SetReg stores MAINADDR, W1S-sets MSFLAG/SMFLAG, and returns the
+        // resulting register value; other in-range numbers are software slots.
         if (n == 1 || n == 3 || n == 4) {
             if (n == 1) m_eeAddress = v;
-            else if (n == 3) m_eeFlags = v;
-            else m_iopFlags = v;
-            prev = v;
+            else if (n == 3) m_eeFlags |= v;
+            else m_iopFlags |= v;
+            prev = n == 1 ? m_eeAddress : n == 3 ? m_eeFlags : m_iopFlags;
             return true;
         }
         const uint32_t index = n & 0x7fffffffu;

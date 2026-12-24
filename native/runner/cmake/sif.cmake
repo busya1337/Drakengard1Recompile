@@ -4,7 +4,7 @@
 set(sif_original_path "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp")
 file(READ "${sif_original_path}" sif_original)
 string(REPLACE "ps2_syscalls::dispatchDmacHandlersForCause(rdram, runtime, 5u);"
-    "if (drakengard::takeSifReplyInterrupt(runtime)) ps2_syscalls::dispatchDmacHandlersForCause(rdram, runtime, 5u);"
+    "/* Native SIF0 cause 5 is delivered through native SIF0 DMAC completion. */"
     sif_directional "${sif_original}")
 if(sif_directional STREQUAL sif_original)
     message(FATAL_ERROR "Pinned SIF DMA interrupt contract changed")
@@ -44,7 +44,7 @@ foreach(dma_entry IN ITEMS "sceSifSetDma" "sceSifDmaStat" "sceSifSetDChain")
     endif()
     set(dma_signature "void ${dma_entry}(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)\n    {")
     string(REPLACE "${dma_signature}"
-        "${dma_signature}\n        if (invokeFirmwareSifSyscall(rdram, ctx, runtime, ${dma_number})) return;\n        drakengard::trace::emit(drakengard::trace::Kind::EeSifSyscallEnter, ${dma_number}, getRegU32(ctx, 4), getRegU32(ctx, 5), 0, ctx->pc, 1u);"
+        "${dma_signature}\n        if (drakengard::invokeNativeSifSyscall(rdram, ctx, runtime, ${dma_number})) return;"
         sif_dma_routed "${sif_directional}")
     if(sif_dma_routed STREQUAL sif_directional)
         message(FATAL_ERROR "Pinned ${dma_entry} signature changed")
@@ -53,9 +53,10 @@ foreach(dma_entry IN ITEMS "sceSifSetDma" "sceSifDmaStat" "sceSifSetDChain")
 endforeach()
 set(sif_file "${CMAKE_BINARY_DIR}/private_directional_SIF.cpp")
 file(CONFIGURE OUTPUT "${sif_file}"
-    CONTENT "#include \"firmware_functions.h\"\n#include \"reference_trace.h\"\n#include \"sif_transport.h\"\n#include \"iop_bridge.h\"\n${sif_directional}" @ONLY)
+    CONTENT "#include \"iop_bridge.h\"\n#include \"reference_trace.h\"\n#include \"sif_transport.h\"\n${sif_directional}" @ONLY)
 set_source_files_properties("${sif_file}" TARGET_DIRECTORY ps2_runtime PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/Kernel/Stubs")
+target_include_directories(ps2_runtime PRIVATE "${REPO_ROOT}/native/runner")
 get_target_property(runtime_sources ps2_runtime SOURCES)
 list(FILTER runtime_sources EXCLUDE REGEX "Stubs/SIF[.]cpp$")
 set_property(TARGET ps2_runtime PROPERTY SOURCES "${runtime_sources}")

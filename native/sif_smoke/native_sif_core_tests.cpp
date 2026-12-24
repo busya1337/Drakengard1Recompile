@@ -48,11 +48,19 @@ int main() try {
     require(c.getReg(0x80000000,prev)&&prev==0x1e340,"initial SIF_SYSREG_SUBADDR");
     c.markCommandReceiverReady(); c.markIopBootReady();
     require(get(c,0x1000f230)==0x60000 && get(c,0x1000f210)==0x1e340&&c.getReg(0x80000000,prev)&&prev==0x1e340,"SMFLAG publication");
-    require(c.setReg(4,0x10000,prev)&&prev==0x10000&&get(c,0x1000f230)==0x10000,"BIOS SetReg(4) direct assignment and new-value return");
-    require(c.write(0x1000f230,0x40000,s)&&get(c,0x1000f230)==0x40000&&c.getReg(4,prev)&&prev==0x40000,"F230 direct assignment");
-    require(c.write(0x1000f230,0x20000,s)&&get(c,0x1000f230)==0x20000,"F230 overwrite, not W1C");
+    require(c.setReg(4,0x10000,prev)&&prev==0x70000&&get(c,0x1000f230)==0x70000,"BIOS SetReg(4) W1S and new-value return");
+    c.reset();
+    require(c.setReg(4,0x40000,prev)&&prev==0x40000,"SifIopReset SetReg(4) BOOTEND");
+    require(c.setReg(4,0x10000,prev)&&prev==0x50000,"SifIopReset SetReg(4) SIFINIT");
+    require(c.setReg(4,0x20000,prev)&&prev==0x70000&&c.getReg(4,prev)&&prev==0x70000&&
+            (prev&0x40000),"SifIopSync retains BOOTEND after three W1S writes");
+    c.reset(); c.markCommandReceiverReady(); c.markIopBootReady();
+    require(c.write(0x1000f230,0x40000,s)&&get(c,0x1000f230)==0x60000&&c.getReg(4,prev)&&prev==0x60000,"F230 W1S preserves published bits");
+    require(c.write(0x1000f230,0x20000,s)&&get(c,0x1000f230)==0x60000,"F230 W1S accumulated status");
     require(c.setReg(1,0x1234,prev)&&prev==0x1234&&c.getReg(1,prev)&&prev==0x1234&&get(c,0x1000f200)==0x1234,"SetReg(1)");
-    require(c.setReg(3,0x5678,prev)&&prev==0x5678&&c.getReg(3,prev)&&prev==0x5678&&get(c,0x1000f220)==0x5678,"SetReg(3)");
+    require(c.setReg(3,0x5678,prev)&&prev==0x5678&&c.getReg(3,prev)&&prev==0x5678&&get(c,0x1000f220)==0x5678,"SetReg(3) W1S");
+    require(c.write(0x1000f220,0x10,s)&&c.write(0x1000f220,0x2,s)&&
+            get(c,0x1000f220)==0x567a,"F220 W1S accumulated status");
     require(c.getReg(2,prev)&&prev==0x1e340&&c.setReg(2,0x999,prev)&&prev==0x999&&
             c.getReg(2,prev)&&prev==0x1e340&&c.getReg(0x80000002,prev)&&prev==0x999,
             "BIOS asymmetry: GetReg(2) is F210, SetReg(2) is swRegs[2]");

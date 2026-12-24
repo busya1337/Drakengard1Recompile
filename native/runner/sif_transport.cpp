@@ -3,7 +3,6 @@
 #include "fileio_rpc.h"
 #include "cdvd_rpc.h"
 #include "iop_bridge.h"
-#include "strict_device_error.h"
 #include "runtime/ps2_memory.h"
 #include "ps2_iop_transport.h"
 #include <cstring>
@@ -18,7 +17,7 @@
 
 namespace drakengard {
 namespace {
-struct Copy { uint32_t source{}, size{}; };
+struct Copy { uint32_t source{}, size{}; std::vector<uint8_t> bytes; };
 enum class Provider { Iop, FileIo, Cdvd };
 struct Binding { uint32_t sid{}; Provider provider{}; SifServer server; };
 
@@ -30,22 +29,28 @@ public:
     SifChannel channel;
     bool interrupt{};
     unsigned logs{};
-    bool rebooted{};
     std::unordered_map<uint32_t, Copy> copies;
     std::unordered_map<uint32_t, Binding> bindings;
     std::unique_ptr<IsoMedia> media;
     std::unique_ptr<CdvdRpc> drive;
 
     void rebootIop(std::string_view arguments, uint32_t mode) override {
-        std::cerr << "[iop-reboot-request] mode=" << mode << " bytes=" << arguments.size()
+        std::cerr << "[iop-reboot-native] mode=" << mode << " bytes=" << arguments.size()
                   << " arguments=";
         for (unsigned char byte : arguments) {
             if (byte >= 0x20 && byte <= 0x7e) std::cerr << char(byte);
             else std::cerr << "<" << unsigned(byte) << ">";
         }
         std::cerr << '\n';
-        activateCooperativeIop(arguments, mode);
-        rebooted = true; channel.reset(); copies.clear(); bindings.clear(); interrupt = false;
+        channel.reset(); channel.setCommandAddress(0x1e340u); channel.startReceive();
+        for (const auto& item : bindings) {
+            try { if (item.second.server.address) runtime->freeIopMemory(item.second.server.address); }
+            catch (...) {}
+            try { if (item.second.server.buffer) runtime->freeIopMemory(item.second.server.buffer); }
+            catch (...) {}
+        }
+        bindings.clear(); copies.clear(); interrupt = false;
+        resetNativeSifForReboot();
     }
 
     int32_t fileOpen(const std::string& path, uint32_t flags) override {
@@ -93,8 +98,9 @@ public:
         if (size) std::memcpy(ram + (address & 0x1fffffffu), data, size);
     }
     void replyEe(uint32_t address, const void* data, size_t size, bool raiseInterrupt) override {
-        writeEe(address, data, size);
-        interrupt |= raiseInterrupt;
+        if (!validEe(address, size)) throw std::runtime_error("Invalid EE SIF write range");
+        deliverNativeSif0Reply(address & 0x1fffffffu,
+                               static_cast<const uint8_t*>(data),size,raiseInterrupt);
         if (logs++ < 64)
             std::cerr << "[sif-reply] destination=0x" << std::hex << address
                       << " bytes=0x" << size << " irq=" << raiseInterrupt << std::dec << '\n';
@@ -102,6 +108,7 @@ public:
     SifServer bind(uint32_t sid) override {
         auto previous = bindings.find(sid);
         if (previous != bindings.end()) return previous->second.server;
+        if (sid==0x80000400u || sid==0x80000480u) ensureNativeMcservRoutes(runtime);
         const bool nativeRoute = PS2IopTransport::canBindRpc(runtime, sid);
         Provider provider = nativeRoute ? Provider::Iop : sid == 0x80000001u ? Provider::FileIo : Provider::Cdvd;
         bool available = nativeRoute || sid == 0x80000001u;
@@ -145,13 +152,12 @@ public:
         std::vector<uint8_t> snapshot(sendSize);
         if (sendSize) {
             auto copy = copies.find(server.buffer & 0x1fffffffu);
-            if (copy == copies.end() || copy->second.size < sendSize ||
-                !validEe(copy->second.source, sendSize))
+            if (copy == copies.end() || copy->second.size < sendSize)
                 throw std::runtime_error("RPC payload lacks a verified EE-to-IOP transfer");
             source = copy->second.source;
             if (!readIop(server.buffer, snapshot.data(), sendSize) ||
-                std::memcmp(snapshot.data(), ram + (source & 0x1fffffffu), sendSize) != 0)
-                throw std::runtime_error("RPC copied payload differs from its EE source");
+                std::memcmp(snapshot.data(), copy->second.bytes.data(), sendSize) != 0)
+                throw std::runtime_error("RPC copied payload differs from its recorded SIF transfer");
             copies.erase(copy);
         }
         if (binding->provider == Provider::FileIo) {
@@ -205,33 +211,34 @@ public:
     }
 };
 
-std::recursive_mutex channelsMutex;
 std::unordered_map<PS2Runtime*, std::shared_ptr<RuntimeBackend>> channels;
 }
 
 void processSifTransfer(PS2Runtime* runtime, uint8_t* ram, const ps2x::iop::SifTransfer& transfer) {
     if (!runtime) return;
-    if (transfer.phase == ps2x::iop::SifTransferPhase::BeforeCopy && strictIopActive())
-        throw StrictDeviceError("Strict SIF transfer requires actual IOP memory/tag/payload routing; HLE copy refused");
     if (transfer.kind != ps2x::iop::SifTransferKind::SetDma ||
         transfer.phase != ps2x::iop::SifTransferPhase::AfterCopy) return;
-    std::lock_guard lock(channelsMutex);
+    std::lock_guard lock(nativeSifBridgeMutex());
     auto state = channels[runtime];
     if (!state) {
         state = std::make_shared<RuntimeBackend>(runtime);
         channels[runtime] = state;
     }
     state->ram = ram;
-    if (state->rebooted) throw std::runtime_error("Post-reset EE-to-IOP DMA requires strict IOP transfer routing");
     for (const auto& binding : state->bindings)
         if ((binding.second.server.buffer & 0x1fffffffu) == (transfer.destinationAddress & 0x1fffffffu) &&
-            transfer.size <= binding.second.server.capacity)
-            state->copies[transfer.destinationAddress & 0x1fffffffu] = {transfer.sourceAddress, transfer.size};
+            transfer.size <= binding.second.server.capacity) {
+            Copy copy{transfer.sourceAddress, transfer.size, std::vector<uint8_t>(transfer.size)};
+            if (transfer.size &&
+                !runtime->readIopMemory(transfer.destinationAddress, copy.bytes.data(), transfer.size))
+                throw std::runtime_error("Cannot snapshot SIF RPC payload from IOP RAM");
+            state->copies[transfer.destinationAddress & 0x1fffffffu] = std::move(copy);
+        }
     state->channel.receive(transfer.destinationAddress, transfer.size, *state);
 }
 
 bool takeSifReplyInterrupt(PS2Runtime* runtime) {
-    std::lock_guard lock(channelsMutex);
+    std::lock_guard lock(nativeSifBridgeMutex());
     auto state = channels.find(runtime);
     if (state == channels.end()) return false;
     const bool pending = state->second->interrupt;
@@ -240,33 +247,52 @@ bool takeSifReplyInterrupt(PS2Runtime* runtime) {
 }
 
 void resetSifChannel(PS2Runtime* runtime) {
-    std::lock_guard lock(channelsMutex);
+    std::lock_guard lock(nativeSifBridgeMutex());
     channels.erase(runtime);
 }
 
 void stopSifReceive(PS2Runtime* runtime) {
     if (!runtime) throw std::runtime_error("SIF0 stop without runtime");
-    if (strictIopActive())
-        throw StrictDeviceError("Strict SIF0 stop requires reviewed original firmware procedure; HLE stop refused");
-    std::lock_guard lock(channelsMutex);
-    auto& state = channels[runtime];
-    if (!state) state = std::make_shared<RuntimeBackend>(runtime);
-    if (state->interrupt) throw std::runtime_error("SIF0 stop with a pending reply interrupt");
-    state->channel.stopReceive(*state);
-    // PS2SDK identifies SIF0 CHCR at 0x1000c000 and STR as bit 8.
-    runtime->memory().write32(0x1000c000u, runtime->memory().read32(0x1000c000u) & ~0x100u);
-    std::cerr << "[sif0-stop] receive disabled; no pending reply\n";
+    std::lock_guard lock(nativeSifBridgeMutex());
+    nativeBridgeSetSif0Receive(false);
+    std::cerr << "[sif0-stop] native receive disabled\n";
 }
 
 void startSifReceive(PS2Runtime* runtime) {
     if (!runtime) throw std::runtime_error("SIF0 start without runtime");
-    if (strictIopActive())
-        throw StrictDeviceError("Strict SIF0 start requires reviewed original firmware procedure; HLE start refused");
-    std::lock_guard lock(channelsMutex);
+    std::lock_guard lock(nativeSifBridgeMutex());
     auto& state = channels[runtime];
     if (!state) state = std::make_shared<RuntimeBackend>(runtime);
+    state->ram = runtime->memory().getRDRAM();
     state->channel.startReceive();
-    // Packet transport models reception synchronously; no guessed DMA tag is installed.
-    runtime->memory().write32(0x1000c000u, runtime->memory().read32(0x1000c000u) | 0x100u);
+    nativeBridgeSetSif0Receive(true);
+}
+
+void nativeSifChannelSetReceiveEnabled(PS2Runtime* runtime, bool enabled) {
+    if (!runtime) return;
+    std::lock_guard lock(nativeSifBridgeMutex());
+    const auto state=channels.find(runtime);
+    if (state!=channels.end()) state->second->channel.setReceiveEnabled(enabled);
+}
+
+void ensureNativeMcservRoutes(PS2Runtime* runtime) {
+    if (!runtime) return;
+    std::lock_guard lock(nativeSifBridgeMutex());
+    if (PS2IopTransport::canBindRpc(runtime,0x80000400u) &&
+        PS2IopTransport::canBindRpc(runtime,0x80000480u)) return;
+    static unsigned failures{}, successes{};
+    try {
+        const auto loaded=runtime->loadIopModule("rom0:MCSERV.IRX",nullptr,0);
+        const bool mc=PS2IopTransport::canBindRpc(runtime,0x80000400u);
+        const bool xmc=PS2IopTransport::canBindRpc(runtime,0x80000480u);
+        if ((mc || xmc) && successes++<8)
+            std::cerr << "[native-hle] mcserv ensured moduleId=" << loaded.moduleId
+                      << " canBind=" << mc << ',' << xmc << '\n';
+        else if (!mc && !xmc && failures++<8)
+            std::cerr << "[native-hle] mcserv load did not register routes moduleId="
+                      << loaded.moduleId << " handled=" << loaded.handled << '\n';
+    } catch (const std::exception& e) {
+        if (failures++<8) std::cerr << "[native-hle] mcserv registration failed: " << e.what() << '\n';
+    }
 }
 }

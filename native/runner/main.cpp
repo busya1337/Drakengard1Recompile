@@ -2,7 +2,6 @@
 #include "ps2_runtime.h"
 #include "verify_input.h"
 #include "iop_bridge.h"
-#include "firmware_functions.h"
 #include "capture/guest_frame_capture.h"
 #include "gs_production_metrics.h"
 #include "host_pad_input.h"
@@ -13,81 +12,77 @@
 #include <exception>
 #include <iostream>
 #include <memory>
-
 #include <filesystem>
 #include <fstream>
 #include <array>
 #include <cstdlib>
+#include <string>
 
 int main(int argc, char** argv) {
     drakengard::trace::enableFromEnv();
-    std::array<std::string,12> params;
-    std::array<char*,13> args{};
+    std::array<std::string,3> params;
+    std::array<char*,4> args{};
     int volume = 0;
-    if (argc == 1) {
-        const auto base = std::filesystem::absolute(argv[0]).parent_path();
+    const bool iniMode = argc == 1;
+    std::filesystem::path base;
+    if (iniMode) {
+        base = std::filesystem::absolute(argv[0]).parent_path();
         std::ifstream config(base / "Drakengard.ini");
-        params[0] = argv[0];
         std::ifstream settings(base / "volume.txt");
         int percent = 5;
         if (!settings) volume = 5;
         else if (settings >> percent && percent >= 0 && percent <= 100) volume = percent;
-        for (int i=1;i<=10;i++) {
-            if (!std::getline(config, params[i]) || params[i].empty()) {
-                std::cerr << "Missing or incomplete Drakengard.ini beside executable\n";
-                return 2;
-            }
-            if (i <= 2 || i%2 == 1)
-                params[i] = (base / params[i]).string();
+        if (!std::getline(config, params[1]) || params[1].empty() ||
+            !std::getline(config, params[2]) || params[2].empty()) {
+            std::cerr << "Drakengard.ini must contain ELF and ISO paths on its first two lines\n";
+            return 2;
         }
-        params[11] = "--ee-firmware-entry";
-        for (int i=0;i<12;i++) args[i] = params[i].data();
-        argc=12;
-        argv=args.data();
+        params[1] = (base / params[1]).string();
+        params[2] = (base / params[2]).string();
+        params[0] = argv[0];
+        for (int i=0;i<3;i++) args[i] = params[i].data();
+        argc=3; argv=args.data();
+    }
+    if (argc != 2 && argc != 3) {
+        std::cerr << "Native HLE runner takes ELF and optional ISO (no firmware/BIOS arguments)\n";
+        return 2;
+    }
 #ifdef _WIN32
+    if (iniMode) {
         auto card = base / "saves" / "Slot1.ps2";
         if (!std::getenv("DRAKENGARD_READ_ONLY_MEMORY_CARD") &&
             !std::getenv("DRAKENGARD_MEMORY_CARD") && std::filesystem::is_regular_file(card))
             _wputenv_s(L"DRAKENGARD_MEMORY_CARD", card.c_str());
         _putenv_s("DRAKENGARD_VIRTUAL_PAD","1");
         _putenv_s("DRAKENGARD_IOP_VIDEO_EVENTS","1");
-        _putenv_s("DRAKENGARD_IOP_RUNTIME_BUDGET","1000000");
-        if (!std::getenv("DRAKENGARD_INTERNAL_SCALE"))
-            _putenv_s("DRAKENGARD_INTERNAL_SCALE","1");
-        if (!std::getenv("DRAKENGARD_CPU_GS_WORKER"))
-            _putenv_s("DRAKENGARD_CPU_GS_WORKER","1");
-        if (!std::getenv("DRAKENGARD_GS_DIRECT_TINY"))
-            _putenv_s("DRAKENGARD_GS_DIRECT_TINY","1");
         std::cerr.unsetf(std::ios_base::unitbuf);
+    }
+    if (!std::getenv("DRAKENGARD_INTERNAL_SCALE")) _putenv_s("DRAKENGARD_INTERNAL_SCALE","1");
+    if (!std::getenv("DRAKENGARD_CPU_GS_WORKER")) _putenv_s("DRAKENGARD_CPU_GS_WORKER","1");
+    if (!std::getenv("DRAKENGARD_GS_DIRECT_TINY")) _putenv_s("DRAKENGARD_GS_DIRECT_TINY","1");
 #endif
-    }
-    if ((argc != 2 && argc != 3 && argc != 11 && argc != 12) ||
-        (argc == 12 && std::string(argv[11]) != "--ee-firmware-init" &&
-                       std::string(argv[11]) != "--ee-firmware-entry")) {
-        std::cerr << "Pass the locally verified boot ELF; use scripts/run_native.py\n";
-        return 2;
-    }
     try {
         if (!verifyEuropeElf(argv[1])) {
             std::cerr << "Native input refused: cannot hash file or wrong Europe ELF SHA-256\n";
             return 2;
         }
         std::cout << "Verified Europe ELF SHA-256" << std::endl;
-        if (argc >= 3) {
-            if (!verifyEuropeIso(argv[2])) {
-                std::cerr << "Native input refused: cannot hash file or wrong Europe ISO SHA-256\n";
-                return 2;
-            }
-            std::cout << "Verified Europe ISO SHA-256" << std::endl;
-            PS2Runtime::IoPaths paths;
-            paths.cdImage = argv[2];
-            PS2Runtime::setIoPaths(paths);
+        std::string iso;
+        if (argc == 3) iso = argv[2];
+        else iso = PS2Runtime::getIoPaths().cdImage.string();
+        if (iso.empty()) {
+            std::cerr << "Native HLE runner requires an ISO path or configured disc image\n";
+            return 2;
         }
-        if (argc >= 11) {
-            drakengard::prepareCooperativeIop({argv[3], argv[4], argv[5], argv[6],
-                argv[7], argv[8], argv[9], argv[10], argv[2]});
-            drakengard::trace::checkpoint(1);
+        if (!verifyEuropeIso(iso.c_str())) {
+            std::cerr << "Native input refused: cannot hash file or wrong Europe ISO SHA-256\n";
+            return 2;
         }
+        std::cout << "Verified Europe ISO SHA-256" << std::endl;
+        PS2Runtime::IoPaths paths = PS2Runtime::getIoPaths();
+        paths.cdImage = iso;
+        PS2Runtime::setIoPaths(paths);
+
         auto runtime = std::make_unique<PS2Runtime>();
         struct Diagnostics {
             unsigned frames{};
@@ -117,12 +112,10 @@ int main(int argc, char** argv) {
                 std::cerr << std::endl;
             }, nullptr, &diagnostics);
         runtime->setMissingFunctionPolicy(PS2Runtime::MissingFunctionPolicy::Stop);
-        // File-driven diagnostics must progress without restoring/focusing the
-        // window. Raylib otherwise blocks EndDrawing while iconified, including
-        // guest-stop/error propagation. This changes host event waiting only.
         const bool controlled=configureHostPadWindow();
         if (!runtime->initialize("Drakengard PAL RU | experimental")) return 3;
         drakengard::initializeRasterDevice();
+        drakengard::initializeNativeSif(*runtime);
         if (volume && !controlled) {
             try {
                 diagnostics.audio = std::make_unique<drakengard::HostAudioOutput>(volume / 100.0f);
@@ -145,14 +138,6 @@ int main(int argc, char** argv) {
         diagnostics.capture.enable(runtime->gs());
         if (!runtime->loadELF(argv[1])) return 4;
         drakengard::trace::checkpoint(2);
-        if (argc == 12) {
-            runFirmwareInitialization(*runtime, argv[7]);
-            drakengard::trace::checkpoint(3);
-            if (std::string(argv[11]) == "--ee-firmware-init") return 5;
-            drakengard::enterGameAfterFirmware();
-            drakengard::trace::checkpoint(4);
-            std::cerr << "[firmware-game-entry] start loaded ELF after guest BOOTEND; experimental, not full BIOS boot\n";
-        }
         try { runtime->run(); }
         catch (...) {
             drakengard::trace::checkpoint(6);

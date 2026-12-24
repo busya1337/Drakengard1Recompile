@@ -32,6 +32,7 @@ public:
     void setCommandAddress(uint32_t address) { m_commandAddress = address; }
     void stopReceive(SifBackend& backend);
     void startReceive() { m_receiveEnabled = true; }
+    void setReceiveEnabled(bool enabled) { m_receiveEnabled = enabled; }
     bool ready() const { return m_ready; }
     uint32_t receiveAddress() const { return m_receive; }
 

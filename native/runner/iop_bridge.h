@@ -1,21 +1,25 @@
 #pragma once
-#include "iop_boot.h"
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <mutex>
 #include <optional>
 #include <span>
-#include <string_view>
+#include "../iop_probe/dualshock2.h"
+
+class PS2Runtime;
+struct R5900Context;
 
 namespace drakengard {
-void prepareCooperativeIop(const IopBootInputs& inputs);
+std::recursive_mutex& nativeSifBridgeMutex();
+void nativeBridgeSetSif0Receive(bool armed);
+void initializeNativeSif(PS2Runtime& runtime);
+void resetNativeSifForReboot();
+void deliverNativeSif0Reply(uint32_t address, const uint8_t* data, size_t size, bool raiseInterrupt);
+bool invokeNativeSifSyscall(uint8_t* ram, R5900Context* ctx, PS2Runtime* runtime, uint32_t number);
+bool getLastVirtualPadInput(VirtualPadInput& out);
 void setCooperativeAudioSink(std::function<void(std::array<int32_t,2>)> sink);
-void activateCooperativeIop(std::string_view arguments, uint32_t mode);
-void beginFirmwareExperiment();
-void finishFirmwareExperiment();
-void enterGameAfterFirmware();
 bool strictIopActive();
-bool firmwareGameEntryActive();
-void bindFirmwareEeRam(std::span<uint8_t> ram, std::span<uint8_t> scratchpad,
-                       uint32_t initialEnableWord, std::function<uint32_t()> dmaControl);
-void advanceFirmwareIop();
 bool advanceFirmwareIopWhileEeIdle();
 void advanceFirmwareIopForEeCycles(uint64_t cycles);
 void firmwareIopVideoEvent(bool start);
@@ -29,8 +33,8 @@ bool eeIntcWrite(uint32_t address, uint32_t value);
 void latchEeIntcCause(uint32_t cause);
 std::optional<uint32_t> eeIpuRead(uint32_t address);
 std::optional<uint64_t> eeIpuRead64(uint32_t address);
-bool eeIpuWrite(uint32_t address,uint32_t value);
-bool eeIpuWrite64(uint32_t address,uint64_t value);
+bool eeIpuWrite(uint32_t address, uint32_t value);
+bool eeIpuWrite64(uint32_t address, uint64_t value);
 void writeEeIpuInput(std::span<const uint8_t,16> bytes);
 void readEeIpuOutput(std::span<uint8_t,16> bytes);
 bool takeEeIpuInterrupt();

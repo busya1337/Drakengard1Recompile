@@ -21,7 +21,7 @@ endif()
 set(strict_system "${guarded_system}")
 set(unknown_warning "        std::cerr << \"Warning: Unimplemented PS2 syscall called. PC=0x\"")
 string(REPLACE "${unknown_warning}"
-    "        if (syscallId == 0x6bu) { if (invokeFirmwareSifSyscall(rdram, ctx, runtime, 0x6bu)) return; drakengard::trace::emit(drakengard::trace::Kind::EeSifSyscallEnter, 0x6bu, getRegU32(ctx, 4), getRegU32(ctx, 5), 0, ctx->pc, 1u); drakengard::stopSifReceive(runtime); return; }\n${unknown_warning}"
+    "        if (syscallId == 0x6bu) { drakengard::invokeNativeSifSyscall(rdram, ctx, runtime, 0x6bu); return; }\n${unknown_warning}"
     stopped_system "${strict_system}")
 if(stopped_system STREQUAL strict_system)
     message(FATAL_ERROR "Pinned syscall fallback dispatch contract changed")
@@ -32,7 +32,7 @@ string(REPLACE "throw std::runtime_error(\"No generated code for installed sysca
     "diagnoseMissingHandler(rdram, PS2_RAM_SIZE, handler); throw std::runtime_error(\"No generated code for installed syscall handler\");"
     strict_system "${strict_system}")
 file(CONFIGURE OUTPUT "${strict_file}"
-    CONTENT "#include <stdexcept>\n#include \"firmware_functions.h\"\n#include \"reference_trace.h\"\n#include \"sif_transport.h\"\n#include \"diagnostic.h\"\n${strict_system}" @ONLY)
+    CONTENT "#include <stdexcept>\n#include \"iop_bridge.h\"\n#include \"reference_trace.h\"\n#include \"sif_transport.h\"\n#include \"diagnostic.h\"\n${strict_system}" @ONLY)
 get_target_property(runtime_sources ps2_runtime SOURCES)
 list(FILTER runtime_sources EXCLUDE REGEX "Syscalls/System[.]cpp$")
 set_property(TARGET ps2_runtime PROPERTY SOURCES "${runtime_sources}")
