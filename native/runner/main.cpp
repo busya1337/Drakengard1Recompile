@@ -6,6 +6,7 @@
 #include "gs_production_metrics.h"
 #include "host_pad_input.h"
 #include "host_audio_output.h"
+#include "test_menu.h"
 #include "DrakengardConfig.h"
 #include "runtime/ee_scheduler.h"
 #include "ee_write_watch.h"
@@ -238,6 +239,7 @@ int main(int argc, char** argv) {
             [](PS2Runtime& rt, void* data) {
                 auto& state = *static_cast<Diagnostics*>(data);
                 pollVirtualPadInput();
+                drakengard::testMenuDrawOverlay();
                 state.capture.observe(rt.gs());
                 drakengard::pollGsProductionMetrics();
                 auto& ticks = state.frames;
