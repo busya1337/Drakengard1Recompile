@@ -404,7 +404,10 @@ bool firmwareDmaWrite(uint32_t address,uint32_t value) {
         !(bridge.runtime->memory().read32(0x1000e000u)&1u))
         throw StrictDeviceError("Native SIF1 DMA requires guest DMAE enable (D_CTRL bit 0)");
     try { if(!bridge.core.write(address,value,bridge.sink)) throw StrictDeviceError(bridge.core.lastError().empty()?"Rejected native SIF MMIO write":bridge.core.lastError()); }
-    catch(const StrictDeviceError&) { throw; } catch(const std::exception& e) { throw StrictDeviceError(e.what()); } return true;
+    catch(const StrictDeviceError&) { throw; } catch(const std::exception& e) { throw StrictDeviceError(e.what()); }
+    if (address == 0x1000f590u)
+        drakengard::trace::emitCounted(drakengard::trace::Kind::EeDmaControl, address, value, 0, 0);
+    return true;
 }
 std::optional<uint32_t> cooperativeSifRead(uint32_t address) { return firmwareDmaRead(address); }
 bool cooperativeSifWrite(uint32_t address,uint32_t value) { return firmwareDmaWrite(address,value); }
