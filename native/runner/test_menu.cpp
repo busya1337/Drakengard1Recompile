@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iomanip>
+#include <iostream>
 #include <mutex>
 #include <sstream>
 
@@ -30,16 +31,30 @@ bool enabled() {
 }
 bool paused;
 unsigned steps;
+bool loggedEntry;
+bool loggedPause;
 bool read(uint8_t* ram, uint32_t address, void* out, size_t size) {
     if (!ram || address > PS2_RAM_SIZE || size > PS2_RAM_SIZE - address) return false;
     std::memcpy(out, ram + address, size);
     return true;
 }
-void command(bool pause, unsigned step) {
+void togglePause() {
     std::lock_guard lock(mutex);
-    paused = pause;
-    if (!pause) steps = 0;
-    steps += step;
+    if (paused) {
+        paused = false;
+        steps = 0;
+    } else {
+        paused = true;
+    }
+}
+void requestStep() {
+    std::lock_guard lock(mutex);
+    if (paused) ++steps;
+}
+void resume() {
+    std::lock_guard lock(mutex);
+    paused = false;
+    steps = 0;
 }
 void text(int x, int y, const std::string& value, int size = 16) {
     DrawText(value.c_str(), x, y, size, RAYWHITE);
@@ -71,14 +86,24 @@ bool testMenuGameTick(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
     read(rdram, 0x346850, snap.generic.data(), snap.generic.size());
     read(rdram, 0x3b4c20, snap.manager.data(), sizeof(snap.manager));
     read(rdram, 0x3b4c9c, &snap.flags, sizeof(snap.flags));
+    bool firstEntry{}, shouldPause{}, firstPause{};
     {
         std::lock_guard lock(mutex);
         snap.entries = latest.entries + 1;
         snap.paused = paused;
         latest = snap;
-        if (!paused) return false;
-        if (steps) { --steps; return false; }
+        firstEntry = !loggedEntry;
+        loggedEntry = true;
+        if (paused && steps) --steps;
+        else if (paused) {
+            shouldPause = true;
+            firstPause = !loggedPause;
+            loggedPause = true;
+        }
     }
+    if (firstEntry) std::cerr << "[test-menu] active entries=" << snap.entries << '\n';
+    if (!shouldPause) return false;
+    if (firstPause) std::cerr << "[test-menu] paused\n";
     const uint32_t target = GPR_U32(ctx, 31);
     ctx->pc = target;
 #if defined(PS2X_STRICT_RETURN_DIAGNOSTICS) && PS2X_STRICT_RETURN_DIAGNOSTICS
@@ -89,19 +114,24 @@ bool testMenuGameTick(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
 
 void testMenuDrawOverlay() {
     if (!enabled() || !IsWindowReady()) return;
+    static bool exitKeyDisabled;
+    if (!exitKeyDisabled) {
+        SetExitKey(KEY_NULL);
+        exitKeyDisabled = true;
+    }
     Snapshot s;
     { std::lock_guard lock(mutex); s = latest; }
-    if (IsKeyPressed(KEY_P) || IsKeyPressed(KEY_F1)) command(!s.paused, 0);
-    if (IsKeyPressed(KEY_SPACE) && s.paused) { std::lock_guard lock(mutex); ++steps; }
-    if (IsKeyPressed(KEY_R)) command(false, 0);
+    if (IsKeyPressed(KEY_P) || IsKeyPressed(KEY_F1)) togglePause();
+    if (IsKeyPressed(KEY_SPACE)) requestStep();
+    if (IsKeyPressed(KEY_R)) resume();
     static int page;
     if (IsKeyPressed(KEY_PAGE_UP)) page = (page + 4) % 5;
     if (IsKeyPressed(KEY_PAGE_DOWN)) page = (page + 1) % 5;
     DrawRectangle(18, 18, 780, 500, Fade(BLACK, 0.88f));
     DrawRectangleLines(18, 18, 780, 500, SKYBLUE);
-    if (button({620, 24, 78, 26}, s.paused ? "Resume" : "Pause")) command(!s.paused, 0);
-    if (button({704, 24, 78, 26}, "Run")) command(false, 0);
-    if (s.paused && button({620, 54, 162, 26}, "Step once")) { std::lock_guard lock(mutex); ++steps; }
+    if (button({620, 24, 78, 26}, s.paused ? "Resume" : "Pause")) togglePause();
+    if (button({704, 24, 78, 26}, "Run")) resume();
+    if (s.paused && button({620, 54, 162, 26}, "Step once")) requestStep();
     text(32, 28, TextFormat("TEST MENU  tick %llu  %s",
          static_cast<unsigned long long>(s.entries), s.paused ? "PAUSED" : "RUNNING"), 18);
     text(32, 54, "[P/F1] pause  [SPACE] step  [R] run  [PageUp/PageDown] page");
