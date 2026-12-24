@@ -4,11 +4,13 @@ function(drakengard_configure_runner)
         message(FATAL_ERROR "Enable pinned PS2Recomp runtime targets first")
     endif()
     get_filename_component(REPO_ROOT "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../.." ABSOLUTE)
-    include("${REPO_ROOT}/native/runner/cmake/iop_subsystem.cmake")
-    drakengard_configure_hle_iop_subsystem("${REPO_ROOT}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${REPO_ROOT}/config/Drakengard.ini")
+    file(READ "${REPO_ROOT}/config/Drakengard.ini" DRAKENGARD_DEFAULT_CONFIG)
+    configure_file("${REPO_ROOT}/native/config/DefaultConfigText.h.in"
+        "${CMAKE_BINARY_DIR}/DrakengardDefaultConfig.h" @ONLY)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        "${REPO_ROOT}/work/fingerprints.json"
+        "${REPO_ROOT}/config/profile.json"
         "${REPO_ROOT}/scripts/local_fingerprints.py")
     execute_process(COMMAND "${Python3_EXECUTABLE}"
         "${REPO_ROOT}/scripts/local_fingerprints.py" header RESULT_VARIABLE fingerprint_result)
@@ -49,6 +51,10 @@ function(drakengard_configure_runner)
     target_sources(ps2EntryRunner PRIVATE
         "${REPO_ROOT}/native/runner/main.cpp"
         "${REPO_ROOT}/native/runner/host_pad_input.cpp"
+        "${REPO_ROOT}/native/config/IniFile.cpp"
+        "${REPO_ROOT}/native/config/DrakengardConfig.cpp"
+        "${REPO_ROOT}/native/controls/ControlSettings.cpp"
+        "${REPO_ROOT}/native/controls/ControlMapper.cpp"
         "${REPO_ROOT}/native/runner/host_audio_output.cpp"
         "${REPO_ROOT}/native/runner/pad_control_file.cpp"
         "${REPO_ROOT}/native/runner/host_arrow_input.cpp" ${guest_sources})
@@ -78,6 +84,8 @@ function(drakengard_configure_runner)
         "${REPO_ROOT}/native/runner/cdvd_rpc.cpp"
         "${REPO_ROOT}/native/runner/sif_transport.cpp")
     target_sources(ps2EntryRunner PRIVATE "${REPO_ROOT}/native/runner/iop_bridge.cpp")
+    include("${REPO_ROOT}/native/runner/cmake/iop_subsystem.cmake")
+    drakengard_configure_hle_iop_subsystem("${REPO_ROOT}")
     include("${REPO_ROOT}/native/runner/cmake/trace_hooks.cmake")
     drakengard_enable_reference_trace("${REPO_ROOT}")
     set_source_files_properties("${REPO_ROOT}/native/runner/sif_transport.cpp"
@@ -85,6 +93,9 @@ function(drakengard_configure_runner)
         INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib")
     target_include_directories(ps2EntryRunner PRIVATE "${kernel_units}")
     target_include_directories(ps2EntryRunner PRIVATE "${GENERATED_DIR}")
+    target_include_directories(ps2EntryRunner PRIVATE "${REPO_ROOT}/native/controls")
+    target_include_directories(ps2EntryRunner PRIVATE "${REPO_ROOT}/native/config" "${CMAKE_BINARY_DIR}")
+    target_compile_features(ps2EntryRunner PRIVATE cxx_std_20)
     set_target_properties(ps2EntryRunner PROPERTIES
         UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 16 INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF)
     if(NOT WIN32)

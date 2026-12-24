@@ -1,5 +1,7 @@
 #pragma once
 #include <cstdint>
+#include <string>
+void configureHostPadControls(const std::string& controlsIniPath);
 void pollVirtualPadInput();
 bool configureHostPadWindow();
 bool hostPadWindowRunsAlways();

@@ -10,38 +10,44 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
+PROFILE_MANIFEST = ROOT / "config/profile.json"
 MANIFEST = ROOT / "work/fingerprints.json"
 HEADER = ROOT / "work/fingerprints.h"
 PROFILE = "SLES-52322-1.01"
 KEYS = {"elf", "iso", "kernel_image"}
 
 
-def read_manifest(path=None):
-    path = MANIFEST if path is None else path
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
-    if data.get("schema") != 1 or data.get("profile") != PROFILE:
-        raise ValueError("Unsupported local fingerprint profile")
-    hashes = data.get("sha256", {})
-    if not isinstance(hashes, dict) or not KEYS <= hashes.keys() or any(
-        not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
-        for value in hashes.values()
-    ):
-        raise ValueError("Invalid local fingerprint manifest")
-    return hashes
+def read_manifest(path=PROFILE_MANIFEST):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        hashes = data.get("sha256") if isinstance(data, dict) else None
+        sizes = data.get("input_sizes") if isinstance(data, dict) else None
+        if (data.get("schema") != 1 or data.get("profile") != PROFILE
+                or not isinstance(hashes, dict) or set(hashes) != KEYS
+                or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
+                       for value in hashes.values())
+                or ("input_sizes" in data and (
+                    not isinstance(sizes, dict)
+                    or any(type(value) is not int or value <= 0 for value in sizes.values())))):
+            raise ValueError
+        return hashes
+    except (OSError, UnicodeError, json.JSONDecodeError, AttributeError, ValueError, TypeError) as error:
+        raise ValueError("Invalid public fingerprint manifest") from error
 
 
 def expected(key):
     try:
         return read_manifest()[key]
-    except (OSError, KeyError, ValueError) as error:
-        raise ValueError("Missing or invalid local fingerprints; enroll inputs first") from error
+    except (KeyError, ValueError) as error:
+        raise ValueError("Missing or invalid public profile fingerprints") from error
 
 
 def write_header():
     hashes = read_manifest()
-    text = "// Generated locally. Never publish.\n#pragma once\n"
+    text = "// Generated locally from the public profile.\n#pragma once\n"
     for key, name in (("elf", "LocalElfSha256"), ("iso", "LocalIsoSha256")):
         text += f'inline constexpr char {name}[] = "{hashes[key]}";\n'
+    HEADER.parent.mkdir(parents=True, exist_ok=True)
     if not HEADER.exists() or HEADER.read_text(encoding="utf-8") != text:
         HEADER.write_text(text, encoding="utf-8")
     # Migrate an existing local extraction only after matching the enrolled hash.
@@ -109,9 +115,19 @@ def main():
     sub.add_parser("header")
     args = parser.parse_args()
     if args.command == "enroll":
-        if MANIFEST.exists():
-            parser.error("Local manifest already exists; preserve it or remove it explicitly")
         hashes = enroll(args.iso)
+        for key, value in hashes.items():
+            if value != expected(key):
+                parser.error(f"{key} does not match the public profile")
+        if MANIFEST.exists():
+            try:
+                existing = json.loads(MANIFEST.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                parser.error("Existing local fingerprint record is invalid")
+            if existing.get("sha256") != hashes:
+                parser.error("Existing local fingerprint record differs")
+            write_header()
+            return
         MANIFEST.parent.mkdir(parents=True, exist_ok=True)
         with MANIFEST.open("x", encoding="utf-8") as stream:
             from intake import relative_label
