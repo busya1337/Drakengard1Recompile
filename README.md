@@ -1,4 +1,4 @@
-# Drakengard PAL RU — experimental native Windows build
+# Drakengard PAL RU — experimental native Windows and Linux build
 
 This source fork of [k1gs/Drakengard1Recompile](https://github.com/k1gs/Drakengard1Recompile) targets Russian PAL SLES-52322 version 1.01. Support for other revisions is unconfirmed. This is an unofficial research project. No game image, firmware, generated guest code or saves are distributed.
 
@@ -7,12 +7,12 @@ This source fork of [k1gs/Drakengard1Recompile](https://github.com/k1gs/Drakenga
 | Stage | Status | Remaining verification |
 | --- | --- | --- |
 | Preparation | Local read-only input verification and experimental translation pipeline | Function discovery and translation coverage |
-| Runtime | Windows build and EE/IOP startup have been exercised | Runtime coverage and timing across later transitions |
+| Runtime | Windows build and EE/IOP startup have been exercised; Linux build and smoke tests are supported | Linux runtime and visual verification, runtime coverage and timing across later transitions |
 | Presentation | Title screen and Chapter 3 save loading observed in earlier tests | Mission transition, visual accuracy and sustained execution |
 | Graphics | Experimental OpenGL compute backend processes GS commands; raylib handles presentation | GS memory synchronization, textures, depth, blending, video and HUD |
 | Audio and input | Host audio and controller paths are implemented | Continuous audio and broader in-game input verification |
 | Saves | A copied card has loaded successfully | New save and subsequent reload on an isolated copy |
-| Checks | Current Python suite contains 79 tests | Full runtime and visual validation remain ongoing |
+| Checks | Current Python suite contains 149 tests | Full runtime and visual validation remain ongoing |
 
 The GPU path is experimental. GPU execution alone does not establish a performance improvement or visual equivalence. The title's latch counter counts buffer updates, including repeats, and does not measure game FPS. Stable 60 FPS and sustained gameplay are unverified.
 
@@ -30,7 +30,18 @@ python scripts/build_pal.py "YOUR_ISO_PATH"
 Replace the placeholder with the local path to your disc image.
 Verify the disc revision independently before enrollment. Local fingerprints check input consistency across builds and do not establish revision compatibility. Enrollment creates a private local manifest and refuses to overwrite an existing one.
 
-The local package lives in `out/Drakengard`. Keep it private. Launch `Drakengard.exe` with the ISO at its original path. The second line of `Drakengard.ini` points to the ISO.
+Linux x64 uses the same preparation and private inputs. Install a C++20 compiler, CMake, Ninja, pkg-config, OpenSSL 3, X11/GLX and raylib/FFmpeg development packages (on Debian/Ubuntu: `clang ninja-build pkg-config libssl-dev libgl1-mesa-dev libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev`). Do not set `CMAKE_TOOLCHAIN_FILE`; if you previously sourced `tools/env.sh` for a Windows cross-build, use a fresh shell. Then run:
+
+```bash
+git clone https://github.com/ran-j/PS2Recomp.git tools/ps2recomp
+git -C tools/ps2recomp checkout --detach eb8688b2fd191129f103a39543002c005b33409c
+python3 scripts/local_fingerprints.py enroll --iso "YOUR_ISO_PATH" --confirm-revision SLES-52322-1.01
+python3 scripts/build_pal.py "YOUR_ISO_PATH"
+```
+
+The Windows cross-build uses `build/`; the native Linux build uses `build/linux` so both can coexist. The Linux GPU compute context uses a separate GLX OpenGL 4.3 core pbuffer context on the host X display; raylib opens the game window through GLFW/X11.
+
+The local package lives in `out/Drakengard`. Keep it private. Launch `Drakengard.exe` on Windows or `Drakengard` on Linux with the ISO at its original path. The second line of `Drakengard.ini` points to the ISO.
 
 Press Enter during the intro and again at the title screen. The game stream starts at 5% volume. Set `volume.txt` to an integer from 0 to 100 before launch. Zero and automated controller tests keep the audio device closed. Audio may break up when the guest runs slowly.
 
@@ -44,7 +55,7 @@ The default is the experimental GPU backend. The 16:9 camera and draw-distance a
 | --- | --- | --- |
 | GPU5 card screen | 4.74 latches/s in one logged interval | RTX 4070 Ti, OpenGL compute backend, GPU5 build |
 | Subsequent GPU5 intervals | 4.68, 4.60 and 4.65 latches/s | Same run |
-| Public Python checks | 79 tests passed with Clang available after fingerprint changes | Local test environment |
+| Public Python checks | 149 tests passed with Clang available after fingerprint changes | Local test environment |
 
 Latch rates include repeated frames and cannot establish unique FPS or simulation speed. Concurrent system load was not recorded. These intervals do not establish a controlled CPU/GPU comparison or a gameplay benchmark. Set `DRAKENGARD_PROFILE=1` to log wall times every 60 latches.
 

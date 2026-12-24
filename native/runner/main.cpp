@@ -60,6 +60,22 @@ int main(int argc, char** argv) {
     if (!std::getenv("DRAKENGARD_INTERNAL_SCALE")) _putenv_s("DRAKENGARD_INTERNAL_SCALE","1");
     if (!std::getenv("DRAKENGARD_CPU_GS_WORKER")) _putenv_s("DRAKENGARD_CPU_GS_WORKER","1");
     if (!std::getenv("DRAKENGARD_GS_DIRECT_TINY")) _putenv_s("DRAKENGARD_GS_DIRECT_TINY","1");
+#else
+    if (iniMode) {
+        auto card = base / "saves" / "Slot1.ps2";
+        if (!std::getenv("DRAKENGARD_READ_ONLY_MEMORY_CARD") &&
+            !std::getenv("DRAKENGARD_MEMORY_CARD") && std::filesystem::is_regular_file(card))
+            setenv("DRAKENGARD_MEMORY_CARD", card.c_str(), 1);
+        setenv("DRAKENGARD_VIRTUAL_PAD","1",1);
+        setenv("DRAKENGARD_IOP_VIDEO_EVENTS","1",1);
+        std::cerr.unsetf(std::ios_base::unitbuf);
+    }
+    if (!std::getenv("DRAKENGARD_INTERNAL_SCALE"))
+        setenv("DRAKENGARD_INTERNAL_SCALE","1",1);
+    if (!std::getenv("DRAKENGARD_CPU_GS_WORKER"))
+        setenv("DRAKENGARD_CPU_GS_WORKER","1",1);
+    if (!std::getenv("DRAKENGARD_GS_DIRECT_TINY"))
+        setenv("DRAKENGARD_GS_DIRECT_TINY","1",1);
 #endif
     try {
         if (!verifyEuropeElf(argv[1])) {

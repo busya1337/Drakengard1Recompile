@@ -45,9 +45,9 @@ class NativeLaunchTests(unittest.TestCase):
         result, root, child = self.fixture(["--virtual-pad", "--gs-metrics"])
         self.assertEqual(result, 0)
         call = child.call_args
-        self.assertEqual(call.args[0], [str(root / "build/native/ps2xRuntime/ps2EntryRunner.exe"),
-                                        str(root / "work/local_input/boot.elf"),
-                                        str((root / "synthetic.iso").resolve())])
+        elf = root / "work/local_input/boot.elf"
+        expected = run_native.executable_command(run_native.runner_executable(root))
+        self.assertEqual(call.args[0], expected + [str(elf), str((root / "synthetic.iso").resolve())])
         self.assertEqual(call.kwargs["env"]["DRAKENGARD_VIRTUAL_PAD"], "1")
         record = json.loads((root / "work/native-run-001/result.json").read_text())
         self.assertTrue(record["gs_metrics_experiment"])

@@ -76,6 +76,9 @@ target_include_directories(${target} PUBLIC
 target_compile_features(${target} PUBLIC cxx_std_20)
 if(WIN32)
     target_link_libraries(${target} PUBLIC bcrypt)
+else()
+    find_package(OpenSSL 3 REQUIRED)
+    target_link_libraries(${target} PUBLIC OpenSSL::Crypto)
 endif()
 
 endfunction()

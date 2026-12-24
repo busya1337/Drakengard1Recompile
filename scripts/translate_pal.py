@@ -8,7 +8,8 @@ import struct
 import subprocess
 from pathlib import Path as P
 
-from intake import inspect_elf
+from build_paths import executable_command, recompiler_executable
+from intake import ROOT, inspect_elf
 from lift import validate_map
 from pal_entries import register_entries
 
@@ -34,7 +35,7 @@ def conf(img, mp, out, rows):
     )
     with open("work/" + out + ".log", "w") as log:
         subprocess.run(
-            ["build/ps2recomp-tools/ps2xRecomp/ps2_recomp.exe", str(cfg)],
+            executable_command(recompiler_executable(ROOT)) + [str(cfg)],
             stdout=log,
             stderr=subprocess.STDOUT,
             check=True,

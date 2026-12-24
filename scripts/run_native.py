@@ -1,5 +1,6 @@
 """Bounded diagnostic native launch for the exact verified Europe ELF."""
 from local_fingerprints import expected
+from build_paths import executable_command, runner_executable
 import argparse
 import json
 import os
@@ -37,7 +38,7 @@ def main(argv=None):
         disc = args.disc.resolve()
         if not disc.is_file():
             raise ValueError("Missing completed ISO; pass --disc explicitly")
-        exe = ROOT / "build/native/ps2xRuntime/ps2EntryRunner.exe"
+        exe = runner_executable(ROOT)
         executable = fingerprint(exe)
         run = ROOT / "work" / f"native-run-{args.run:03d}"
         run.mkdir(parents=True, exist_ok=False)
@@ -53,7 +54,7 @@ def main(argv=None):
             "read_only_memory_card": args.read_only_memory_card is not None,
             "writable_memory_card": args.memory_card is not None,
         }
-        command = [str(exe), str(elf), str(disc)]
+        command = executable_command(exe) + [str(elf), str(disc)]
         environment = os.environ.copy()
         for key in ("DRAKENGARD_VIRTUAL_PAD", "DRAKENGARD_PAD_CONTROL",
                     "DRAKENGARD_GS_METRICS_OUTPUT", "DRAKENGARD_READ_ONLY_MEMORY_CARD",

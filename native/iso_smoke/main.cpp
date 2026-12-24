@@ -15,7 +15,6 @@ namespace {
 using Bytes = std::vector<uint8_t>;
 constexpr size_t Sector = 2048;
 void check(bool value) { if (!value) throw std::runtime_error("ISO synthetic assertion failed"); }
-#ifdef _WIN32
 void checkVirtualCardAuth(drakengard::IsoMedia& media) {
     drakengard::VirtualCardAuth auth;
     drakengard::CdvdDevice cdvd(media);
@@ -97,7 +96,6 @@ void checkVirtualCardAuth(drakengard::IsoMedia& media) {
         check(scmd(0x88) == Bytes{0x80});
     }
 }
-#endif
 void both(Bytes& bytes, size_t offset, uint32_t value) {
     for (unsigned n = 0; n < 4; ++n) {
         bytes[offset + n] = uint8_t(value >> (8 * n));
@@ -281,9 +279,7 @@ int main() {
         bool missingAuthParameter = false;
         try { device.writeRegister(0x16, 0x80); } catch (const std::runtime_error&) { missingAuthParameter = true; }
         check(missingAuthParameter && device.readRegister(0x17) == 0x40);
-#ifdef _WIN32
         checkVirtualCardAuth(media);
-#endif
         unsigned clockReads = 0;
         device.setClockSource([&] { ++clockReads; return drakengard::CdvdCalendar{2000, 2, 29, 23, 59, 58}; });
         device.writeRegister(0x16, 8);
