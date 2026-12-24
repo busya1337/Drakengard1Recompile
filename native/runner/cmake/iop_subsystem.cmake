@@ -68,6 +68,44 @@ function(drakengard_patch_hle_iop_subsystem_source input_cpp output_cpp)
     file(CONFIGURE OUTPUT "${output_cpp}" CONTENT "${code}" @ONLY)
 endfunction()
 
+function(drakengard_patch_hle_mcserv_source input_cpp output_cpp)
+    file(READ "${input_cpp}" code)
+    drakengard_replace_pinned(code
+        "#include \"../iop_service.h\""
+        "#include \"iop_service.h\""
+        "mcserv IOP service include")
+    drakengard_replace_pinned(code
+        "#include \"../rpc_reply.h\""
+        "#include \"rpc_reply.h\""
+        "mcserv RPC reply include")
+    drakengard_replace_pinned(code
+        "constexpr uint32_t kMcservVersion = 0x0205u;"
+        "constexpr uint32_t kMcservVersion = 0x020au;"
+        "mcserv version")
+    drakengard_replace_pinned(code
+        "constexpr uint32_t kMcmanVersion = 0x0206u;"
+        "constexpr uint32_t kMcmanVersion = 0x020eu;"
+        "mcman version")
+    drakengard_replace_pinned(code
+        "            ChangePriority,\n            Unknown,"
+        "            ChangePriority,\n            GetSlotMax,\n            Unknown,"
+        "mcserv GetSlotMax operation")
+    drakengard_replace_pinned(code
+        "            case 0x14u:\n                return Operation::ChangePriority;"
+        "            case 0x14u:\n                return Operation::ChangePriority;\n            case 0x15u:\n                return Operation::GetSlotMax;"
+        "mcserv GetSlotMax decode")
+    drakengard_replace_pinned(code
+        "                case Operation::ChangePriority:\n                    return kSucceeded;\n                default:"
+        "                case Operation::ChangePriority:\n                    return kSucceeded;\n                case Operation::GetSlotMax:\n                    return 1;\n                default:"
+        "mcserv GetSlotMax descriptor")
+    string(FIND "${code}" "0x0205u" old_mcserv)
+    string(FIND "${code}" "0x0206u" old_mcman)
+    if(NOT old_mcserv LESS 0 OR NOT old_mcman LESS 0)
+        message(FATAL_ERROR "Old pinned memory-card handshake version remains")
+    endif()
+    file(CONFIGURE OUTPUT "${output_cpp}" CONTENT "${code}" @ONLY)
+endfunction()
+
 function(drakengard_configure_hle_iop_subsystem repo_root)
     if(NOT TARGET ps2_iop)
         message(FATAL_ERROR "HLE IOP overlay requires target ps2_iop")
@@ -76,19 +114,27 @@ function(drakengard_configure_hle_iop_subsystem repo_root)
     drakengard_patch_hle_iop_subsystem_source(
         "${iop_target_dir}/src/iop_subsystem.cpp"
         "${CMAKE_BINARY_DIR}/private_hle_IopSubsystem.cpp")
+    drakengard_patch_hle_mcserv_source(
+        "${iop_target_dir}/src/modules/mcserv.cpp"
+        "${CMAKE_BINARY_DIR}/private_hle_Mcserv.cpp")
     get_target_property(iop_sources ps2_iop SOURCES)
     set(replaced "")
+    set(found_subsystem FALSE)
+    set(found_mcserv FALSE)
     foreach(source IN LISTS iop_sources)
         file(TO_CMAKE_PATH "${source}" normalized)
         if(normalized MATCHES "/iop_subsystem[.]cpp$")
             list(APPEND replaced "${CMAKE_BINARY_DIR}/private_hle_IopSubsystem.cpp")
+            set(found_subsystem TRUE)
+        elseif(normalized MATCHES "/modules/mcserv[.]cpp$")
+            list(APPEND replaced "${CMAKE_BINARY_DIR}/private_hle_Mcserv.cpp")
+            set(found_mcserv TRUE)
         else()
             list(APPEND replaced "${source}")
         endif()
     endforeach()
-    list(FIND replaced "${CMAKE_BINARY_DIR}/private_hle_IopSubsystem.cpp" found_idx)
-    if(found_idx LESS 0)
-        message(FATAL_ERROR "Could not replace ps2_iop iop_subsystem.cpp source")
+    if(NOT found_subsystem OR NOT found_mcserv)
+        message(FATAL_ERROR "Could not replace ps2_iop IOP subsystem and mcserv sources")
     endif()
     set_property(TARGET ps2_iop PROPERTY SOURCES "${replaced}")
     target_include_directories(ps2_iop PRIVATE "${repo_root}/native/runner")

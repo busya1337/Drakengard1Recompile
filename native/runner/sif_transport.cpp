@@ -9,6 +9,8 @@
 #include "iso_media.h"
 #include "pad_rpc.h"
 #include "ezsound_rpc.h"
+#include "Kernel/Syscalls/Common.h"
+#include "Kernel/Stubs/MemoryCard.h"
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -538,6 +540,42 @@ public:
             if (receiveSize) {
                 writeEe(receive,response.data(),response.size());
             }
+            return true;
+        }
+        if ((binding->sid == 0x80000400u || binding->sid == 0x80000480u) && function == 0x0Du) {
+            if (snapshot.size() < 1044 || receiveSize < 4)
+                throw std::runtime_error("MCSERV GetDir requires a 1044-byte request and 4-byte reply");
+            if (!source) throw std::runtime_error("MCSERV GetDir request has no EE source address");
+            const auto readLe32 = [&snapshot](size_t offset) {
+                return uint32_t(snapshot[offset]) | (uint32_t(snapshot[offset + 1]) << 8) |
+                    (uint32_t(snapshot[offset + 2]) << 16) | (uint32_t(snapshot[offset + 3]) << 24);
+            };
+            const int32_t maxEntries = static_cast<int32_t>(readLe32(12));
+            const uint32_t tableAddress = readLe32(16);
+            if (source > 0xFFFFFFFFu - 20u || !validEe(source + 20u, 1024u))
+                throw std::runtime_error("Invalid MCSERV GetDir path range");
+            if (maxEntries > 0 && tableAddress != 0) {
+                const uint64_t tableBytes = uint64_t(maxEntries) * 64u;
+                if (tableBytes > 0x02000000u || !validEe(tableAddress, static_cast<size_t>(tableBytes)))
+                    throw std::runtime_error("Invalid MCSERV GetDir table range");
+            }
+            R5900Context ctx{};
+            setRegU32(&ctx, 4, readLe32(0));
+            setRegU32(&ctx, 5, readLe32(4));
+            setRegU32(&ctx, 6, source + 20u);
+            setRegU32(&ctx, 7, readLe32(8));
+            setRegU32(&ctx, 8, static_cast<uint32_t>(maxEntries));
+            setRegU32(&ctx, 9, tableAddress);
+            ps2_stubs::sceMcGetDir(runtime->memory().getRDRAM(), &ctx, runtime);
+            const int32_t result = ps2_stubs::getMemoryCardDebugSnapshot().lastResult;
+            const uint32_t value = static_cast<uint32_t>(result);
+            const uint8_t response[4] = {uint8_t(value), uint8_t(value >> 8),
+                                         uint8_t(value >> 16), uint8_t(value >> 24)};
+            writeEe(receive, response, sizeof(response));
+            const unsigned n = sifCallLogs++;
+            if (n < 64 || (n & 1023u) == 0)
+                std::cerr << "[mcserv-getdir] sid=0x" << std::hex << binding->sid
+                          << " function=0x" << function << " result=" << std::dec << result << '\n';
             return true;
         }
         ps2x::iop::RpcRequest request{};

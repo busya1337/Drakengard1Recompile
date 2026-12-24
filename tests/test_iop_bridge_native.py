@@ -105,6 +105,11 @@ int main() {
         self.assertIn("PadMainSid=0x80000100u", header)
         self.assertIn("struct PadDataNew", header)
 
+    def test_mcserv_getdir_wiring(self):
+        for token in ("function == 0x0Du", "ps2_stubs::sceMcGetDir",
+                      "getMemoryCardDebugSnapshot().lastResult", "source + 20u"):
+            self.assertIn(token, TRANSPORT)
+
     def test_loadfile_irx_parser_cpp(self):
         compiler = shutil.which("g++") or shutil.which("c++")
         self.assertIsNotNone(compiler, "g++ or c++ is required for the loadfile parser test")
