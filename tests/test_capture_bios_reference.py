@@ -86,7 +86,7 @@ class Fixture(unittest.TestCase):
                 self.returncode = -signal.SIGTERM
             def kill(self):
                 self.killed = True
-                self.returncode = -signal.SIGKILL
+                self.returncode = -9
 
         def popen(command, cwd, env, **kwargs):
             state["spawn"] += 1
@@ -228,7 +228,7 @@ class HelperTests(Fixture):
                     "drakengard_bios_trace": "/evil1",
                     "DrAkEnGaRd_Memory_Card": "C:\\evil",
                     "wineprefix": "/evil/prefix", "WINEDEBUG": "err+all"}):
-                with mock.patch("os.killpg"):
+                with mock.patch("os.killpg", create=True):
                     capture.run_capture(options, deps)
             self.assertEqual(captured["DRAKENGARD_BIOS_TRACE"],
                              str(Path(tmp) / "capture" / "attempt-1" / "trace.bin"))
@@ -243,7 +243,7 @@ class HelperTests(Fixture):
         with tempfile.TemporaryDirectory() as tmp:
             options, paths = self.make_options(tmp, wine=True, wine_prefix=Path.home() / ".wine")
             deps, _ = self.fake_deps()
-            with mock.patch("os.killpg"), self.assertRaises(ValueError):
+            with mock.patch("os.killpg", create=True), self.assertRaises(ValueError):
                 capture.run_capture(options, deps)
             self.assertFalse(paths["out_dir"].exists())
 
@@ -408,7 +408,7 @@ class LifecycleTests(Fixture):
             for key in ("exe", "elf", "iso", "bundle", "hardware", "bios", "mec", "out_dir"):
                 args += ["--" + key.replace("_", "-"), str(paths[key])]
             args += ["--stop-after-frames", "120"]
-            with mock.patch("os.killpg"), mock.patch.object(capture, "_summarize_trace",
+            with mock.patch("os.killpg", create=True), mock.patch.object(capture, "_summarize_trace",
                                                             return_value=summary):
                 self.assertEqual(capture.main(args, deps=self.fake_deps()[0]), 2)
             attempt = json.loads((paths["out_dir"] / "attempt-1" / "manifest.json").read_text())
@@ -430,7 +430,7 @@ class LifecycleTests(Fixture):
             for key in ("exe", "elf", "iso", "bundle", "hardware", "bios", "mec", "out_dir"):
                 args += ["--" + key.replace("_", "-"), str(paths[key])]
             args += ["--stop-after-frames", "120", "--retries", "2"]
-            with mock.patch("os.killpg"), mock.patch.object(
+            with mock.patch("os.killpg", create=True), mock.patch.object(
                     capture, "_summarize_trace", side_effect=[failed_summary, successful_summary]):
                 self.assertEqual(capture.main(args, deps=self.fake_deps()[0]), 0)
             attempt1 = json.loads((paths["out_dir"] / "attempt-1" / "manifest.json").read_text())
@@ -506,7 +506,7 @@ class LifecycleTests(Fixture):
                 commands.append((command, kwargs.get("env", {})))
                 return run_subprocess(command, **kwargs)
             deps.run_subprocess = record
-            with mock.patch("os.killpg"), mock.patch.object(capture, "_summarize_trace",
+            with mock.patch("os.killpg", create=True), mock.patch.object(capture, "_summarize_trace",
                     return_value={"session_start": True, "session_end": True, "dump_complete": True,
                                   "incomplete": False, "bootend_count": 2, "close_reason": 1}):
                 result = capture.run_capture(options, deps)
@@ -538,7 +538,7 @@ class LifecycleTests(Fixture):
             with mock.patch.dict(os.environ, {"DRAKENGARD_RENDERER": "cpu",
                     "DRAKENGARD_EE_RAM_OUTPUT": "/tmp/x", "DRAKENGARD_MEMORY_CARD": "/bad",
                     "DRAKENGARD_BIOS_TRACE": "/bad", "SECRET_TOKEN": "secret"}), \
-                 mock.patch("os.killpg"), mock.patch.object(capture, "_summarize_trace",
+                 mock.patch("os.killpg", create=True), mock.patch.object(capture, "_summarize_trace",
                     return_value={"session_start": True, "session_end": True, "dump_complete": True,
                                   "incomplete": False, "bootend_count": 1, "close_reason": 2}):
                 capture.run_capture(options, deps)
@@ -560,7 +560,7 @@ class LifecycleTests(Fixture):
             options.card = card
             seen = {}
             deps, _ = self.fake_deps(on_spawn=lambda c, cwd, env, n: seen.update(env))
-            with mock.patch("os.killpg"), mock.patch.object(capture, "_summarize_trace",
+            with mock.patch("os.killpg", create=True), mock.patch.object(capture, "_summarize_trace",
                     return_value={"session_start": True, "session_end": True, "dump_complete": True,
                                   "incomplete": False, "bootend_count": 1, "close_reason": 2}):
                 capture.run_capture(options, deps)
@@ -576,7 +576,7 @@ class LifecycleTests(Fixture):
             options.card, options.read_only_card = card, True
             seen = {}
             deps, _ = self.fake_deps(on_spawn=lambda command, cwd, env, n: seen.update(env))
-            with mock.patch("os.killpg"), mock.patch.object(capture, "_summarize_trace",
+            with mock.patch("os.killpg", create=True), mock.patch.object(capture, "_summarize_trace",
                     return_value={"session_start": True, "session_end": True, "dump_complete": True,
                                   "incomplete": False, "bootend_count": 1, "close_reason": 2}):
                 capture.run_capture(options, deps)
@@ -587,7 +587,7 @@ class LifecycleTests(Fixture):
         with tempfile.TemporaryDirectory() as tmp:
             options, paths = self.make_options(tmp, wine=True, pad_at=["0.4:start:200", "0.8:cross:100"])
             deps, _ = self.fake_deps()
-            with mock.patch("os.killpg"), mock.patch.object(capture, "_summarize_trace",
+            with mock.patch("os.killpg", create=True), mock.patch.object(capture, "_summarize_trace",
                     return_value={"session_start": True, "session_end": True, "dump_complete": True,
                                   "incomplete": False, "bootend_count": 1, "close_reason": 2}):
                 capture.run_capture(options, deps)
@@ -601,20 +601,23 @@ class LifecycleTests(Fixture):
         with tempfile.TemporaryDirectory() as tmp:
             options, paths = self.make_options(tmp, wine=True, seconds=1, close_timeout=1)
             deps, state = self.fake_deps(mode="ignore")
-            with mock.patch("os.killpg") as killpg, mock.patch.object(capture, "_summarize_trace",
+            with mock.patch("os.killpg", create=True) as killpg, mock.patch.object(capture, "_summarize_trace",
                     return_value={"session_start": True, "session_end": False, "dump_complete": False,
                                   "incomplete": True, "bootend_count": 0}):
                 result = capture.run_capture(options, deps)
             self.assertFalse(result["capture_ok"])
             attempt = json.loads((paths["out_dir"] / "attempt-1" / "manifest.json").read_text())
             self.assertTrue(attempt["close_timed_out"])
-            self.assertIn(signal.SIGKILL, [call.args[1] for call in killpg.call_args_list])
+            if os.name == "nt":
+                self.assertTrue(state["procs"][0].killed)
+            else:
+                self.assertIn(signal.SIGKILL, [call.args[1] for call in killpg.call_args_list])
 
     def test_early_exit_is_fast(self):
         with tempfile.TemporaryDirectory() as tmp:
             options, paths = self.make_options(tmp, wine=True, seconds=1000)
             deps, state = self.fake_deps(mode="early")
-            with mock.patch("os.killpg"):
+            with mock.patch("os.killpg", create=True):
                 result = capture.run_capture(options, deps)
             self.assertEqual(result["stop_reason"], "process_exited")
             self.assertFalse(result["timed_out"])
@@ -631,7 +634,7 @@ class LifecycleTests(Fixture):
             with self.subTest(summary=summary), tempfile.TemporaryDirectory() as tmp:
                 options, paths = self.make_options(tmp, wine=True, min_bootends=minimum)
                 deps, _ = self.fake_deps()
-                with mock.patch("os.killpg"), mock.patch.object(capture, "_summarize_trace", return_value=summary):
+                with mock.patch("os.killpg", create=True), mock.patch.object(capture, "_summarize_trace", return_value=summary):
                     result = capture.run_capture(options, deps)
                 self.assertFalse(result["capture_ok"])
                 self.assertTrue((paths["out_dir"] / "attempt-1" / "manifest.json").exists())
@@ -640,7 +643,7 @@ class LifecycleTests(Fixture):
         with tempfile.TemporaryDirectory() as tmp:
             options, paths = self.make_options(tmp, wine=True, retries=3)
             deps, state = self.fake_deps(mode="retry")
-            with mock.patch("os.killpg"), mock.patch.object(capture, "_summarize_trace",
+            with mock.patch("os.killpg", create=True), mock.patch.object(capture, "_summarize_trace",
                     return_value={"session_start": True, "session_end": True, "dump_complete": True,
                                   "incomplete": False, "bootend_count": 2, "close_reason": 2}):
                 result = capture.run_capture(options, deps)
@@ -654,7 +657,7 @@ class LifecycleTests(Fixture):
         with tempfile.TemporaryDirectory() as tmp:
             options, paths = self.make_options(tmp, wine=True, retries=2)
             deps, _ = self.fake_deps(mode="early")
-            with mock.patch("os.killpg"):
+            with mock.patch("os.killpg", create=True):
                 result = capture.run_capture(options, deps)
             self.assertFalse(result["capture_ok"])
             self.assertIsNone(result["successful_attempt"])
@@ -670,7 +673,7 @@ class LifecycleTests(Fixture):
                 return SimpleNamespace(returncode=1 if "wineboot" in command else 0, stdout="")
             deps, _ = self.fake_deps()
             deps.run_subprocess = run
-            with mock.patch("os.killpg"):
+            with mock.patch("os.killpg", create=True):
                 result = capture.run_capture(options, deps)
             self.assertFalse(result["capture_ok"])
             self.assertEqual(result["stage"], "wineboot")
@@ -689,7 +692,7 @@ class LifecycleTests(Fixture):
                 stat = paths["iso"].stat()
                 os.utime(paths["iso"], ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
             deps.sleep = mutate
-            with mock.patch("os.killpg"), mock.patch.object(capture, "_summarize_trace",
+            with mock.patch("os.killpg", create=True), mock.patch.object(capture, "_summarize_trace",
                     return_value={"session_start": True, "session_end": True, "dump_complete": True,
                                   "incomplete": False, "bootend_count": 1, "close_reason": 2}):
                 result = capture.run_capture(options, deps)
@@ -703,7 +706,7 @@ class LifecycleTests(Fixture):
             for key in ("exe", "elf", "iso", "bundle", "hardware", "bios", "mec", "out_dir"):
                 argv += ["--" + key.replace("_", "-"), str(paths[key])]
             deps, _ = self.fake_deps()
-            with mock.patch("os.killpg"), mock.patch.object(capture, "_summarize_trace",
+            with mock.patch("os.killpg", create=True), mock.patch.object(capture, "_summarize_trace",
                     return_value={"session_start": True, "session_end": True, "dump_complete": True,
                                   "incomplete": False, "bootend_count": 1, "close_reason": 2}):
                 self.assertEqual(capture.main(argv, deps=deps), 0)

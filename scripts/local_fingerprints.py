@@ -16,7 +16,8 @@ PROFILE = "SLES-52322-1.01"
 KEYS = {"elf", "iso", "kernel_image"}
 
 
-def read_manifest(path=MANIFEST):
+def read_manifest(path=None):
+    path = MANIFEST if path is None else path
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     if data.get("schema") != 1 or data.get("profile") != PROFILE:
         raise ValueError("Unsupported local fingerprint profile")

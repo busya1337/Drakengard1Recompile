@@ -19,7 +19,7 @@ class FingerprintManifestTests(unittest.TestCase):
             manifest = root / "manifest.json"
             manifest.write_text(json.dumps({"schema": 1, "profile": fingerprints.PROFILE,
                 "sha256": dict.fromkeys(fingerprints.KEYS, "a" * 64)}))
-            with patch.object(fingerprints, "MANIFEST", manifest), patch.object(fingerprints, "HEADER", root / "fingerprints.h"):
+            with patch.object(fingerprints, "ROOT", root), patch.object(fingerprints, "MANIFEST", manifest), patch.object(fingerprints, "HEADER", root / "fingerprints.h"):
                 fingerprints.write_header()
                 header = (root / "fingerprints.h").read_text()
             self.assertIn("LocalElfSha256", header)
