@@ -24,3 +24,19 @@ Method: [Ponytail Audit](https://github.com/DietrichGebert/ponytail/blob/main/sk
 4. Verify saving and reloading on a memory card copy. Run tests, IOP checks, and scripts/check_public_tree.py before publication.
 
 Publish only reviewed Git content. The adjacent run and tests directories contain private data. Within the repository, generated, work, tools, build, and out are private.
+
+## BIOS-free startup plan
+
+Target: Russian PAL SLES-52322 1.01, booted and clean-built from the user's ISO alone. The distributable must contain no embedded ROM, BIOS-derived firmware or bundle, or MEC. Keep the existing GPU path unchanged. The observed inventory is 29 IOP modules: 16 in disc IOPRP280.IMG (including SYSMEM and LOADCORE), 13 currently ROM-only, plus ROM IOPBTCONF. This is an inventory, not evidence that every module is required; replace behavior only when observed as needed.
+
+1. **Capture a private reference.** From an isolated old build and identical starting state, record inputs and relevant startup behavior: ROM data access, low EE RAM reads, static and dynamic imports, SIF/IRQ events, and both BOOTEND edges. Keep traces and extracted data private. **Pass:** the same reference setup can be replayed and compared at defined startup checkpoints without publishing BIOS material.
+
+2. **Early feasibility gate.** Build a ROM-free spike around disc SYSMEM/LOADCORE and project-owned guest ABI providers. Before broad service work, prove linking, guest exception-vector behavior, syscall return, and a timer IRQ that wakes a blocked thread. **Pass:** all four behaviors work without ROM access and match the reference at the corresponding checkpoints. If any fails, stop and reassess the approach; do not mask it with fake success or scale the implementation prematurely.
+
+3. **Replace EE firmware dependencies.** Implement native equivalents for init at 0x80006240 and syscalls stop 0x6B, DmaStat 0x76, SetDma 0x77, and SetDChain 0x78, reusing `EeSifDma` and `iop_bridge`. Keep game ELF kernel patches separate. **Pass:** compare IDs, status, transferred bytes, and IRQ ordering against the reference, including blocked/woken cases.
+
+4. **Replace required IOP boot behavior.** Supply only observed required IOP services and IOPBTCONF behavior; model UDNL/IOPBOOT reboot. Decouple ROM PC assumptions in `bare_call.h` and `execution_budget.h`, and CDVD DMA availability from UDNL verification in `bootstrap_session.h`. Model CDVD S-command 03/00 through a virtual-drive profile independently of MEC. **Pass:** both guest BOOTEND edges occur, bounds are enforced, SIF round-trips after reboot, unknown requests fail explicitly, and startup needs no ROM/MEC.
+
+5. **Remove enrollment and packaging dependencies.** Update enrollment, prepare/build/translate/overlay flow, and `native/runner/main.cpp` plus its INI/package/run path. Do not auto-detect stale firmware-005. Retain ISO/ELF guards and document the ISO-only contract. **Pass:** a clean build and launch use only the authorized ISO and project-owned code, with no generated firmware input or hidden fallback.
+
+6. **Verify end to end.** Add synthetic Python/native smoke coverage for success and failure paths. Then run an isolated empty clean build and launch; compare title and inputs, and Chapter 3 using a separate card copy. **Pass:** the reference comparison succeeds through Chapter 3 with no BIOS-derived files. Mission transition and save/reload remain separate pending checks and must not be claimed as passed by startup verification.
