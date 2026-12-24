@@ -1,6 +1,7 @@
 #include "cdvd_rpc.h"
 #include <algorithm>
 #include <array>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -44,6 +45,68 @@ bool CdvdRpc::call(uint32_t sid, uint32_t function, std::span<const uint8_t> arg
         return true;
     }
     cdCheck(m_initialized, "CDVD request before media initialization");
+    if (sid == 0x80000595u) {
+        if (function == 9) {
+            cdCheck(arguments.size() == 20 && reply.size() == 4, "Unsupported CDVD stream request shape");
+            const uint32_t arg0 = cdWord(arguments, 0), arg1 = cdWord(arguments, 1);
+            const uint32_t buffer = cdWord(arguments, 2), command = cdWord(arguments, 3);
+            (void)cdWord(arguments, 4); // mode
+            uint32_t result{};
+            switch (command) {
+            case 5: // INIT
+                cdCheck(arg1 != 0 && buffer != 0, "Invalid CDVD stream init");
+                m_streamActive = false;
+                m_streamPaused = false;
+                result = 1;
+                break;
+            case 1: // START
+                m_streamPaused = false;
+                if (arg0 < m_media.sectors()) { m_streamLsn = arg0; m_streamActive = true; result = 1; }
+                break;
+            case 2: { // READ
+                const uint32_t count = arg1;
+                if (m_streamActive && !m_streamPaused && count > 0) {
+                    cdCheck(count <= 0x4000 && buffer != 0 &&
+                            uint64_t(buffer) + uint64_t(count) * 2048 <= uint64_t(UINT32_MAX) + 1 &&
+                            host.validEe(buffer, static_cast<size_t>(count) * 2048),
+                            "Invalid CDVD stream read target");
+                    std::array<uint8_t, 2048> sector{};
+                    uint32_t done{}, error{};
+                    while (done < count) {
+                        if (m_streamLsn >= m_media.sectors() ||
+                            !m_media.readSectors(m_streamLsn, 1, sector)) {
+                            error = 0x20;
+                            break;
+                        }
+                        host.writeEe(buffer + done * 2048, sector.data(), sector.size());
+                        ++done;
+                        ++m_streamLsn;
+                    }
+                    result = (done & 0xffffu) | (error << 16);
+                }
+                break;
+            }
+            case 3: m_streamActive = false; m_streamPaused = false; result = 1; break; // STOP
+            case 4: case 9: // SEEK / SEEKF
+                m_streamPaused = false;
+                if (arg0 < m_media.sectors()) { m_streamLsn = arg0; result = 1; }
+                break;
+            case 6:
+                if (m_streamActive && m_streamLsn < m_media.sectors())
+                    result = static_cast<uint32_t>(std::min<uint64_t>(m_media.sectors() - m_streamLsn, 0xffffu));
+                break;
+            case 7: m_streamPaused = true; result = 1; break; // PAUSE
+            case 8: m_streamPaused = false; result = 1; break; // RESUME
+            default: break;
+            }
+            cdResult(reply, result);
+            if (m_streamLogs++ < 64)
+                std::cerr << "[cdvd-stream] cmd=0x" << std::hex << command << " arg0=" << std::dec
+                          << arg0 << " arg1=" << arg1 << " buf=0x" << std::hex << buffer
+                          << " result=0x" << result << '\n';
+            return true;
+        }
+    }
     if (sid == 0x8000059au || sid == 0x8000059cu) {
         if (function != 0) return false;
         cdCheck(arguments.size() == 4 && cdWord(arguments, 0) <= 1, "Unsupported CDVD ready mode");
@@ -51,6 +114,20 @@ bool CdvdRpc::call(uint32_t sid, uint32_t function, std::span<const uint8_t> arg
         return true;
     }
     if (sid == 0x80000593u) {
+        if (function == 1) {
+            cdCheck(arguments.empty(), "Unexpected CDVD read-clock arguments");
+            cdCheck(reply.size() == 16, "Unsupported CDVD read-clock reply size");
+            // Public CD_SCMD_READCLOCK: word0=result, bytes4..11=BCD sceCdCLOCK.
+            std::fill(reply.begin(), reply.end(), 0);
+            cdPut(reply, 0, 1);
+            reply[7] = 0x12;
+            reply[9] = 0x01;
+            reply[10] = 0x01;
+            reply[11] = 0x04;
+            m_error = 0;
+            m_status = 0x0a;
+            return true;
+        }
         if (function == 3 || function == 4 || function == 12) {
             cdCheck(arguments.empty(), "Unexpected CDVD status arguments");
             cdResult(reply, function == 3 ? 0x14 : function == 4 ? m_error : m_status);
@@ -68,12 +145,24 @@ bool CdvdRpc::call(uint32_t sid, uint32_t function, std::span<const uint8_t> arg
     }
     if (sid == 0x80000597u) {
         if (function != 0) return false;
-        cdCheck(arguments.size() == 292, "Unsupported CDVD search structure revision");
-        auto begin = arguments.begin() + 32;
+        size_t pathOffset{};
+        size_t destinationWord{};
+        if (arguments.size() == 300) {
+            pathOffset = 36;
+            destinationWord = 73;
+            (void)cdWord(arguments, 8);  // m_file_attributes
+            (void)cdWord(arguments, 74); // m_layer
+        } else if (arguments.size() == 292) {
+            pathOffset = 32;
+            destinationWord = 72;
+        } else {
+            throw std::runtime_error("Unsupported CDVD search structure revision");
+        }
+        auto begin = arguments.begin() + pathOffset;
         auto end = std::find(begin, begin + 256, uint8_t(0));
         cdCheck(end != begin + 256, "Unterminated CDVD search path");
         const auto file = m_media.find(std::string(begin, end));
-        const uint32_t destination = cdWord(arguments, 72);
+        const uint32_t destination = cdWord(arguments, destinationWord);
         cdCheck(destination != 0 && host.validEe(destination, 32), "Invalid CDVD search result range");
         cdResult(reply, file ? 1 : 0);
         if (file) {

@@ -26,5 +26,9 @@ private:
     uint32_t m_error{}, m_status{};
     uint64_t m_reads{}, m_sectorsRead{};
     uint32_t m_lastLsn{};
+    bool m_streamActive{};
+    bool m_streamPaused{};
+    uint32_t m_streamLsn{};
+    unsigned m_streamLogs{};
 };
 }

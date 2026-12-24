@@ -135,6 +135,15 @@ bool IsoMedia::readSectors(uint32_t lsn, uint32_t count, std::span<uint8_t> dest
     return true;
 }
 
+bool IsoMedia::readFile(const IsoFile& file, uint64_t offset, std::span<uint8_t> destination) {
+    if (offset > file.size || destination.size() > file.size - offset) return false;
+    if (destination.empty()) return true;
+    const uint64_t byteOffset = uint64_t(file.lsn) * SectorSize + offset;
+    if (byteOffset > m_size || destination.size() > m_size - byteOffset) return false;
+    try { readBytes(byteOffset, destination); return true; }
+    catch (const std::exception&) { return false; }
+}
+
 std::optional<IsoFile> IsoMedia::find(const std::string& path) const {
     const auto key = normalized(path);
     if (!key) return std::nullopt;

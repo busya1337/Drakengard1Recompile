@@ -7,6 +7,7 @@
 #include "strict_device_error.h"
 #include "ee_intc_status.h"
 #include "ee_ipu_dma.h"
+#include "pad_rpc.h"
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -38,6 +39,9 @@ public:
 
 class Bridge {
 public:
+    struct PadSlot { bool open{}; uint32_t area{}; uint8_t modeIndex{1}; uint8_t lock{}; uint32_t frame{}; std::array<uint8_t,6> actDir{}, actAlign{}; };
+    std::array<std::array<PadSlot,8>,2> pads{};
+    unsigned padLogs{};
     NativeSifCore core;
     BridgeSink sink;
     PS2Runtime* runtime{};
@@ -58,6 +62,21 @@ public:
     uint32_t ipuFromStart{},ipuFromQwc{};
 
     Bridge() { sink.owner=this; }
+    bool eePhysical(uint32_t address,uint32_t bytes,uint32_t& physical) const {
+        const bool direct=address<0x02000000u || (address>=0x20000000u&&address<0x22000000u) ||
+            (address>=0x80000000u&&address<0x82000000u) ||
+            (address>=0xa0000000u&&address<0xa2000000u);
+        physical=address&0x01ffffffu;
+        return direct && physical<0x02000000u && bytes<=0x02000000u-physical &&
+            eeRam.data()!=nullptr && physical<=eeRam.size() && bytes<=eeRam.size()-physical;
+    }
+    VirtualPadInput currentPadInput() const { return hasPad?lastPad:neutralPadInput(); }
+    void writePadSlot(PadSlot& slot,uint32_t index) {
+        const auto data=makePadData(currentPadInput(),slot.frame,slot.modeIndex,slot.lock);
+        std::memcpy(eeRam.data()+slot.area+index*PadDataNewBytes,&data,sizeof(data));
+    }
+    void writePadBoth(PadSlot& slot) { slot.frame++; writePadSlot(slot,0); slot.frame++; writePadSlot(slot,1); }
+    void writePadNext(PadSlot& slot) { slot.frame++; writePadSlot(slot,slot.frame&1); }
     void pumpIpu() {
         uint32_t suspendWord{};
         const bool enabled = runtime && runtime->memory().read32(0x1000e000u) & 1u &&
@@ -222,7 +241,7 @@ void initializeNativeSif(PS2Runtime& runtime) {
         bridge.runtime=&runtime;
         bridge.eeRam={runtime.memory().getRDRAM(),PS2_RAM_SIZE};
         bridge.eeScratchpad={runtime.memory().getScratchpad(),0x4000u};
-        bridge.core.reset(); bridge.chainStream.reset(); bridge.lastSinkArmed=false;
+        bridge.core.reset(); bridge.chainStream.reset(); bridge.lastSinkArmed=false; bridge.pads={};
         bridge.core.markCommandReceiverReady();
         // Native peer is SIFINIT|CMDINIT|BOOTEND (0x70000), not firmware execution.
         bridge.core.orIopFlags(0x50000u);
@@ -233,7 +252,7 @@ void initializeNativeSif(PS2Runtime& runtime) {
 void resetNativeSifForReboot() {
     std::lock_guard lock(nativeSifBridgeMutex()); bridge.core.reset(); bridge.core.markCommandReceiverReady(); bridge.core.orIopFlags(0x50000u);
     bridge.core.startSifReceive(bridge.sink);
-    bridge.chainStream.reset();
+    bridge.chainStream.reset(); bridge.pads={};
 }
 void deliverNativeSif0Reply(uint32_t address,const uint8_t* data,size_t size,bool raiseInterrupt) {
     std::lock_guard lock(nativeSifBridgeMutex());
@@ -280,8 +299,94 @@ bool getLastVirtualPadInput(VirtualPadInput& out) { std::lock_guard lock(nativeS
 void setCooperativeAudioSink(std::function<void(std::array<int32_t,2>)> sink) { std::lock_guard lock(nativeSifBridgeMutex()); bridge.audioSink=std::move(sink); /* Native audio producer is not wired yet. */ }
 bool advanceFirmwareIopWhileEeIdle() { return false; }
 void advanceFirmwareIopForEeCycles(uint64_t) {}
-void firmwareIopVideoEvent(bool start) { std::lock_guard lock(nativeSifBridgeMutex()); bridge.lastVideoEvent=start; }
+void firmwareIopVideoEvent(bool start) {
+    std::lock_guard lock(nativeSifBridgeMutex()); bridge.lastVideoEvent=start;
+    if(start) for(auto& port:bridge.pads) for(auto& slot:port) if(slot.open) bridge.writePadNext(slot);
+}
 void publishVirtualPadInput(const VirtualPadInput& input) { std::lock_guard lock(nativeSifBridgeMutex()); bridge.lastPad=input; bridge.hasPad=true; }
+bool nativePadRpc(uint32_t sid,std::span<const uint8_t> request,std::span<uint8_t> response) {
+    std::lock_guard lock(nativeSifBridgeMutex());
+    if(sid==PadExtSid) {
+        std::fill(response.begin(),response.end(),0);
+        std::copy_n(request.begin(),std::min(request.size(),response.size()),response.begin());
+        static unsigned logs{}; if(logs++==0) std::cerr << "[native-pad] ext sid\n";
+        return true;
+    }
+    if(sid!=PadMainSid) return false;
+    if(request.size()<PadDataNewBytes || response.size()<PadDataNewBytes)
+        throw std::runtime_error("Unsupported padman RPC buffer size");
+    if(!bridge.eeRam.data()) throw std::runtime_error("Padman RPC without EE RAM");
+    std::fill(response.begin(),response.end(),0);
+    std::copy_n(request.begin(),PadDataNewBytes,response.begin());
+    const auto req=std::span<const uint8_t>(request);
+    const auto out=std::span<uint8_t>(response);
+    const uint32_t command=readPadWord(req,0);
+    if(bridge.padLogs++<64) std::cerr << "[native-pad] cmd=0x" << std::hex << command << std::dec << '\n';
+    const uint32_t port=readPadWord(req,1), slotNo=readPadWord(req,2);
+    auto valid=[&]() { return port<2 && slotNo<8; };
+    auto open=[&]() { return valid() && bridge.pads[port][slotNo].open; };
+    switch(command) {
+    case PadCmdInit: bridge.pads={}; writePadWord(out,3,1); break;
+    case PadCmdEnd: for(auto& p:bridge.pads) for(auto& s:p) s.open=false; writePadWord(out,3,1); break;
+    case PadCmdGetModVer: writePadWord(out,3,PadModVersion); break;
+    case PadCmdOpen: {
+        const uint32_t area=readPadWord(req,4);
+        uint32_t physical{};
+        if(valid() && bridge.eePhysical(area,PadEeAreaBytes,physical)) {
+            auto& target=bridge.pads[port][slotNo]; target={}; target.open=true; target.area=physical; target.modeIndex=1;
+            bridge.writePadBoth(target); writePadWord(out,3,1); writePadWord(out,5,area);
+            if(bridge.padLogs<64) std::cerr << "[native-pad] open port=" << port << " slot=" << slotNo << " area=0x" << std::hex << area << std::dec << '\n';
+        } else writePadWord(out,3,0);
+        break;
+    }
+    case PadCmdClose:
+        if(open()) { bridge.pads[port][slotNo].open=false; writePadWord(out,3,1); } else writePadWord(out,3,0);
+        break;
+    case PadCmdSetMainMode: {
+        const uint32_t mode=readPadWord(req,3), value=readPadWord(req,4);
+        if(open() && mode<2) { auto& p=bridge.pads[port][slotNo]; p.modeIndex=uint8_t(mode); p.lock=uint8_t(value); bridge.writePadBoth(p); writePadWord(out,5,1); }
+        else writePadWord(out,5,0);
+        break;
+    }
+    case PadCmdInfoMode: {
+        uint32_t result=0;
+        if(open()) {
+            auto& p=bridge.pads[port][slotNo]; const auto term=readPadWord(req,3), offs=readPadWord(req,4);
+            switch(term) {
+            case 1: case 2: result=p.modeIndex?7:4; break;
+            case 3: result=p.modeIndex; break;
+            case 4: result=offs==0xffffffffu?2:offs==0?4:offs==1?7:0; break;
+            default: result=uint32_t(-1); break;
+            }
+        }
+        writePadWord(out,5,result); break;
+    }
+    case PadCmdInfoAct: {
+        uint32_t result=0;
+        if(open()) { const auto act=readPadWord(req,3), val=readPadWord(req,4);
+            if(act==0xffffffffu) result=2;
+            else if(act<2 && val>=1 && val<=4) result=act==0?std::array<uint8_t,4>{1,0,0x2c,0}[val-1]:std::array<uint8_t,4>{1,0,0x3c,0}[val-1];
+            else result=uint32_t(-1);
+        }
+        writePadWord(out,5,result); break;
+    }
+    case PadCmdInfoComb:
+        writePadWord(out,5,open()?(readPadWord(req,3)==0xffffffffu?0u:uint32_t(-1)):0u); break;
+    case PadCmdSetActDir: case PadCmdSetActAlign:
+        if(open()) { auto& dst=command==PadCmdSetActDir?bridge.pads[port][slotNo].actDir:bridge.pads[port][slotNo].actAlign; std::copy_n(request.begin()+12,6,dst.begin()); }
+        writePadWord(out,5,open()?1:0); break;
+    case PadCmdGetBtnMask: writePadWord(out,3,open()?0xffffu:0u); break;
+    case PadCmdSetBtnInfo: writePadWord(out,4,open()?1:0); break;
+    case PadCmdSetVref: writePadWord(out,7,open()?1:0); break;
+    case PadCmdGetPortMax: writePadWord(out,3,2); break;
+    case PadCmdGetSlotMax: writePadWord(out,3,1); break;
+    case PadCmd14: writePadWord(out,2,1); break;
+    default:
+        if(bridge.padLogs<96) std::cerr << "[native-pad] unsupported cmd=0x" << std::hex << command << std::dec << '\n';
+        return false;
+    }
+    return true;
+}
 bool takeFirmwareDmaCompletion() { std::lock_guard lock(nativeSifBridgeMutex()); return bridge.core.takeSif1Completion(); }
 bool takeFirmwareSif0Completion() { std::lock_guard lock(nativeSifBridgeMutex()); return bridge.core.takeSif0Completion(); }
 std::optional<uint32_t> firmwareDmaRead(uint32_t address) {

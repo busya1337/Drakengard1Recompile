@@ -24,6 +24,7 @@ bool advanceFirmwareIopWhileEeIdle();
 void advanceFirmwareIopForEeCycles(uint64_t cycles);
 void firmwareIopVideoEvent(bool start);
 void publishVirtualPadInput(const VirtualPadInput& input);
+bool nativePadRpc(uint32_t sid, std::span<const uint8_t> request, std::span<uint8_t> response);
 bool takeFirmwareDmaCompletion();
 bool takeFirmwareSif0Completion();
 std::optional<uint32_t> firmwareDmaRead(uint32_t address);

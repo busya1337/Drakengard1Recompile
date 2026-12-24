@@ -18,6 +18,174 @@ TRANSPORT = (ROOT / "native/runner/sif_transport.cpp").read_text()
 
 
 class NativeBridgeTests(unittest.TestCase):
+    def test_ezsound_rpc_cpp(self):
+        compiler = shutil.which("g++") or shutil.which("c++")
+        self.assertIsNotNone(compiler, "g++ or c++ is required for the EzSound RPC test")
+        code = r'''
+#include "ezsound_rpc.h"
+#include <array>
+#include <cassert>
+using namespace drakengard;
+int main() {
+    std::array<uint8_t,8> request{0,0,0,0,0x78,0x56,0x34,0x12};
+    std::array<uint8_t,8> response{};
+    assert(handleEzSoundRpc(0,request,response));
+    assert(response[0]==0x78 && response[1]==0x56 && response[2]==0x34 && response[3]==0x12);
+    for(size_t i=4;i<response.size();i++) assert(response[i]==0);
+    response.fill(0);
+    assert(handleEzSoundRpc(1,request,response));
+    for(auto byte:response) assert(byte==0);
+    assert(!handleEzSoundRpc(2,request,response));
+}
+'''
+        with tempfile.TemporaryDirectory() as temp:
+            src = pathlib.Path(temp) / "ezsound_rpc_test.cpp"
+            exe = pathlib.Path(temp) / "ezsound_rpc_test"
+            src.write_text(code, encoding="utf-8")
+            built = subprocess.run([compiler, "-std=c++20", "-O1", "-Wall", "-Wextra",
+                                    "-I", str(ROOT / "native/runner"), str(src), "-o", str(exe)],
+                                   capture_output=True, text=True, timeout=30)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+    def test_pad_rpc_data_cpp(self):
+        compiler = shutil.which("g++") or shutil.which("c++")
+        self.assertIsNotNone(compiler, "g++ or c++ is required for the pad data test")
+        code = r'''
+#include "pad_rpc.h"
+#include <cassert>
+using namespace drakengard;
+static_assert(sizeof(PadDataNew)==128);
+static_assert(offsetof(PadDataNew,frame)==88 && offsetof(PadDataNew,length)==96);
+static_assert(offsetof(PadDataNew,modeCurId)==101 && offsetof(PadDataNew,state)==112);
+int main() {
+    auto neutral=neutralPadInput();
+    assert(neutral.connected && neutral.buttons==0xffff && neutral.axes[0]==0x7f && neutral.pressure[0]==0xff);
+    VirtualPadInput input; input.connected=true; input.buttons=0xfffe; input.axes={0x10,0x20,0x30,0x40};
+    for(size_t i=0;i<input.pressure.size();i++) input.pressure[i]=uint8_t(i+1);
+    std::array<uint8_t,32> data{}; buildPadButtonData(data,input,PadIdAnalog);
+    assert(data[0]==0 && data[1]==0x79 && data[2]==0xfe && data[3]==0xff);
+    assert(data[4]==0x10 && data[5]==0x20 && data[6]==0x30 && data[7]==0x40);
+    for(size_t i=0;i<12;i++) assert(data[8+i]==i+1);
+    auto pad=makePadData(input,7,1);
+    assert(pad.frame==7 && pad.length==32 && pad.modeCurId==0x79 && pad.data[1]==0x79 && pad.modeCurOffs==1);
+    assert(pad.padding[4]==0xff && pad.padding[5]==0xff && pad.padding[6]==0x03 && pad.padding[7]==0x00);
+    assert(pad.modeTable[0]==4 && pad.modeTable[1]==7 && pad.buttonDataReady==1);
+    assert(pad.state==6 && pad.reqState==0 && pad.data==data);
+    assert(pad.actData[0]==(std::array<uint8_t,4>{1,0,0x2c,0}));
+    assert(pad.actData[1]==(std::array<uint8_t,4>{1,0,0x3c,0}));
+    auto digital=makePadData(input,2,0);
+    assert(digital.modeCurId==0x41 && digital.data[1]==0x41);
+    input.connected=false; auto disconnected=makePadData(input,3,1);
+    assert(disconnected.data[2]==0xff && disconnected.data[3]==0xff);
+    assert(disconnected.data[4]==0x7f && disconnected.data[8]==0xff);
+    std::array<uint8_t,8> words{}; writePadWord(words,1,0x12345678);
+    assert(readPadWord(words,1)==0x12345678);
+}
+'''
+        with tempfile.TemporaryDirectory() as temp:
+            src = pathlib.Path(temp) / "pad_data_test.cpp"
+            exe = pathlib.Path(temp) / "pad_data_test"
+            src.write_text(code, encoding="utf-8")
+            built = subprocess.run([compiler, "-std=c++20", "-O1", "-Wall", "-Wextra",
+                                    "-I", str(ROOT / "native/runner"), str(src), "-o", str(exe)],
+                                   capture_output=True, text=True, timeout=30)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+    def test_pad_provider_wiring(self):
+        bridge = (ROOT / "native/runner/iop_bridge.cpp").read_text()
+        header = (ROOT / "native/runner/pad_rpc.h").read_text()
+        for token in ("nativePadRpc", "writePadNext", "pads", "firmwareIopVideoEvent"):
+            self.assertIn(token, bridge)
+        for token in ("Provider::Pad", "nativePadRpc", "padReady", "sdrdrv"):
+            self.assertIn(token, TRANSPORT)
+        self.assertIn("PadMainSid=0x80000100u", header)
+        self.assertIn("struct PadDataNew", header)
+
+    def test_loadfile_irx_parser_cpp(self):
+        compiler = shutil.which("g++") or shutil.which("c++")
+        self.assertIsNotNone(compiler, "g++ or c++ is required for the loadfile parser test")
+        code = r'''
+#include "loadfile_rpc.h"
+#include <cassert>
+#include <algorithm>
+using namespace drakengard;
+static void put16(std::vector<uint8_t>& b,size_t p,uint16_t v){b[p]=uint8_t(v);b[p+1]=uint8_t(v>>8);}
+static void put32(std::vector<uint8_t>& b,size_t p,uint32_t v){writeLe32(b.data()+p,v);}
+static std::vector<uint8_t> elf(const std::string& module) {
+    std::vector<uint8_t> b(0x400);
+    b[0]=0x7f;b[1]='E';b[2]='L';b[3]='F';b[4]=1;b[5]=1;b[6]=1;
+    put32(b,0x20,0x100);put16(b,0x2e,40);put16(b,0x30,3);put16(b,0x32,0);
+    const std::string names("\0.shstrtab\0.iopmod\0",19);
+    put32(b,0x100+4,3);put32(b,0x100+16,0x200);put32(b,0x100+20,names.size());
+    put32(b,0x128,1);put32(b,0x128+4,3);put32(b,0x128+16,0x200);put32(b,0x128+20,names.size());
+    put32(b,0x150,11);put32(b,0x150+16,0x300);put32(b,0x150+20,0x1a+module.size()+1);
+    std::copy(names.begin(),names.end(),b.begin()+0x200);
+    std::copy(module.begin(),module.end(),b.begin()+0x31a);
+    return b;
+}
+static auto parse(const std::vector<uint8_t>& b) {
+    return readIrxModuleName([&](uint32_t off,std::span<uint8_t> out){
+        if(uint64_t(off)+out.size()>b.size())return false;
+        std::copy_n(b.begin()+off,out.size(),out.begin());return true;
+    });
+}
+int main() {
+    auto b=elf("padman");assert(parse(b)==std::optional<std::string>("padman"));
+    b[0]=0;assert(!parse(b));b=elf("padman");put32(b,0x20,0x300000);assert(!parse(b));
+    b=elf("padman");put32(b,0x150,1);assert(!parse(b));
+    b=elf("padman");std::fill(b.begin()+0x300+26,b.begin()+0x300+33,'x');assert(!parse(b));
+    b=elf("LoadModuleByEE");assert(parse(b)==std::optional<std::string>("LoadModuleByEE"));
+    b=elf("padman");b[0x300+26]=1;assert(!parse(b));
+}
+'''
+        with tempfile.TemporaryDirectory() as temp:
+            src = pathlib.Path(temp) / "loadfile_test.cpp"
+            exe = pathlib.Path(temp) / "loadfile_test"
+            src.write_text(code, encoding="utf-8")
+            built = subprocess.run([compiler, "-std=c++20", "-O1", "-Wall", "-Wextra",
+                                    "-I", str(ROOT / "native/runner"), str(src), "-o", str(exe)],
+                                   capture_output=True, text=True, timeout=30)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+    def test_loadfile_and_iso_fallback_wiring(self):
+        for token in ("Provider::LoadFile", "LoadFileSid", "readIrxModuleName",
+                      "loadNativeModule", "fileMedia", "isoFiles", "readFile"):
+            self.assertIn(token, TRANSPORT)
+        iso_header = (ROOT / "native/runner/iso_media.h").read_text()
+        loadfile_header = (ROOT / "native/runner/loadfile_rpc.h").read_text()
+        self.assertIn("bool readFile(", iso_header)
+        self.assertIn("readIrxModuleName", loadfile_header)
+        self.assertIn("LoadFileVersionWord = 0x30303832", loadfile_header)
+
+    def test_cdvd_read_clock_static_wiring(self):
+        cdvd = (ROOT / "native/runner/cdvd_rpc.cpp").read_text()
+        self.assertIn("if (function == 1)", cdvd)
+        self.assertIn("reply.size() == 16", cdvd)
+        self.assertIn("reply[7] = 0x12", cdvd)
+        self.assertIn("reply[11] = 0x04", cdvd)
+        self.assertIn("arguments.size() == 300", cdvd)
+        self.assertIn("destinationWord = 73", cdvd)
+        for token in ("if (function == 9)", "Unsupported CDVD stream request shape",
+                      "[cdvd-stream]", "m_streamLsn", "m_streamPaused"):
+            self.assertIn(token, cdvd)
+
+    def test_fileio2_provider_wiring(self):
+        for token in ("Provider::FileIo2", "handleFileIo2", "sysmemBlocks",
+                      "readFileBytes", "sid==0x80000003u"):
+            self.assertIn(token, TRANSPORT)
+
+    def test_ezsound_provider_wiring(self):
+        for token in ("EzSoundSid = 0x04649765u", "Provider::EzSound",
+                      "native EzSound RPC", "ezSoundReady", "[ezsound-rpc]",
+                      '"ezsound_rpc.h"', "handleEzSoundRpc"):
+            self.assertIn(token, TRANSPORT)
+
     def test_no_firmware_bootstrap_dependencies(self):
         forbidden = ("iop_boot.h", "IopBoot", "BootstrapSession",
                      "invokeFirmwareSifSyscall", "runFirmwareInitialization")
