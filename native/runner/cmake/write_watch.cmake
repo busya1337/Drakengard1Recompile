@@ -1,8 +1,7 @@
-# Shared build-local runtime macro shadow. Keep the pinned source read-only;
-# instrument write traces and correct reviewed COP1 compare/conversion results.
-file(READ "${CMAKE_SOURCE_DIR}/ps2xRuntime/include/ps2_runtime_macros.h" write_watch_source)
-set(write_watch_header "#pragma once\n#include \"${REPO_ROOT}/native/runner/ee_write_watch.h\"\n#include \"${REPO_ROOT}/native/runner/fpu/ee_fpu_compare.h\"\n#include \"${REPO_ROOT}/native/runner/fpu/ee_fpu_convert.h\"\n")
-include("${CMAKE_CURRENT_LIST_DIR}/pinned_patch.cmake")
+function(drakengard_generate_write_watch_header upstream_macro_header output_header repo_root)
+file(READ "${upstream_macro_header}" write_watch_source)
+set(write_watch_header "#pragma once\n#include \"${repo_root}/native/runner/ee_write_watch.h\"\n#include \"${repo_root}/native/runner/fpu/ee_fpu_compare.h\"\n#include \"${repo_root}/native/runner/fpu/ee_fpu_convert.h\"\n#include \"${repo_root}/native/runner/reference_trace.h\"\n")
+include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/pinned_patch.cmake")
 drakengard_replace_pinned(write_watch_source
     "#define FPU_C_EQ_S(a, b) ((float)(a) == (float)(b))"
     "#define FPU_C_EQ_S(a, b) drakengard::eeFpuEqual((a), (b))" "scalar FPU macro")
@@ -29,9 +28,16 @@ foreach(write_watch_width IN ITEMS 1 2 4 8 16)
         "drakengard::traceEeWatchedWrite(${write_watch_arguments}); ${write_watch_original_trace}"
         "write macro trace anchor")
 endforeach()
-file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/private_headers")
-file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/private_headers/ps2_runtime_macros.h"
-    CONTENT "${write_watch_header}${write_watch_source}" @ONLY)
+include("${repo_root}/native/runner/cmake/trace_hooks.cmake")
+drakengard_instrument_trace_macros(write_watch_source)
+get_filename_component(out_dir "${output_header}" DIRECTORY)
+file(MAKE_DIRECTORY "${out_dir}")
+file(CONFIGURE OUTPUT "${output_header}" CONTENT "${write_watch_header}${write_watch_source}" @ONLY)
+endfunction()
+
+if(TARGET ps2EntryRunner)
+drakengard_generate_write_watch_header("${CMAKE_SOURCE_DIR}/ps2xRuntime/include/ps2_runtime_macros.h"
+    "${CMAKE_BINARY_DIR}/private_headers/ps2_runtime_macros.h" "${REPO_ROOT}")
 target_include_directories(ps2EntryRunner BEFORE PRIVATE "${CMAKE_BINARY_DIR}/private_headers")
 # Quoted includes in generated code cannot override the absolute macro header
 # already loaded by the pinned runner's PCH. Shadow that same PCH entry too.
@@ -45,4 +51,5 @@ if(write_watch_pch)
     list(INSERT write_watch_pch ${write_watch_pch_index}
         "${CMAKE_BINARY_DIR}/private_headers/ps2_runtime_macros.h")
     set_property(TARGET ps2EntryRunner PROPERTY PRECOMPILE_HEADERS "${write_watch_pch}")
+endif()
 endif()

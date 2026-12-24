@@ -2,6 +2,7 @@
 #include "core/iop_memory.h"
 #include "core/iop_cpu.h"
 #include <iostream>
+#include "../runner/reference_trace.h"
 
 // Let an actual installed guest exception vector execute. No host syscall return
 // value or invented handler: the guest CPU core already saved EPC/Cause/Status.
@@ -26,7 +27,11 @@ public:
                         const ps2x::iop::detail::IopCpuCore& core) {
         if ((cpu.cop0[12] & 0x400401u) != 0x401u || !(cpu.cop0[13] & 0x400u) ||
             cpu.pendingLoad || !vectorOwns(memory, 0x80)) return false;
-        core.raiseException(cpu, 0, cpu.pc, cpu.branchPending);
+        const auto epc = cpu.pc;
+        const auto cause = cpu.cop0[13], status = cpu.cop0[12];
+        core.raiseException(cpu, 0, epc, cpu.branchPending);
+        drakengard::trace::emitCounted(drakengard::trace::Kind::IopIrqEnter,
+            epc, cause, status, 0, epc, 0);
         ++interrupts;
         if (interrupts <= 16 || interrupts % 1024 == 0)
             std::cerr << "[owned-iop-irq] count=" << interrupts << " epc=0x" << std::hex << cpu.cop0[14]

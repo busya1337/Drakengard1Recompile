@@ -9,6 +9,7 @@
 #include "host_audio_output.h"
 #include "runtime/ee_scheduler.h"
 #include "ee_write_watch.h"
+#include "reference_trace.h"
 #include <exception>
 #include <iostream>
 #include <memory>
@@ -19,6 +20,7 @@
 #include <cstdlib>
 
 int main(int argc, char** argv) {
+    drakengard::trace::enableFromEnv();
     std::array<std::string,12> params;
     std::array<char*,13> args{};
     int volume = 0;
@@ -84,6 +86,7 @@ int main(int argc, char** argv) {
         if (argc >= 11) {
             drakengard::prepareCooperativeIop({argv[3], argv[4], argv[5], argv[6],
                 argv[7], argv[8], argv[9], argv[10], argv[2]});
+            drakengard::trace::checkpoint(1);
         }
         auto runtime = std::make_unique<PS2Runtime>();
         struct Diagnostics {
@@ -100,6 +103,7 @@ int main(int argc, char** argv) {
                 drakengard::pollGsProductionMetrics();
                 auto& ticks = state.frames;
                 if (++ticks % 120 != 0) return;
+                drakengard::trace::checkpoint(5, ticks);
                 if(state.audio) state.audio->reportProgress();
                 const auto snapshot = rt.eeScheduler().snapshot();
                 std::cerr << "[diagnostic] frame=" << ticks << " sequence=" << snapshot.sequence
@@ -140,19 +144,24 @@ int main(int argc, char** argv) {
         pollVirtualPadInput();
         diagnostics.capture.enable(runtime->gs());
         if (!runtime->loadELF(argv[1])) return 4;
+        drakengard::trace::checkpoint(2);
         if (argc == 12) {
             runFirmwareInitialization(*runtime, argv[7]);
+            drakengard::trace::checkpoint(3);
             if (std::string(argv[11]) == "--ee-firmware-init") return 5;
             drakengard::enterGameAfterFirmware();
+            drakengard::trace::checkpoint(4);
             std::cerr << "[firmware-game-entry] start loaded ELF after guest BOOTEND; experimental, not full BIOS boot\n";
         }
         try { runtime->run(); }
         catch (...) {
+            drakengard::trace::checkpoint(6);
             drakengard::dumpEeWatchedWrites();
             try { diagnostics.capture.saveFinal(runtime->gs()); }
             catch (const std::exception& error) { std::cerr << "Final frame diagnostic failed: " << error.what() << '\n'; }
             throw;
         }
+        drakengard::trace::checkpoint(7);
         drakengard::dumpEeWatchedWrites();
         diagnostics.capture.saveFinal(runtime->gs());
         std::cerr << "Diagnostic run ended; this is not a playable-port acceptance result\n";

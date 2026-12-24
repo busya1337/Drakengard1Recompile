@@ -12,6 +12,7 @@
 #include "ee_write_watch.h"
 #include "ee_intc_status.h"
 #include "ee_ipu_dma.h"
+#include "reference_trace.h"
 
 namespace drakengard {
 namespace {
@@ -81,8 +82,14 @@ public:
         boot->setAudioSink(std::move(sink));
     }
     uint32_t readIntcStatus() const { return intcStatus.read(); }
-    void acknowledgeIntcStatus(uint32_t value) { intcStatus.acknowledge(value); }
-    void latchIntcCause(uint32_t cause) { intcStatus.raise(cause); }
+    void acknowledgeIntcStatus(uint32_t value) {
+        intcStatus.acknowledge(value);
+        drakengard::trace::emitCounted(drakengard::trace::Kind::EeIntcAck, value, 0, 0, 0);
+    }
+    void latchIntcCause(uint32_t cause) {
+        intcStatus.raise(cause);
+        drakengard::trace::emitCounted(drakengard::trace::Kind::EeIntcRaise, cause, 0, 0, 0);
+    }
     uint32_t readIpu(uint32_t address) {
         pumpIpu();
         return EeIpuDma::owns(address)?ipuDma.read(address):ipu.read(address);
@@ -201,8 +208,17 @@ public:
         eeRam = ram; eeScratchpad = scratchpad; dmaControl = std::move(control);
         firmwareDma.seedEnableWord(initialEnableWord);
     }
-    bool takeFirmwareDmaCompletion() { return firmwareDma.takeCompletion(); }
-    bool takeFirmwareSif0Completion() { serviceSif0(); return firmwareDma.takeSif0Completion(); }
+    bool takeFirmwareDmaCompletion() {
+        const bool completed = firmwareDma.takeCompletion();
+        if (completed) drakengard::trace::emit(drakengard::trace::Kind::EeSifDmaComplete, 1);
+        return completed;
+    }
+    bool takeFirmwareSif0Completion() {
+        serviceSif0();
+        const bool completed = firmwareDma.takeSif0Completion();
+        if (completed) drakengard::trace::emit(drakengard::trace::Kind::EeSifDmaComplete, 0);
+        return completed;
+    }
     void advanceFirmwareIop() {
         if (phase != Phase::FirmwareEntry) throw StrictDeviceError("Firmware DMA call requires experimental game entry");
         boot->advance(4096);
@@ -219,6 +235,7 @@ public:
         if (phase != Phase::Firmware || eeRam.empty() || !(boot->readEe(0x1000f230) & 0x40000u))
             throw StrictDeviceError("Game entry requires actual completed firmware IOP startup");
         phase = Phase::FirmwareEntry;
+        drakengard::trace::checkpoint(8);
         if (const auto* enabled=std::getenv("DRAKENGARD_IOP_VIDEO_EVENTS")) {
             if (std::string_view(enabled)!="1") throw StrictDeviceError("Unsupported IOP video event profile");
             videoEvents=true;
@@ -283,6 +300,10 @@ public:
         if (!firmwareExperiment() || !EeSifDma::contains(address)) return false;
         try {
             firmwareDma.write(address, value);
+            if ((address == 0x1000c000u || address == 0x1000c400u) && (value & 0x100u))
+                drakengard::trace::emit(drakengard::trace::Kind::EeSifDmaStart, address, value);
+            if (address == 0x1000f590u)
+                drakengard::trace::emitCounted(drakengard::trace::Kind::EeDmaControl, address, value, 0, 0);
             if (address == 0x1000c000 || address == 0x1000f590) serviceSif0();
             if (address == 0x1000c400 && (value & 0x100u))
                 firmwareDma.pumpSif1(eeRam, [&](std::span<const uint8_t> quantum) { boot->feedSif1(quantum); });
