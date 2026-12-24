@@ -18,6 +18,58 @@ TRANSPORT = (ROOT / "native/runner/sif_transport.cpp").read_text()
 
 
 class NativeBridgeTests(unittest.TestCase):
+    def test_mcserv_bounds_cpp(self):
+        compiler = shutil.which("g++") or shutil.which("c++")
+        self.assertIsNotNone(compiler, "g++ or c++ is required for the MCSERV bounds test")
+        code = r'''
+#include "mcserv_bounds.h"
+#include <array>
+#include <cassert>
+using namespace drakengard;
+static void put(std::array<uint8_t,1044>& r, size_t o, uint32_t v) {
+    for (int i=0;i<4;i++) r[o+i]=uint8_t(v>>(i*8));
+}
+int main() {
+    auto valid=[](uint32_t a,size_t n){ return a>=0x1000 && uint64_t(a)+n<=0x02000000u; };
+    std::array<uint8_t,1044> name{}; name[0]=1;
+    validateMcservRequest(2,name,0x1000,valid); validateMcservRequest(0x71,name,0x1000,valid);
+    validateMcservRequest(0x0C,name,0x1000,valid);
+    put(name,12,1); put(name,16,0x2000);
+    validateMcservRequest(0x0D,name,0x1000,valid); validateMcservRequest(0x76,name,0x1000,valid);
+    std::array<uint8_t,48> d{};
+    validateMcservRequest(1,d,0x1000,valid); validateMcservRequest(0x78,d,0x1000,valid);
+    validateMcservRequest(0xFE,{},0,valid); validateMcservRequest(0x70,{},0,valid);
+    std::array<uint8_t,1044> x{}; // descriptor fields share the same offsets
+    put(x,28,0x2000); put(x,12,8); put(x,24,0x3000);
+    validateMcservRequest(5,std::span<const uint8_t>(x.data(),48),0x1000,valid);
+    validateMcservRequest(0x73,std::span<const uint8_t>(x.data(),48),0x1000,valid);
+    validateMcservRequest(6,std::span<const uint8_t>(x.data(),48),0x1000,valid);
+    validateMcservRequest(0x74,std::span<const uint8_t>(x.data(),48),0x1000,valid);
+    auto fails=[&](uint32_t f, std::span<const uint8_t> r, uint32_t s) {
+        try { validateMcservRequest(f,r,s,valid); } catch (const std::runtime_error&) { return true; }
+        return false;
+    };
+    put(x,24,0x02000000); assert(fails(5,{x.data(),48},0x1000)); assert(fails(0x74,{x.data(),48},0x1000));
+    put(x,28,0x02000000); assert(fails(1,{x.data(),48},0x1000)); assert(fails(0x73,{x.data(),48},0x1000));
+    assert(fails(2,{x.data(),48},0x1000)); assert(fails(2,{name.data(),name.size()},0));
+    put(name,16,0x02000000); assert(fails(0x0C,name,0x1000));
+    put(name,12,0x7fffffff); put(name,16,0x1000); assert(fails(0x0D,name,0x1000));
+    assert(fails(0x0D,{name.data(),name.size()},0x01fffff0));
+}
+'''
+        with tempfile.TemporaryDirectory() as temp:
+            src = pathlib.Path(temp) / "mcserv_bounds_test.cpp"
+            exe = pathlib.Path(temp) / "mcserv_bounds_test"
+            src.write_text(code, encoding="utf-8")
+            built = subprocess.run([compiler, "-std=c++20", "-O1", "-Wall", "-Wextra",
+                                    "-I", str(ROOT / "native/runner"), str(src), "-o", str(exe)],
+                                   capture_output=True, text=True, timeout=30)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertIn("MCSERV request changed after SIF transfer",
+                      (ROOT / "native/runner/sif_transport.cpp").read_text(encoding="utf-8"))
+
     def test_ezsound_rpc_cpp(self):
         compiler = shutil.which("g++") or shutil.which("c++")
         self.assertIsNotNone(compiler, "g++ or c++ is required for the EzSound RPC test")

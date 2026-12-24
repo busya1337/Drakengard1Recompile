@@ -12,6 +12,20 @@ import local_fingerprints as fingerprints
 
 
 class FingerprintManifestTests(unittest.TestCase):
+    def test_iso_only_keys_and_header(self):
+        self.assertEqual(fingerprints.KEYS, {"elf", "iso", "kernel_image"})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({"schema": 1, "profile": fingerprints.PROFILE,
+                "sha256": dict.fromkeys(fingerprints.KEYS, "a" * 64)}))
+            with patch.object(fingerprints, "MANIFEST", manifest), patch.object(fingerprints, "HEADER", root / "fingerprints.h"):
+                fingerprints.write_header()
+                header = (root / "fingerprints.h").read_text()
+            self.assertIn("LocalElfSha256", header)
+            self.assertIn("LocalIsoSha256", header)
+            self.assertNotIn("LocalBiosSha256", header)
+
     def test_cross_drive_paths_are_omitted(self):
         import intake
         with patch.object(intake.os.path, "relpath", side_effect=ValueError("different drives")):

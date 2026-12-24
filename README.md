@@ -18,16 +18,16 @@ The GPU path is experimental. GPU execution alone does not establish a performan
 
 ## Build locally
 
-Use a short ASCII path on Windows x64, an AVX2 CPU, Git, Python 3.12, LLVM-MinGW (UCRT x86_64), Ninja and CMake on PATH. Supply your own matching disc and European BIOS v2.00 with a four-byte MEC companion. CMake downloads third-party dependencies. Run these commands from the checkout in PowerShell.
+Use a short ASCII path on Windows x64, an AVX2 CPU, Git, Python 3.12, LLVM-MinGW (UCRT x86_64), Ninja and CMake on PATH. Supply your own matching disc image. CMake downloads third-party dependencies. Run these commands from the checkout in PowerShell.
 
 ```powershell
 git clone https://github.com/ran-j/PS2Recomp.git tools/ps2recomp
 git -C tools/ps2recomp checkout --detach eb8688b2fd191129f103a39543002c005b33409c
-python scripts/local_fingerprints.py enroll --iso "YOUR_ISO_PATH" --bios "YOUR_BIOS_PATH" --confirm-revision SLES-52322-1.01
-python scripts/build_pal.py "YOUR_ISO_PATH" "YOUR_BIOS_PATH" "YOUR_MEC_PATH"
+python scripts/local_fingerprints.py enroll --iso "YOUR_ISO_PATH" --confirm-revision SLES-52322-1.01
+python scripts/build_pal.py "YOUR_ISO_PATH"
 ```
 
-Replace the three placeholders with the local paths to your disc image, BIOS and MEC companion, respectively.
+Replace the placeholder with the local path to your disc image.
 Verify the disc revision independently before enrollment. Local fingerprints check input consistency across builds and do not establish revision compatibility. Enrollment creates a private local manifest and refuses to overwrite an existing one.
 
 The local package lives in `out/Drakengard`. Keep it private. Launch `Drakengard.exe` with the ISO at its original path. The second line of `Drakengard.ini` points to the ISO.

@@ -35,15 +35,8 @@ def main():
     except ValueError:
         disc_path = iso.as_posix()
     config = ["data/" + elf.name, disc_path]
-    for name in [
-        "iop-boot-plan-001/boot-plan.bin",
-        "iop-hardware-002/hardware-state.bin",
-        "pcsx2-reference/bios/Europe.bin",
-        "pcsx2-reference/bios/Europe.mec",
-    ]:
-        source = work / name
-        shutil.copyfile(source, data / source.name)
-        config.extend(["data/" + source.name, fingerprint(source)["sha256"]])
+    for name in ("boot-plan.bin", "hardware-state.bin", "Europe.bin", "Europe.mec"):
+        (data / name).unlink(missing_ok=True)
     (out / "Drakengard.ini").write_text("\n".join(config) + "\n", encoding="utf-8")
     for name, value in (("volume.txt", "5"), ("gs-live-scale.txt", "1")):
         setting = out / name

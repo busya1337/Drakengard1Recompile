@@ -18,14 +18,13 @@ def run(*cmd):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ["iso", "bios", "mec"]:
-        parser.add_argument(name, type=Path)
+    parser.add_argument("iso", type=Path)
     parser.add_argument("--jobs", type=int, default=6)
     parser.add_argument(
         "--deps", type=Path, help="Optional local CMake FetchContent sources"
     )
     args = parser.parse_args()
-    iso, bios, mec = [p.resolve() for p in (args.iso, args.bios, args.mec)]
+    iso = args.iso.resolve()
     os.chdir(ROOT)
     source = ROOT / "tools/ps2recomp"
     version = subprocess.check_output(
@@ -37,7 +36,7 @@ def main():
         parser.error("Expected clean PS2Recomp checkout at " + TOOL_COMMIT)
     if not all(shutil.which(x) for x in ["clang++", "clang", "ninja", "cmake"]):
         parser.error("Add llvm-mingw, Ninja and CMake to PATH")
-    run(sys.executable, "scripts/prepare_pal.py", iso, bios, mec)
+    run(sys.executable, "scripts/prepare_pal.py", iso)
     common = [
         "-G",
         "Ninja",
