@@ -5,7 +5,6 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <vector>
 
 namespace {
@@ -36,8 +35,8 @@ int main(int argc, char** argv) {
     if (argc > 2 || (argc == 2 && !disabled)) return 2;
     std::vector<uint8_t> ram(PS2_RAM_SIZE);
     R5900Context context{};
-    std::aligned_storage_t<sizeof(PS2Runtime), alignof(PS2Runtime)> storage{};
-    auto* runtime = reinterpret_cast<PS2Runtime*>(&storage);
+    alignas(PS2Runtime) unsigned char storage[sizeof(PS2Runtime)]{};
+    auto* runtime = reinterpret_cast<PS2Runtime*>(storage);
     auto* rdram = ram.data();
 
     ram[0x120] = 0x5a;

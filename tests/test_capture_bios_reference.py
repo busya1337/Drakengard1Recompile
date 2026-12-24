@@ -231,11 +231,11 @@ class HelperTests(Fixture):
                 with mock.patch("os.killpg", create=True):
                     capture.run_capture(options, deps)
             self.assertEqual(captured["DRAKENGARD_BIOS_TRACE"],
-                             str(Path(tmp) / "capture" / "attempt-1" / "trace.bin"))
+                             str((Path(tmp) / "capture" / "attempt-1" / "trace.bin").resolve()))
             self.assertNotIn("drakengard_bios_trace", captured)
             self.assertNotIn("DrAkEnGaRd_Memory_Card", captured)
             self.assertNotIn("wineprefix", captured)
-            self.assertEqual(captured["WINEPREFIX"], str(Path(tmp) / "capture" / "wine-prefix"))
+            self.assertEqual(captured["WINEPREFIX"], str((Path(tmp) / "capture" / "wine-prefix").resolve()))
             self.assertEqual(captured["WINEDEBUG"], "-all")
             self.assertNotIn("DRAKENGARD_MEMORY_CARD", captured)
 
@@ -516,7 +516,7 @@ class LifecycleTests(Fixture):
             self.assertEqual(result["hardware_gpu_verified"], False)
             self.assertEqual(state["spawn"], 1)
             self.assertTrue((paths["out_dir"] / "attempt-1" / "manifest.json").exists())
-            self.assertEqual(captured["cwd"], str(paths["out_dir"] / "attempt-1"))
+            self.assertEqual(captured["cwd"], str((paths["out_dir"] / "attempt-1").resolve()))
             self.assertEqual(captured["command"][0], "/fake/wine")
             self.assertEqual(len(captured["command"][1:]), 12)
             self.assertEqual(captured["command"][-1], "--ee-firmware-entry")
