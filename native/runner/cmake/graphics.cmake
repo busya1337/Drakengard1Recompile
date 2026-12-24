@@ -1,5 +1,8 @@
 # Correct PCRTC framebuffer reads in a build-local copy of the pinned backend.
 file(READ "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp" graphics_source)
+include("${CMAKE_CURRENT_LIST_DIR}/pinned_patch.cmake")
+drakengard_replace_pinned(graphics_source "#include <stdexcept>"
+    "#include <stdexcept>\n#include <memory>" "GS <memory> include")
 set(copy_begin "        selected = displayFrame;\n        pixels.clear();")
 string(REPLACE "${copy_begin}"
     "        const uint32_t readHeight=gsScanoutReadHeight(height,request.smode2);\n${copy_begin}"
@@ -67,7 +70,11 @@ string(REPLACE "void GSCpuBackend::LoadClutUnlocked(const GSTex0Reg &tex0, const
 if(graphics_clut_measured STREQUAL graphics_measured)
     message(FATAL_ERROR "Pinned GS CLUT-load metric point changed")
 endif()
-include("${CMAKE_CURRENT_LIST_DIR}/pinned_patch.cmake")
+# Windows/Wine TLS blocks are only 16-byte aligned; GSCpuBackend requires 64.
+drakengard_replace_pinned(graphics_clut_measured
+    "    thread_local GSCpuBackend snapshotBackend;"
+    "    thread_local std::unique_ptr<GSCpuBackend> snapshotBackendOwner = std::make_unique<GSCpuBackend>();\n    auto& snapshotBackend = *snapshotBackendOwner;"
+    "GS scanout backend aligned allocation")
 # The pinned frontend constructs the concrete backend. Compile both GS units
 # against its owned pool and give direct library clients the same class layout.
 include("${CMAKE_CURRENT_LIST_DIR}/gs_cpu_fifo.cmake")
