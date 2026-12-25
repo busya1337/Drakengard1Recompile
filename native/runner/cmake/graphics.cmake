@@ -795,14 +795,97 @@ drakengard_replace_pinned(frontend_source
                         uint64_t hi = loadLE64(data + offset + 8);
                         offset += 16;
                         drakengard::gsCurrentGifDataOffset=offset-16u;
-                        if (regs[r] == 0x0Eu)
+                        const uint8_t regDesc = regs[r];
+                        if (regDesc == 0x0Eu)
                         {
                             const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::WritePacked);
-                            drakengard::GsFeNotePacked(regs[r]);
+                            drakengard::GsFeNotePacked(regDesc);
                             writeRegisterUnlocked(static_cast<uint8_t>(hi), lo);
                         }
+#if !(defined(AGRESSIVE_LOGS) && AGRESSIVE_LOGS)
+                        // Inline RGBAQ/ST/UV/XYZF2/XYZ2 with the same field math as writeRegisterPacked; debug-log builds keep the original path.
+                        else if (regDesc >= 0x01u && regDesc <= 0x05u)
+                        {
+                            const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::WritePacked);
+                            drakengard::GsFeNotePacked(regDesc);
+                            switch (regDesc)
+                            {
+                            case 0x01u:
+                                m_curR = static_cast<uint8_t>(lo);
+                                m_curG = static_cast<uint8_t>(lo >> 32);
+                                m_curB = static_cast<uint8_t>(hi);
+                                m_curA = static_cast<uint8_t>(hi >> 32);
+                                break;
+                            case 0x02u:
+                            {
+                                uint32_t sBits = static_cast<uint32_t>(lo);
+                                uint32_t tBits = static_cast<uint32_t>(lo >> 32);
+                                uint32_t qBits = static_cast<uint32_t>(hi);
+                                std::memcpy(&m_curS, &sBits, 4);
+                                std::memcpy(&m_curT, &tBits, 4);
+                                std::memcpy(&m_curQ, &qBits, 4);
+                                if (m_curQ == 0.0f)
+                                    m_curQ = 1.0f;
+                                break;
+                            }
+                            case 0x03u:
+                                m_curU = static_cast<uint16_t>(lo & 0x3FFFu);
+                                m_curV = static_cast<uint16_t>((lo >> 32) & 0x3FFFu);
+                                break;
+                            case 0x04u:
+                            {
+                                uint16_t x = static_cast<uint16_t>(lo);
+                                uint16_t y = static_cast<uint16_t>(lo >> 32);
+                                uint32_t z = static_cast<uint32_t>((hi >> 4) & 0xFFFFFF);
+                                uint8_t f = static_cast<uint8_t>((hi >> 36) & 0xFF);
+                                bool adk = ((hi >> 47) & 1) != 0;
+                                drakengard::observeGsRawVertex(0x104u,lo,hi);
+                                GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
+                                vtx.x = static_cast<float>(x) * 0.0625f;
+                                vtx.y = static_cast<float>(y) * 0.0625f;
+                                vtx.z = static_cast<float>(z);
+                                vtx.r = m_curR;
+                                vtx.g = m_curG;
+                                vtx.b = m_curB;
+                                vtx.a = m_curA;
+                                vtx.q = m_curQ;
+                                vtx.s = m_curS;
+                                vtx.t = m_curT;
+                                vtx.u = m_curU;
+                                vtx.v = m_curV;
+                                vtx.fog = f;
+                                vertexKick(!adk);
+                                break;
+                            }
+                            case 0x05u:
+                            {
+                                uint16_t x = static_cast<uint16_t>(lo);
+                                uint16_t y = static_cast<uint16_t>(lo >> 32);
+                                uint32_t z = static_cast<uint32_t>(hi);
+                                bool adk = ((hi >> 47) & 1) != 0;
+                                drakengard::observeGsRawVertex(0x105u,lo,hi);
+                                GSVertex &vtx = m_vtxQueue[m_vtxCount % kMaxVerts];
+                                vtx.x = static_cast<float>(x) * 0.0625f;
+                                vtx.y = static_cast<float>(y) * 0.0625f;
+                                vtx.z = static_cast<float>(z);
+                                vtx.r = m_curR;
+                                vtx.g = m_curG;
+                                vtx.b = m_curB;
+                                vtx.a = m_curA;
+                                vtx.q = m_curQ;
+                                vtx.s = m_curS;
+                                vtx.t = m_curT;
+                                vtx.u = m_curU;
+                                vtx.v = m_curV;
+                                vtx.fog = m_curFog;
+                                vertexKick(!adk);
+                                break;
+                            }
+                            }
+                        }
+#endif
                         else
-                            writeRegisterPacked(regs[r], lo, hi);
+                            writeRegisterPacked(regDesc, lo, hi);
                     }
                 }
             }
