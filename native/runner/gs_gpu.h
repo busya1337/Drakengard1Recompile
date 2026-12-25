@@ -18,6 +18,11 @@ using U=uint32_t;
 using Command=std::array<U,320>;
 inline std::vector<Command> cmds;
 inline uint8_t* vram{};
+inline uint64_t gpuLastFlushNs{};
+inline uint64_t gpuClockNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 template<class Signature> auto load(const char* name) {
     auto p=gpuProc(name);
     if(!p) throw std::runtime_error(std::string("OpenGL 4.3 function missing: ")+name);
@@ -1130,6 +1135,7 @@ inline void gpuDiscard() noexcept {
 inline void gpuFlush(){
     if(gpu_detail::cmds.empty()&&
        (!gpu_detail::gpuDeviceIfCreated()||gpu_detail::gpuDeviceIfCreated()->uploadEvents.empty()))return;
+    gpu_detail::gpuLastFlushNs=gpu_detail::gpuClockNs();
     static const bool profileEnabled=[] {
         const char* value=std::getenv("DRAKENGARD_GS_FLUSH2_PROFILE");
         return value&&value[0]=='1';
@@ -1237,6 +1243,19 @@ template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,u
     pendingFootprint.command(c);
     pendingWriteFootprint.rectangle(c[2],c[3],c[4],c[0],c[1],c[30],c[31]);
     if(!c[11])pendingWriteFootprint.rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);
+    static const uint64_t flushIntervalNs=[] {
+        const char* value=std::getenv("DRAKENGARD_GS_FLUSH_INTERVAL_US");
+        if(!value||!*value)return uint64_t(2000000);
+        const long long intervalUs=std::strtoll(value,nullptr,10);
+        if(intervalUs<=0)return uint64_t(0);
+        const uint64_t us=uint64_t(intervalUs);
+        return us>(~uint64_t{} /1000u)?~uint64_t{}:us*1000u;
+    }();
+    static uint64_t drawTicks{};
     if(cmds.size()>=2048)gpuFlush();
+    else if(flushIntervalNs!=0&&((++drawTicks&7u)==0u)){
+        const uint64_t now=gpuClockNs();
+        if(now>=gpuLastFlushNs&&now-gpuLastFlushNs>=flushIntervalNs)gpuFlush();
+    }
 }
 }
