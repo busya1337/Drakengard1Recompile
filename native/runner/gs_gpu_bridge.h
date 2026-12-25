@@ -335,12 +335,11 @@ struct GpuBridge {
     // LoadClutUnlocked reads the palette from GS memory. Publish queued draws
     // only when they can have written any of its source pages.
     template<class Tex, class Clut>
-    bool beforeClut(const void* backend, const Tex& tex, const Clut& clut) {
-        if (owner.load(std::memory_order_acquire) != backend &&
-            !gpu_detail::ownershipProfileEnabled()) return false;
-        std::lock_guard lock(queue);
-        if (owner.load(std::memory_order_relaxed) != backend &&
-            (!gpu_detail::ownershipProfileEnabled() || profileOwner != backend)) return false;
+    bool beforeClut(const void* backend, const Tex& tex, const Clut& clut,
+                    std::bitset<512>* sourcePages = nullptr) {
+        const bool activeOwner = owner.load(std::memory_order_acquire) == backend;
+        const bool profileEnabled = gpu_detail::ownershipProfileEnabled();
+        if (!activeOwner && !profileEnabled && !sourcePages) return false;
         gpu_detail::Footprint source;
         if (tex.csm == 0)
             source.rectangle(tex.cbp, 1, tex.cpsm, 0, 0, 15, 15);
@@ -351,6 +350,11 @@ struct GpuBridge {
             source.rectangle(tex.cbp, std::max(uint32_t(clut.cbw), 1u), tex.cpsm,
                              x, y, x + 255u, y);
         }
+        if (sourcePages) *sourcePages = source.bits;
+        if (!activeOwner && !profileEnabled) return false;
+        std::lock_guard lock(queue);
+        if (owner.load(std::memory_order_relaxed) != backend &&
+            (!gpu_detail::ownershipProfileEnabled() || profileOwner != backend)) return false;
         bool changed = false;
         if (owner.load(std::memory_order_relaxed) == backend &&
             (source.bits & gpu_detail::pendingWriteFootprint.bits).any()) {

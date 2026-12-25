@@ -320,8 +320,24 @@ drakengard_replace_pinned(graphics_clut_measured
     "GS frame replay local transfer")
 drakengard_replace_pinned(graphics_clut_measured
     "    m_texturePageCache.Invalidate();\n    m_transfer = {};"
-    "    m_texturePageCache.Invalidate();\n    ++m_vramWriteGeneration;\n    m_clutCacheValid = false;\n    drakengard::gsSnapshotCache.onReset(this);\n    m_transfer = {};"
+    "    m_texturePageCache.Invalidate();\n    m_clutDirtyPages.reset();\n    m_clutCacheValid = false;\n    drakengard::gsSnapshotCache.onReset(this);\n    m_transfer = {};"
     "GS snapshot cache reset hook")
+drakengard_replace_pinned(graphics_clut_measured
+    "void GSCpuBackend::ResetUnlocked()\n{"
+    [=[void GSCpuBackend::markClutPagesRect(uint32_t psm,uint32_t base,uint32_t bw,
+                                            uint32_t x,uint32_t y,uint32_t width,uint32_t height)
+{
+    if (!drakengard::useGpuRaster() || !m_vram || !width || !height || x > 2047u || y > 2047u)
+        return;
+    const uint32_t x1 = static_cast<uint32_t>(std::min<uint64_t>(2047u, uint64_t(x) + width - 1u));
+    const uint32_t y1 = static_cast<uint32_t>(std::min<uint64_t>(2047u, uint64_t(y) + height - 1u));
+    drakengard::gpu_detail::Footprint pages;
+    pages.rectangle(base, std::max(bw, 1u), psm, x, y, x1, y1);
+    m_clutDirtyPages |= pages.bits;
+}
+
+void GSCpuBackend::ResetUnlocked()
+{]=] "GS CLUT page dirty tracking")
 drakengard_replace_pinned(graphics_clut_measured
     "    LoadClutUnlocked(tex0, texclut);"
     "    LoadClutUnlocked(tex0, texclut);\n    drakengard::gsSnapshotCache.onClutLoad(this, m_clut);"
@@ -349,10 +365,6 @@ drakengard_replace_pinned(graphics_clut_measured
     "void GSCpuBackend::WriteVramUnlocked(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value)\n{\n    if (!m_vram)\n        return;\n    m_writeVramFuncs[psm & 0x3Fu](m_vram, base, bw, x, y, value);\n}"
     "void GSCpuBackend::WriteVramUnlocked(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value)\n{\n    if (!m_vram)\n        return;\n    if (drakengard::fastWriteFrameOrDepth(m_vram, psm, base, bw, x, y, value)) return;\n    m_writeVramFuncs[psm & 0x3Fu](m_vram, base, bw, x, y, value);\n}"
     "GS fast frame and depth write")
-drakengard_replace_pinned(graphics_clut_measured
-    "    if (!m_vram)\n        return;\n    if (drakengard::fastWriteFrameOrDepth(m_vram, psm, base, bw, x, y, value)) return;"
-    "    if (!m_vram)\n        return;\n    if (drakengard::useGpuRaster()) ++m_vramWriteGeneration;\n    if (drakengard::fastWriteFrameOrDepth(m_vram, psm, base, bw, x, y, value)) return;"
-    "GS CLUT cache CPU VRAM write generation")
 drakengard_replace_pinned(graphics_clut_measured
     "    return GSMem::ReadTexture(m_texturePageCache, m_vram, psm, base, bw, x, y);"
     "    if (const auto fast = drakengard::fastReadTexture(m_texturePageCache, m_vram, psm, base, bw, x, y)) return *fast;\n    return GSMem::ReadTexture(m_texturePageCache, m_vram, psm, base, bw, x, y);"

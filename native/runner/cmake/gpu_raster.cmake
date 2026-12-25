@@ -44,10 +44,17 @@ function(drakengard_track_gpu_cpu_writes variable)
     endif()
     # Direct CPU writes leave the host page newer than the GPU mirror.
     string(REPLACE "    drakengard::gpuBridge.barrier(this, __func__);\n    drakengard::gsFrameReplayCapture.vramWrite(this);\n    WriteVramUnlocked(psm, base, bw, x, y, value);"
-        "    drakengard::gpuBridge.barrier(this, __func__);\n    drakengard::gsFrameReplayCapture.vramWrite(this);\n    WriteVramUnlocked(psm, base, bw, x, y, value);\n    drakengard::gpuBridge.afterCpuWrite(this, base, bw, psm, x, y);"
+        "    drakengard::gpuBridge.barrier(this, __func__);\n    drakengard::gsFrameReplayCapture.vramWrite(this);\n    WriteVramUnlocked(psm, base, bw, x, y, value);\n    markClutPagesRect(psm, base, bw, x, y, 1u, 1u);\n    drakengard::gpuBridge.afterCpuWrite(this, base, bw, psm, x, y);"
         next "${src}")
     if(next STREQUAL src)
         message(FATAL_ERROR "Pinned GS WriteVram hook point changed")
+    endif()
+    set(src "${next}")
+    string(REPLACE "    if (!data || sizeBytes == 0u || !m_vram || m_transferState.direction != 0u)\n        return;\n    if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)\n        return;"
+        "    if (!data || sizeBytes == 0u || !m_vram || m_transferState.direction != 0u)\n        return;\n    if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)\n        return;\n    markClutPagesRect(m_transfer.bitbltbuf.dpsm, m_transfer.bitbltbuf.dbp,\n                      m_transfer.bitbltbuf.dbw, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay,\n                      m_transfer.trxreg.rrw, m_transfer.trxreg.rrh);"
+        next "${src}")
+    if(next STREQUAL src)
+        message(FATAL_ERROR "Pinned GS image upload validity point changed")
     endif()
     set(src "${next}")
     string(REPLACE "    m_transferState.copiedPixels = total;\n    m_transferState.direction = 3u;\n}\n\nvoid GSCpuBackend::PerformLocalToHostTransfer()"
@@ -55,6 +62,13 @@ function(drakengard_track_gpu_cpu_writes variable)
         next "${src}")
     if(next STREQUAL src)
         message(FATAL_ERROR "Pinned GS local transfer hook point changed")
+    endif()
+    set(src "${next}")
+    string(REPLACE "    if (total == 0u)\n    {\n        m_transferState.direction = 3u;\n        return;\n    }\n\n    for (uint32_t pixel = 0; pixel < total; ++pixel)"
+        "    if (total == 0u)\n    {\n        m_transferState.direction = 3u;\n        return;\n    }\n\n    markClutPagesRect(m_transfer.bitbltbuf.dpsm, m_transfer.bitbltbuf.dbp,\n                      m_transfer.bitbltbuf.dbw, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay,\n                      rrw, rrh);\n    for (uint32_t pixel = 0; pixel < total; ++pixel)"
+        next "${src}")
+    if(next STREQUAL src)
+        message(FATAL_ERROR "Pinned GS local transfer destination point changed")
     endif()
     set(src "${next}")
     string(REPLACE "        m_vram = vram;\n        m_vramSize = vramSize;\n        ResetUnlocked();"
@@ -186,31 +200,58 @@ function(drakengard_gpu_raster variable)
         string(REPLACE "    drakengard::gpuBridge.barrier(this);\n" "" body "${body}")
         if(method STREQUAL "LoadClutImmediate")
             string(REPLACE "    LoadClutUnlocked(" "    drakengard::gpuBridge.beforeClut(this, tex0, texclut);\n    LoadClutUnlocked(" body "${body}")
-            if(NOT body MATCHES "m_clutCacheVramGeneration")
+            if(NOT body MATCHES "m_clutDirtyPages")
                 string(REPLACE [=[    drakengard::gpuBridge.beforeClut(this, tex0, texclut);
     LoadClutUnlocked(tex0, texclut);
-    drakengard::gsSnapshotCache.onClutLoad(this, m_clut);]=] [=[    const bool clutSourceChanged = drakengard::gpuBridge.beforeClut(this, tex0, texclut);
-    const std::array<uint32_t, 9> clutKey{tex0.psm, tex0.cpsm, tex0.csm, tex0.csa, tex0.cbp,
-                                          tex0.cld, texclut.cbw, texclut.cou, texclut.cov};
-    const bool clutCacheEligible = drakengard::useGpuRaster() &&
+    drakengard::gsSnapshotCache.onClutLoad(this, m_clut);]=] [=[    std::bitset<512> clutSourcePages;
+    const bool clutGpuRaster = drakengard::useGpuRaster();
+    const bool clutCacheEligible = clutGpuRaster &&
         !drakengard::gsFrameReplayCapture.active() && !drakengard::GsTextureSnapshotScope::active &&
         !drakengard::gsFragmentProbe && !drakengard::caimVifTrace.capturesCurrentGifDraw() &&
         !drakengard::gsMetricPath();
+    const bool clutSourceChanged = drakengard::gpuBridge.beforeClut(
+        this, tex0, texclut, clutGpuRaster ? &clutSourcePages : nullptr);
+    const std::array<uint32_t, 9> clutKey{tex0.psm, tex0.cpsm, tex0.csm, tex0.csa, tex0.cbp,
+                                          tex0.cld, texclut.cbw, texclut.cou, texclut.cov};
     const bool clutCacheHit = clutCacheEligible && !clutSourceChanged && m_clutCacheValid &&
-        m_clutCacheKey == clutKey && m_clutCacheVramGeneration == m_vramWriteGeneration &&
-        m_clutCacheGpuGeneration == drakengard::gpuBridge.publishGeneration();
+        m_clutCacheKey == clutKey &&
+        m_clutCacheGpuGeneration == drakengard::gpuBridge.publishGeneration() &&
+        (m_clutDirtyPages & clutSourcePages).none();
     if (!clutCacheHit) {
         LoadClutUnlocked(tex0, texclut);
+        m_clutDirtyPages &= ~clutSourcePages;
         if (clutCacheEligible) {
             m_clutCacheKey = clutKey;
-            m_clutCacheVramGeneration = m_vramWriteGeneration;
             m_clutCacheGpuGeneration = drakengard::gpuBridge.publishGeneration();
             m_clutCacheValid = true;
+        } else m_clutCacheValid = false;
+    }
+    static const bool clutProfile = [] {
+        const char* value = std::getenv("DRAKENGARD_GS_CLUT_PROFILE");
+        return value && value[0] == '1' && value[1] == '\0';
+    }();
+    if (clutProfile) {
+        static std::mutex profileMutex;
+        static uint64_t calls{}, hits{}, misses{}, loads{}, skipped{};
+        std::lock_guard<std::mutex> profileLock(profileMutex);
+        ++calls;
+        if (clutCacheEligible) {
+            if (clutCacheHit) ++hits;
+            else ++misses;
+        } else {
+            ++skipped;
+        }
+        if (!clutCacheHit) ++loads;
+        if (calls % 4096u == 0u) {
+            std::cerr << "[gs-clut-cache] calls=" << calls << " eligible=" << (calls - skipped)
+                      << " hits=" << hits << " misses=" << misses << " loads=" << loads
+                      << " skipped=" << skipped << std::endl;
+            calls = hits = misses = loads = skipped = 0;
         }
     }
     drakengard::gsSnapshotCache.onClutLoad(this, m_clut);]=] body "${body}")
             endif()
-            if(NOT body MATCHES "m_clutCacheVramGeneration")
+            if(NOT body MATCHES "m_clutDirtyPages")
                 message(FATAL_ERROR "Pinned GS CLUT cache insertion point changed")
             endif()
         endif()

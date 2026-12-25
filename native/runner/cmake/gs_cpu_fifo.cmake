@@ -3,7 +3,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/pinned_patch.cmake")
 
 function(drakengard_fifo_declaration variable header)
     set(src "${${variable}}")
-    drakengard_replace_pinned(src "#include <array>" "#include <array>\n#include \"${header}\"" "GS FIFO declarations")
+    drakengard_replace_pinned(src "#include <array>" "#include <array>\n#include <bitset>\n#include \"${header}\"" "GS FIFO declarations")
     drakengard_replace_pinned(src "    GSCpuBackend();" [=[    GSCpuBackend();
     ~GSCpuBackend() override;
     void BindCpuFrontend(const void* frontend,bool released=false) { m_drawFifo.setFrontend(frontend,released); }
@@ -18,10 +18,12 @@ function(drakengard_fifo_declaration variable header)
     std::atomic<uint64_t> m_lastTinyTicket{};
     mutable uint64_t m_confirmedTinyTicket{};
     bool m_tinyExpectingImage{};
-    uint64_t m_vramWriteGeneration{};
+    std::bitset<512> m_clutDirtyPages;
     std::array<uint32_t, 9> m_clutCacheKey{};
-    uint64_t m_clutCacheVramGeneration{}, m_clutCacheGpuGeneration{};
+    uint64_t m_clutCacheGpuGeneration{};
     bool m_clutCacheValid{};
+    void markClutPagesRect(uint32_t psm,uint32_t base,uint32_t bw,
+                           uint32_t x,uint32_t y,uint32_t width,uint32_t height);
     drakengard::GsFifoTransferView HistoryAtIssue() const noexcept;
     void PublishTransferAtIssue(uint64_t,drakengard::GsFifoTransferView);
     void ConfirmTinyTransfers() const;
