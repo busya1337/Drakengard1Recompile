@@ -136,6 +136,7 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     drakengard_adapt_vu_operand_normalizer(next)
     drakengard_adapt_vu_decode_profile(next)
     drakengard_adapt_vu_hot_profile(next)
+    drakengard_adapt_vu_lower_fast(next)
     drakengard_replace_pinned(next
         [=[void VU1Interpreter::advanceOneCycle()
 {
@@ -1201,6 +1202,249 @@ function(drakengard_adapt_vu_hot_profile variable)
         string(REPLACE "${call}" "${dispatch}" source "${source}")
     endforeach()
     set(${variable} "#include \"vu_hot_profile.h\"\n${source}" PARENT_SCOPE)
+endfunction()
+
+function(drakengard_adapt_vu_lower_fast variable)
+    set(source "${${variable}}")
+    drakengard_replace_pinned(source
+        "void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,"
+        [=[bool VU1Interpreter::execLowerFast(uint32_t instr, uint8_t *vuData, uint32_t dataSize)
+{
+    const uint8_t opHi = (instr >> 25) & 0x7Fu;
+    switch (opHi)
+    {
+    case 0x00: // LQ
+    {
+        const uint8_t it = FT(instr);
+        const uint8_t is = VIS(instr);
+        const uint8_t dest = (instr >> 21) & 0xFu;
+        const int16_t imm = IMM11(instr);
+        uint32_t addr = static_cast<uint32_t>(static_cast<int32_t>(m_state.vi[is] + imm)) * 16u;
+        addr &= dataSize - 1u;
+        if (addr + 16u <= dataSize)
+        {
+            if (dest == 0xFu && it != 0u)
+                std::memcpy(m_state.vf[it], vuData + addr, 16u);
+            else
+            {
+                float tmp[4];
+                std::memcpy(tmp, vuData + addr, 16u);
+                applyDest(m_state.vf[it], tmp, dest);
+            }
+        }
+        return true;
+    }
+    case 0x01: // SQ
+    {
+        const uint8_t is = FS(instr);
+        const uint8_t it = VIT(instr);
+        const uint8_t dest = (instr >> 21) & 0xFu;
+        const int16_t imm = IMM11(instr);
+        uint32_t addr = static_cast<uint32_t>(static_cast<int32_t>(m_state.vi[it] + imm)) * 16u;
+        addr &= dataSize - 1u;
+        if (addr + 16u <= dataSize)
+        {
+            uint32_t words[4]{};
+            std::memcpy(words, m_state.vf[is], sizeof(words));
+            if (dest == 0xFu && m_activeVuData && addr + 16u <= m_activeVuDataSize)
+            {
+                m_dataReadyHighWater = std::max(m_dataReadyHighWater, m_cycle + 1u);
+                std::memcpy(m_activeVuData + addr, words, 16u);
+            }
+            else
+                queueStore(addr, words, dest);
+        }
+        return true;
+    }
+    case 0x04: // ILW
+    {
+        const uint8_t it = VIT(instr);
+        const uint8_t is = VIS(instr);
+        const uint8_t dest = (instr >> 21) & 0xFu;
+        const int16_t imm = IMM11(instr);
+        uint32_t addr = static_cast<uint32_t>(static_cast<int32_t>(m_state.vi[is] + imm)) * 16u;
+        addr &= dataSize - 1u;
+        if (addr + 16u <= dataSize)
+        {
+            const int comp = (dest & 0x8u) ? 0 : (dest & 0x4u) ? 1 : (dest & 0x2u) ? 2 : 3;
+            uint32_t value;
+            std::memcpy(&value, vuData + addr + comp * 4, sizeof(value));
+            if (it != 0u)
+                m_state.vi[it] = static_cast<int32_t>(static_cast<int16_t>(value & 0xFFFFu));
+        }
+        return true;
+    }
+    case 0x05: // ISW
+    {
+        const uint8_t it = VIT(instr);
+        const uint8_t is = VIS(instr);
+        const uint8_t dest = (instr >> 21) & 0xFu;
+        const int16_t imm = IMM11(instr);
+        uint32_t addr = static_cast<uint32_t>(static_cast<int32_t>(m_state.vi[is] + imm)) * 16u;
+        addr &= dataSize - 1u;
+        if (addr + 16u <= dataSize)
+        {
+            const uint32_t value = static_cast<uint32_t>(static_cast<uint16_t>(m_state.vi[it] & 0xFFFF));
+            const uint32_t words[4] = {value, value, value, value};
+            if (dest == 0xFu && m_activeVuData && addr + 16u <= m_activeVuDataSize)
+            {
+                m_dataReadyHighWater = std::max(m_dataReadyHighWater, m_cycle + 1u);
+                std::memcpy(m_activeVuData + addr, words, 16u);
+            }
+            else
+                queueStore(addr, words, dest);
+        }
+        return true;
+    }
+    case 0x08: // IADDIU
+    case 0x09: // ISUBIU
+    {
+        const uint8_t it = VIT(instr);
+        const uint8_t is = VIS(instr);
+        const int16_t imm = static_cast<int16_t>(instr & 0x7FFu) | ((instr >> 10) & 0x7800u);
+        if (it != 0u)
+            m_state.vi[it] = static_cast<int16_t>(opHi == 0x08u
+                ? m_state.vi[is] + imm : m_state.vi[is] - imm);
+        return true;
+    }
+    case 0x20: // B
+    {
+        const uint32_t target = (m_state.pc + 8u + IMM11(instr) * 8) & microAddressMask();
+        m_state.branchPending = true;
+        m_state.branchTarget = target;
+        m_state.branchDelay = 1u;
+        return true;
+    }
+    case 0x21: // BAL
+    {
+        const uint8_t it = VIT(instr);
+        const uint32_t target = (m_state.pc + 8u + IMM11(instr) * 8) & microAddressMask();
+        if (it != 0u)
+            m_state.vi[it] = static_cast<int32_t>((m_state.pc + 16u) / 8u);
+        m_state.branchPending = true;
+        m_state.branchTarget = target;
+        m_state.branchDelay = 1u;
+        return true;
+    }
+    case 0x24: // JR
+    {
+        const uint8_t is = VIS(instr);
+        m_state.branchPending = true;
+        m_state.branchTarget = (static_cast<uint32_t>(static_cast<uint16_t>(readBranchVi(is))) * 8u) & microAddressMask();
+        m_state.branchDelay = 1u;
+        return true;
+    }
+    case 0x25: // JALR
+    {
+        const uint8_t it = VIT(instr);
+        const uint8_t is = VIS(instr);
+        const uint32_t target = (static_cast<uint32_t>(static_cast<uint16_t>(readBranchVi(is))) * 8u) & microAddressMask();
+        if (it != 0u)
+            m_state.vi[it] = static_cast<int32_t>((m_state.pc + 16u) / 8u);
+        m_state.branchPending = true;
+        m_state.branchTarget = target;
+        m_state.branchDelay = 1u;
+        return true;
+    }
+    case 0x28: // IBEQ
+    case 0x29: // IBNE
+    {
+        const uint8_t it = VIT(instr);
+        const uint8_t is = VIS(instr);
+        const bool equal = static_cast<int16_t>(readBranchVi(is)) == static_cast<int16_t>(readBranchVi(it));
+        if (equal == (opHi == 0x28u))
+        {
+            m_state.branchTarget = (m_state.pc + 8u + IMM11(instr) * 8) & microAddressMask();
+            m_state.branchPending = true;
+            m_state.branchDelay = 1u;
+        }
+        return true;
+    }
+    case 0x2C: // IBLTZ
+    case 0x2D: // IBGTZ
+    case 0x2E: // IBLEZ
+    case 0x2F: // IBGEZ
+    {
+        const int16_t value = static_cast<int16_t>(readBranchVi(VIS(instr)));
+        const bool take = opHi == 0x2Cu ? value < 0 : opHi == 0x2Du ? value > 0
+                        : opHi == 0x2Eu ? value <= 0 : value >= 0;
+        if (take)
+        {
+            m_state.branchTarget = (m_state.pc + 8u + IMM11(instr) * 8) & microAddressMask();
+            m_state.branchPending = true;
+            m_state.branchDelay = 1u;
+        }
+        return true;
+    }
+    case 0x40:
+    {
+        const uint8_t funct = instr & 0x3Fu;
+        const uint8_t viT = VIT(instr);
+        const uint8_t viS = VIS(instr);
+        const uint8_t viD = VID(instr);
+        switch (funct)
+        {
+        case 0x30: // IADD
+            if (viD != 0u)
+                m_state.vi[viD] = static_cast<int16_t>(m_state.vi[viS] + m_state.vi[viT]);
+            return true;
+        case 0x31: // ISUB
+            if (viD != 0u)
+                m_state.vi[viD] = static_cast<int16_t>(m_state.vi[viS] - m_state.vi[viT]);
+            return true;
+        case 0x32: // IADDI
+        {
+            const int16_t imm5 = static_cast<int16_t>(static_cast<int32_t>((instr >> 6) & 0x1Fu) << 27 >> 27);
+            if (viT != 0u)
+                m_state.vi[viT] = static_cast<int16_t>(m_state.vi[viS] + imm5);
+            return true;
+        }
+        case 0x34: // IAND
+            if (viD != 0u)
+                m_state.vi[viD] = m_state.vi[viS] & m_state.vi[viT];
+            return true;
+        case 0x35: // IOR
+            if (viD != 0u)
+                m_state.vi[viD] = m_state.vi[viS] | m_state.vi[viT];
+            return true;
+        default:
+            break;
+        }
+        if (funct >= 0x3Cu && ((instr & 0x3u) | ((instr >> 4) & 0x7Cu)) == 0x30u)
+        {
+            const uint8_t vfT = FT(instr);
+            const uint8_t vfS = FS(instr);
+            const uint8_t dest = (instr >> 21) & 0xFu;
+            if (dest == 0xFu && vfT != 0u)
+                std::memmove(m_state.vf[vfT], m_state.vf[vfS], 16u);
+            else
+            {
+                float tmp[4];
+                std::memcpy(tmp, m_state.vf[vfS], 16u);
+                applyDest(m_state.vf[vfT], tmp, dest);
+            }
+            return true;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    return false;
+}
+
+void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,]=]
+        "VU1 lower fast dispatch function")
+    set(anchor "execLower(decoded.lower, vuData, dataSize, gs, memory, decoded.upper);")
+    string(REGEX MATCHALL "execLower\\(decoded[.]lower, vuData, dataSize, gs, memory, decoded[.]upper\\)" calls "${source}")
+    list(LENGTH calls count)
+    if(NOT count EQUAL 2)
+        message(FATAL_ERROR "Pinned VU1 lower fast dispatch changed")
+    endif()
+    string(REPLACE "${anchor}"
+        "if (!execLowerFast(decoded.lower, vuData, dataSize)) ${anchor}"
+        source "${source}")
+    set(${variable} "${source}" PARENT_SCOPE)
 endfunction()
 
 function(drakengard_adapt_vu_decode_profile variable)

@@ -10,6 +10,13 @@
 #include "gs_cpu_phases.h"
 
 namespace drakengard {
+// Devices without the skip overload (test mocks) publish everything, which is still correct.
+template<class D, class P>
+auto publishDevice(D* d, const P& pages, uint8_t* host, const P& skip, int)
+    -> decltype(d->publish(pages, host, skip), void()) { d->publish(pages, host, skip); }
+template<class D, class P>
+void publishDevice(D* d, const P& pages, uint8_t* host, const P&, long) { d->publish(pages, host); }
+
 // The snapshot backend also acquires a GS mutex. Its framebuffer is a copy,
 // so it must neither flush nor rebind the guest's pending compute work.
 struct GpuBridge {
@@ -129,10 +136,10 @@ struct GpuBridge {
     uint64_t publishGeneration() const noexcept {
         return gpuPublishGeneration.load(std::memory_order_relaxed);
     }
-    void publishPages(const std::bitset<512>& pages) {
+    void publishPages(const std::bitset<512>& pages, const std::bitset<512>& skipPages = {}) {
         auto* device = gpu_detail::gpuDeviceIfCreated();
         if (!device || !gpu_detail::vram || (device->gpuNewer & pages).none()) return;
-        runGpuTask([&]{ device->publish(pages, gpu_detail::vram); });
+        runGpuTask([&]{ publishDevice(device, pages, gpu_detail::vram, skipPages, 0); });
         gpuPublishGeneration.fetch_add(1, std::memory_order_relaxed);
     }
     void publishColorPages() {
@@ -424,7 +431,11 @@ struct GpuBridge {
         } else {
             ++uploadDeferred;
         }
-        publishPages(upload.bits);
+        // A complete single packet overwrites these pages, so their GPU bytes need no readback.
+        std::bitset<512> covered;
+        if (known && copied == 0 && pixels >= total)
+            covered = gsUploadFullPages(base, std::max(bw, 1u), psm, x, y, width, height);
+        publishPages(upload.bits, covered);
         if (gpu_detail::ownershipProfileEnabled() && profileOwner == backend)
             gpu_detail::ownershipProfile.cpuAccess(upload.bits,false);
         if ((uploadConflicts + uploadDeferred) % 4096 == 0)

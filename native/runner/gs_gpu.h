@@ -420,6 +420,11 @@ template<class Signature> auto load(const char* name) {
         uploadEvents.push_back(std::move(event));
     }
     void publish(const std::bitset<512>& pages,uint8_t* host){
+        publish(pages,host,std::bitset<512>{});
+    }
+    // skipPages are fully overwritten by the caller's host data: clear their GPU-newer
+    // state without reading them back.
+    void publish(const std::bitset<512>& pages,uint8_t* host,const std::bitset<512>& skipPages){
         drainGpuTimeQueries();
         static uint64_t publishCount{};
         const bool periodicErrorCheck=++publishCount%128==0;
@@ -438,22 +443,19 @@ template<class Signature> auto load(const char* name) {
                 profileCalls=profileBytes=profileNs=profileBarrierNs=0;
             }
         };
+        const std::bitset<512> newer=pages&gpuNewer;
         Pages download;
-        download.bits=pages&gpuNewer;
+        download.bits=newer&~skipPages;
         static bool noPublish=[] {
             const char* v=std::getenv("DRAKENGARD_GS_GPU_TEST_MODE");
             if(!v||!*v) return false;
             int m=std::atoi(v);
             return m==3||m==4;
         }();
-        if(noPublish){
-            gpuNewer&=~download.bits;
-            gpuNewerColor&=~download.bits;
-            gpuNewerDepth&=~download.bits;
-            reportReadbackProfile();
-            return;
-        }
-        if(download.bits.none()){
+        if(noPublish||download.bits.none()){
+            gpuNewer&=~newer;
+            gpuNewerColor&=~newer;
+            gpuNewerDepth&=~newer;
             reportReadbackProfile();
             return;
         }
@@ -486,9 +488,9 @@ template<class Signature> auto load(const char* name) {
                 throw std::runtime_error("GS GPU GL error "+std::to_string(e));
             }
         }
-        gpuNewer&=~download.bits;
-        gpuNewerColor&=~download.bits;
-        gpuNewerDepth&=~download.bits;
+        gpuNewer&=~newer;
+        gpuNewerColor&=~newer;
+        gpuNewerDepth&=~newer;
     }
     void publishAll(uint8_t* host) {
         std::bitset<512> all; all.set();

@@ -72,6 +72,10 @@ function(drakengard_prepare_vu_writeback_header upstream_root header_dir)
 ]=]
         "    void queueStore(uint32_t address, const uint32_t words[4], uint8_t laneMask);\n"
         "micro VU direct store declaration")
+    drakengard_replace_pinned(header
+        "    void execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSize, GS &gs, PS2Memory *memory, uint32_t upperInstr);\n"
+        "    bool execLowerFast(uint32_t instr, uint8_t *vuData, uint32_t dataSize);\n    void execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSize, GS &gs, PS2Memory *memory, uint32_t upperInstr);\n"
+        "micro VU fast lower declaration")
     file(CONFIGURE OUTPUT "${header_dir}/runtime/ps2_vu1.h" CONTENT "${header}" @ONLY)
 endfunction()
 
