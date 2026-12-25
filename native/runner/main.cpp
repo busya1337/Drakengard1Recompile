@@ -7,6 +7,7 @@
 #include "host_pad_input.h"
 #include "host_audio_output.h"
 #include "DrakengardConfig.h"
+#include "IniFile.h"
 #include "runtime/ee_scheduler.h"
 #include "ee_write_watch.h"
 #include "native_save_dir.h"
@@ -242,7 +243,8 @@ int main(int argc, char** argv) {
             return 2;
         }
         drakengard::config::DrakengardConfig config;
-        if (!drakengard::config::loadConfig(base, &config, nullptr, &error)) {
+        std::string configRaw;
+        if (!drakengard::config::loadConfig(base, &config, &configRaw, &error)) {
             std::cerr << "Could not load config/Drakengard.ini: " << error << '\n';
             return 2;
         }
@@ -253,8 +255,18 @@ int main(int argc, char** argv) {
         elfPath = base / config.firmware.bootElf;
         isoPath = base / config.firmware.iso;
         volume = config.volume;
-        if (!nativeSlotExplicit && config.activeSlot >= 1)
-            nativeSlot = config.activeSlot;
+        if (!nativeSlotExplicit) {
+            drakengard::config::IniFile ini;
+            if (drakengard::config::IniFile::parse(configRaw, &ini)) {
+                const auto activeSlot = ini.get("Saves", "active_slot", "1");
+                int slot = 0;
+                const auto [end, parseError] = std::from_chars(
+                    activeSlot.data(), activeSlot.data() + activeSlot.size(), slot);
+                if (!activeSlot.empty() && parseError == std::errc{} &&
+                    end == activeSlot.data() + activeSlot.size() && slot > 0)
+                    nativeSlot = slot;
+            }
+        }
         if (!legacyRawCard) {
             if (const auto card = drakengard::config::resolveSafeActiveCard(base, config.activeCard)) {
                 if (slotFromFileName(*card)) {
