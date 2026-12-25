@@ -7,7 +7,9 @@
 #include "host_pad_input.h"
 #include "host_audio_output.h"
 #include "DrakengardConfig.h"
-#include "IniFile.h"
+#include "ConfigManager.h"
+#include "test_menu.h"
+#include "direct_input.h"
 #include "runtime/ee_scheduler.h"
 #include "ee_write_watch.h"
 #include "native_save_dir.h"
@@ -180,20 +182,32 @@ void setDefaultEnvironment(bool iniMode) {
 }
 }
 
+void drakengard::syncActiveNativeSaveFiles() {
+    std::lock_guard lock(activeNativeSaveFilesMutex);
+    if (activeNativeSaveFiles) activeNativeSaveFiles->syncNow();
+}
+
 int main(int argc, char** argv) {
     drakengard::trace::enableFromEnv();
     const auto base = std::filesystem::absolute(argv[0]).parent_path();
     const auto configPath = base / "config" / "Drakengard.ini";
     drakengard::config::setActiveConfigPath(configPath);
-    configureHostPadControls(configPath.string());
     const bool iniMode = argc == 1;
+    drakengard::config::ConfigManager configManager;
+    drakengard::config::DrakengardConfig config;
     int volume = 0;
     std::filesystem::path elfPath;
     std::filesystem::path isoPath;
     std::optional<std::filesystem::path> nativeSaveDir;
     int nativeSlot = 1;
     bool nativeSlotExplicit = false;
-    bool legacyRawCard = false;
+    for (const char* key : {"DRAKENGARD_MEMORY_CARD", "DRAKENGARD_READ_ONLY_MEMORY_CARD"}) {
+        if (auto card = environmentPath(key); card && looksLikeRawCard(*card)) {
+            std::cerr << "Raw PS2 memory-card images are not supported by the native HLE runner; "
+                         "use native saves/slotNN.dat files\n";
+            return 2;
+        }
+    }
     for (const char* key : {"DRAKENGARD_NATIVE_SAVE_DIR", "DRAKENGARD_SAVE_DIR",
                             "DRAKENGARD_SAVES_DIR"}) {
         if (auto value = environmentPath(key)) {
@@ -225,29 +239,17 @@ int main(int argc, char** argv) {
         }
     }
     if (!nativeSaveDir) {
-        if (auto card = environmentPath("DRAKENGARD_MEMORY_CARD")) {
-            if (looksLikeRawCard(*card)) legacyRawCard = true;
-            else nativeSaveDir = std::move(card);
-        }
-    }
-    if (!legacyRawCard) {
-        if (auto readOnly = environmentPath("DRAKENGARD_READ_ONLY_MEMORY_CARD");
-            readOnly && looksLikeRawCard(*readOnly))
-            legacyRawCard = true;
+        if (auto card = environmentPath("DRAKENGARD_MEMORY_CARD"))
+            nativeSaveDir = std::move(card);
     }
 
     if (iniMode) {
         std::string error;
-        if (!drakengard::config::ensureConfig(base, &error)) {
-            std::cerr << "Could not create unified configuration: " << error << '\n';
-            return 2;
-        }
-        drakengard::config::DrakengardConfig config;
-        std::string configRaw;
-        if (!drakengard::config::loadConfig(base, &config, &configRaw, &error)) {
+        if (!configManager.load(base, true, &error)) {
             std::cerr << "Could not load config/Drakengard.ini: " << error << '\n';
             return 2;
         }
+        config = configManager.snapshot();
         if (!drakengard::config::hasValidFirmwareShape(config)) {
             std::cerr << "Invalid or incomplete firmware entries in config/Drakengard.ini\n";
             return 2;
@@ -255,28 +257,16 @@ int main(int argc, char** argv) {
         elfPath = base / config.firmware.bootElf;
         isoPath = base / config.firmware.iso;
         volume = config.volume;
-        if (!nativeSlotExplicit) {
-            drakengard::config::IniFile ini;
-            if (drakengard::config::IniFile::parse(configRaw, &ini)) {
-                const auto activeSlot = ini.get("Saves", "active_slot", "1");
-                int slot = 0;
-                const auto [end, parseError] = std::from_chars(
-                    activeSlot.data(), activeSlot.data() + activeSlot.size(), slot);
-                if (!activeSlot.empty() && parseError == std::errc{} &&
-                    end == activeSlot.data() + activeSlot.size() && slot > 0)
-                    nativeSlot = slot;
-            }
-        }
-        if (!legacyRawCard) {
-            if (const auto card = drakengard::config::resolveSafeActiveCard(base, config.activeCard)) {
-                if (slotFromFileName(*card)) {
-                    if (!nativeSaveDir) nativeSaveDir = card->parent_path();
-                } else if (!nativeSaveDir && !looksLikeRawCard(*card)) {
-                    nativeSaveDir = *card;
-                }
+        if (const auto card = drakengard::config::resolveSafeActiveCard(base, config.activeCard)) {
+            if (slotFromFileName(*card)) {
+                if (!nativeSaveDir) nativeSaveDir = card->parent_path();
+            } else if (!nativeSaveDir && !looksLikeRawCard(*card)) {
+                nativeSaveDir = *card;
             }
         }
     } else if (argc == 2 || argc == 3) {
+        configManager.load(base, false);
+        config = configManager.snapshot();
         elfPath = argv[1];
         isoPath = argc == 3 ? std::filesystem::path(argv[2]) : PS2Runtime::getIoPaths().cdImage;
         if (isoPath.empty()) {
@@ -287,8 +277,19 @@ int main(int argc, char** argv) {
         std::cerr << "Native HLE runner takes ELF and optional ISO (no firmware/BIOS arguments)\n";
         return 2;
     }
+    if (!nativeSlotExplicit)
+        nativeSlot = config.activeSlot > 0 ? config.activeSlot : 1;
+    configManager.addListener([](const drakengard::config::DrakengardConfig& cfg) {
+        drakengard::configureDirectInput({cfg.mouse.sensitivity, cfg.mouse.invertX,
+                                          cfg.mouse.invertY, cfg.mouse.centerRate});
+        applyHostPadControls(cfg.controls);
+    });
+    drakengard::configureDirectInput({config.mouse.sensitivity, config.mouse.invertX,
+                                      config.mouse.invertY, config.mouse.centerRate});
+    applyHostPadControls(config.controls);
+    drakengard::configureTestMenu(config.debug.testMenu, &configManager);
     setDefaultEnvironment(iniMode);
-    if (!nativeSaveDir && !legacyRawCard)
+    if (!nativeSaveDir)
         nativeSaveDir = iniMode ? (base / "saves") : (std::filesystem::current_path() / "saves");
 
     try {
@@ -316,15 +317,12 @@ int main(int argc, char** argv) {
 
         PS2Runtime::IoPaths paths = PS2Runtime::getIoPaths();
         paths.cdImage = isoPath;
-        std::unique_ptr<drakengard::NativeSaveFiles> nativeSaves;
-        if (!legacyRawCard) {
-            nativeSaves = std::make_unique<drakengard::NativeSaveFiles>(*nativeSaveDir, nativeSlot);
-            paths.mcRoot = nativeSaves->stagingRoot();
-            std::cerr << "[native-saves] saves=" << nativeSaves->savesDirectory()
-                      << " slot=" << nativeSaves->slotNumber()
-                      << " files=system.dat," << drakengard::NativeSaveFiles::slotFileName(nativeSlot)
-                      << " staging=" << paths.mcRoot << '\n';
-        }
+        auto nativeSaves = std::make_unique<drakengard::NativeSaveFiles>(*nativeSaveDir, nativeSlot);
+        paths.mcRoot = nativeSaves->stagingRoot();
+        std::cerr << "[native-saves] saves=" << nativeSaves->savesDirectory()
+                  << " slot=" << nativeSaves->slotNumber()
+                  << " files=system.dat," << drakengard::NativeSaveFiles::slotFileName(nativeSlot)
+                  << " staging=" << paths.mcRoot << '\n';
         PS2Runtime::setIoPaths(paths);
         auto runtime = std::make_unique<PS2Runtime>();
         struct Diagnostics {
@@ -336,7 +334,9 @@ int main(int argc, char** argv) {
             [](PS2Runtime&, void*) {},
             [](PS2Runtime& rt, void* data) {
                 auto& state = *static_cast<Diagnostics*>(data);
+                drakengard::testMenuDrawOverlay();
                 pollVirtualPadInput();
+                pollDirectMouseCapture();
                 state.capture.observe(rt.gs());
                 drakengard::pollGsProductionMetrics();
                 auto& ticks = state.frames;
@@ -383,18 +383,21 @@ int main(int argc, char** argv) {
         drakengard::trace::checkpoint(2);
         try { runtime->run(); }
         catch (...) {
+            releaseDirectMouseCapture();
             drakengard::trace::checkpoint(6);
             drakengard::dumpEeWatchedWrites();
             try { diagnostics.capture.saveFinal(runtime->gs()); }
             catch (const std::exception& error) { std::cerr << "Final frame diagnostic failed: " << error.what() << '\n'; }
             throw;
         }
+        releaseDirectMouseCapture();
         drakengard::trace::checkpoint(7);
         drakengard::dumpEeWatchedWrites();
         diagnostics.capture.saveFinal(runtime->gs());
         std::cerr << "Diagnostic run ended; this is not a playable-port acceptance result\n";
         return 5;
     } catch (const std::exception& error) {
+        releaseDirectMouseCapture();
         std::cerr << "Native blocker: " << error.what() << '\n';
         return 6;
     }

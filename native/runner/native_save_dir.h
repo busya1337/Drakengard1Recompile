@@ -245,8 +245,5 @@ private:
     bool leaseHeld{false};
 };
 
-inline void syncActiveNativeSaveFiles() {
-    std::lock_guard lock(activeNativeSaveFilesMutex);
-    if (activeNativeSaveFiles) activeNativeSaveFiles->syncNow();
-}
+void syncActiveNativeSaveFiles();
 }

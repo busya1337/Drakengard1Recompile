@@ -65,6 +65,13 @@ class LauncherController : public QObject {
     Q_PROPERTY(QString activeSaveSlotProgress READ activeSaveSlotProgress NOTIFY savesChanged)
     Q_PROPERTY(QString activeSaveSlotDetails READ activeSaveSlotDetails NOTIFY savesChanged)
     Q_PROPERTY(QVariantList saveSlots READ saveSlots NOTIFY savesChanged)
+    Q_PROPERTY(double mouseSensitivity READ mouseSensitivity NOTIFY mouseChanged)
+    Q_PROPERTY(bool mouseInvertX READ mouseInvertX NOTIFY mouseChanged)
+    Q_PROPERTY(bool mouseInvertY READ mouseInvertY NOTIFY mouseChanged)
+    Q_PROPERTY(double mouseCenterRate READ mouseCenterRate NOTIFY mouseChanged)
+    Q_PROPERTY(QString mouseError READ mouseError NOTIFY mouseChanged)
+    Q_PROPERTY(bool testMenuEnabled READ testMenuEnabled NOTIFY debugSettingsChanged)
+    Q_PROPERTY(QString debugSettingsError READ debugSettingsError NOTIFY debugSettingsChanged)
     Q_PROPERTY(QString savesError READ savesError NOTIFY savesChanged)
     Q_PROPERTY(QString savesMessage READ savesMessage NOTIFY savesChanged)
     Q_PROPERTY(QString savesFolderPath READ savesFolderPath NOTIFY savesChanged)
@@ -125,6 +132,13 @@ public:
     QString activeSaveSlotProgress() const { return activeSaveSlotProgressText; }
     QString activeSaveSlotDetails() const { return activeSaveSlotDetailsText; }
     QVariantList saveSlots() const { return saveSlotRows; }
+    double mouseSensitivity() const { return config.mouseSensitivity(); }
+    bool mouseInvertX() const { return config.mouseInvertX(); }
+    bool mouseInvertY() const { return config.mouseInvertY(); }
+    double mouseCenterRate() const { return config.mouseCenterRate(); }
+    QString mouseError() const { return mouseErrorText; }
+    bool testMenuEnabled() const { return config.testMenuEnabled(); }
+    QString debugSettingsError() const { return debugSettingsErrorText; }
     QString savesError() const { return savesErrorText; }
     QString savesMessage() const { return savesMessageText; }
     QString savesFolderPath() const { return savesFolder; }
@@ -162,6 +176,8 @@ public:
     Q_INVOKABLE bool saveControls();
     Q_INVOKABLE void setVolume(int value);
     Q_INVOKABLE void setMuted(bool muted);
+    Q_INVOKABLE bool setMouseSettings(double sensitivity, bool invertX, bool invertY, double centerRate);
+    Q_INVOKABLE bool setTestMenuEnabled(bool enabled);
     Q_INVOKABLE void refreshSaves();
     Q_INVOKABLE bool setActiveSaveSlot(int slot);
     Q_INVOKABLE bool importPs2Save(QString sourcePath);
@@ -186,6 +202,8 @@ signals:
     void controlsChanged();
     void gamepadRawChanged();
     void audioChanged();
+    void mouseChanged();
+    void debugSettingsChanged();
     void savesChanged();
     void buildChanged();
     void installedLauncherReady(const QString& program, const QString& directory);
@@ -220,6 +238,7 @@ private:
     bool captureActive = false;
     int gameVolume = 5, lastNonZeroVolume = 5;
     QString audioErrorText;
+    QString mouseErrorText, debugSettingsErrorText;
     ExpectedHashes expected;
     GameConfig config;
     bool validConfig = false, verifying = false, pending = false, isDirty = false;

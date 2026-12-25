@@ -71,12 +71,17 @@ ApplicationWindow {
                 list.push({label:"Чувствительность +", kind:"sensitivity", axis:i, up:true, enabled:true})
                 list.push({label:"Инверсия", kind:"invert", axis:i, enabled:true})
             }
+            list.push({label:"Чувствительность мыши", kind:"mouse-sensitivity", enabled:true})
+            list.push({label:"Центрирование мыши", kind:"mouse-center-rate", enabled:true})
+            list.push({label:"Инверсия мыши X", kind:"mouse-invert-x", enabled:true})
+            list.push({label:"Инверсия мыши Y", kind:"mouse-invert-y", enabled:true})
             return list
         }
         if (currentPage === "Звук")
-            return [{label:"Тише", kind:"volume-down", enabled:!controller.gameActive},
-                    {label:"Громче", kind:"volume-up", enabled:!controller.gameActive},
+            return [{label:"Громкость", kind:"volume", enabled:!controller.gameActive},
                     {label:controller.muted ? "Включить звук" : "Выключить звук", kind:"mute", enabled:!controller.gameActive}]
+        if (currentPage === "Debug")
+            return [{label:controller.testMenuEnabled ? "Тестовое меню: вкл" : "Тестовое меню: выкл", kind:"test-menu", enabled:controller.configValid && !(controller.gameActive || controller.buildActive)}]
         if (currentPage === "Сохранения") {
             const list = []
             for (let i=0; i<controller.saveSlots.length; ++i) {
@@ -154,8 +159,9 @@ ApplicationWindow {
         else if (item.kind === "invert") {
             const axis = controller.controlAxes[item.axis]
             controller.setAxisInvert(item.axis, !axis.invert)
-        } else if (item.kind === "volume-down") controller.setVolume(controller.volume - 5)
-        else if (item.kind === "volume-up") controller.setVolume(controller.volume + 5)
+        } else if (item.kind === "mouse-invert-x") controller.setMouseSettings(controller.mouseSensitivity, !controller.mouseInvertX, controller.mouseInvertY, controller.mouseCenterRate)
+        else if (item.kind === "mouse-invert-y") controller.setMouseSettings(controller.mouseSensitivity, controller.mouseInvertX, !controller.mouseInvertY, controller.mouseCenterRate)
+        else if (item.kind === "test-menu") controller.setTestMenuEnabled(!controller.testMenuEnabled)
         else if (item.kind === "mute") controller.setMuted(!controller.muted)
         else if (item.kind === "save-slot") controller.setActiveSaveSlot(item.slot)
         else if (item.kind === "open-saves") controller.openSavesFolder()
@@ -246,6 +252,21 @@ ApplicationWindow {
         }
         if (action === 6) { setBigPicture(!bigPicture); return }
         const controls = pageControls()
+        if (focusZone === 1 && contentIndex < controls.length &&
+                ["volume", "mouse-sensitivity", "mouse-center-rate"].indexOf(controls[contentIndex].kind) >= 0 &&
+                (action === 2 || action === 3)) {
+            const item = controls[contentIndex]
+            const direction = action === 3 ? 1 : -1
+            if (item.kind === "volume") controller.setVolume(Math.max(0, Math.min(100, controller.volume + direction * 5)))
+            else if (item.kind === "mouse-sensitivity") {
+                const sensitivity = Math.round(Math.max(0.0001, Math.min(1, controller.mouseSensitivity + direction * 0.0005)) * 10000) / 10000
+                controller.setMouseSettings(sensitivity, controller.mouseInvertX, controller.mouseInvertY, controller.mouseCenterRate)
+            } else {
+                const rate = Math.round(Math.max(0, Math.min(1, controller.mouseCenterRate + direction * 0.01)) * 100) / 100
+                controller.setMouseSettings(controller.mouseSensitivity, controller.mouseInvertX, controller.mouseInvertY, rate)
+            }
+            return
+        }
         if (focusZone === 0) {
             if (action === 0) navIndex = (navIndex + pages.length - 1) % pages.length
             else if (action === 1) navIndex = (navIndex + 1) % pages.length
@@ -256,7 +277,7 @@ ApplicationWindow {
         else if (action === 0) contentIndex = firstEnabled(controls, contentIndex, -1)
         else if (action === 1) contentIndex = firstEnabled(controls, contentIndex, 1)
         else if (action === 4 && controls.length) {
-            if (currentPage === "Управление" || currentPage === "Звук" || currentPage === "Сохранения") activateControl(contentIndex)
+            if (currentPage === "Управление" || currentPage === "Звук" || currentPage === "Сохранения" || currentPage === "Debug") activateControl(contentIndex)
             else activateMainControl(contentIndex)
         }
     }
@@ -863,17 +884,79 @@ ApplicationWindow {
                                             Text { text: "Левый стик  " + controller.gamepadLeftX.toFixed(2) + ", " + controller.gamepadLeftY.toFixed(2) + "     Правый стик  " + controller.gamepadRightX.toFixed(2) + ", " + controller.gamepadRightY.toFixed(2); color: "#a99e8e"; Layout.alignment: Qt.AlignHCenter }
                                         }
                                     }
+                                    GPanel {
+                                        objectName: "mouseSettingsPanel"
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 236
+                                        ColumnLayout {
+                                            anchors.fill: parent; anchors.margins: 10; spacing: 5
+                                            Text { text: "МЫШЬ · ОБЗОР КАМЕРОЙ"; color: "#e0c47e"; font.pixelSize: 15 }
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                Text { text: "Чувствительность · " + Number(controller.mouseSensitivity).toFixed(4); color: "#d8cfc0"; Layout.preferredWidth: 210 }
+                                                GSlider {
+                                                    objectName: "mouseSensitivitySlider"
+                                                    Layout.fillWidth: true
+                                                    from: 0.0001; to: 1.0; stepSize: 0.0001
+                                                    modelValue: controller.mouseSensitivity
+                                                    selectedIndex: 76
+                                                    selected: window.focusZone === 1 && window.contentIndex === 76
+                                                    onCommitRequested: function(value) {
+                                                        window.focusZone = 1; window.contentIndex = 76
+                                                        controller.setMouseSettings(Math.round(value * 10000) / 10000, controller.mouseInvertX, controller.mouseInvertY, controller.mouseCenterRate)
+                                                    }
+                                                }
+                                            }
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                Text { text: "Центрирование · " + Number(controller.mouseCenterRate).toFixed(2); color: "#d8cfc0"; Layout.preferredWidth: 210 }
+                                                GSlider {
+                                                    objectName: "mouseCenterRateSlider"
+                                                    Layout.fillWidth: true
+                                                    from: 0; to: 1; stepSize: 0.01
+                                                    modelValue: controller.mouseCenterRate
+                                                    selectedIndex: 77
+                                                    selected: window.focusZone === 1 && window.contentIndex === 77
+                                                    onCommitRequested: function(value) {
+                                                        window.focusZone = 1; window.contentIndex = 77
+                                                        controller.setMouseSettings(controller.mouseSensitivity, controller.mouseInvertX, controller.mouseInvertY, Math.round(value * 100) / 100)
+                                                    }
+                                                }
+                                            }
+                                            RowLayout {
+                                                GButton {
+                                                    objectName: "mouseInvertXButton"
+                                                    text: "Инверсия X: " + (controller.mouseInvertX ? "вкл" : "выкл")
+                                                    selected: window.focusZone === 1 && window.contentIndex === 78
+                                                    onClicked: { window.focusZone = 1; window.contentIndex = 78; controller.setMouseSettings(controller.mouseSensitivity, !controller.mouseInvertX, controller.mouseInvertY, controller.mouseCenterRate) }
+                                                }
+                                                GButton {
+                                                    objectName: "mouseInvertYButton"
+                                                    text: "Инверсия Y: " + (controller.mouseInvertY ? "вкл" : "выкл")
+                                                    selected: window.focusZone === 1 && window.contentIndex === 79
+                                                    onClicked: { window.focusZone = 1; window.contentIndex = 79; controller.setMouseSettings(controller.mouseSensitivity, controller.mouseInvertX, !controller.mouseInvertY, controller.mouseCenterRate) }
+                                                }
+                                            }
+                                            Text { objectName: "mouseErrorText"; text: controller.mouseError; visible: text.length > 0; color: "#d58a81"; wrapMode: Text.WordWrap }
+                                        }
+                                    }
                                 }
                             }
                         }
                         ColumnLayout {
                             anchors.fill: parent; enabled: !(controller.gameActive || controller.buildActive); visible: controller.configValid && window.currentPage === "Звук"; spacing: 18
                             Text { text: "Громкость игры · " + controller.volume + "%"; color:"#e0c47e"; font.pixelSize:22 }
-                            Rectangle { Layout.fillWidth:true; height:22; color:"#1a1011";border.color:"#806343"; Rectangle { width:parent.width*controller.volume/100;height:parent.height;color:"#94784a" } }
+                            GSlider {
+                                objectName: "volumeSlider"
+                                Layout.fillWidth: true
+                                from: 0; to: 100; stepSize: 1
+                                modelValue: controller.volume
+                                selectedIndex: 0
+                                selected: window.focusZone === 1 && window.contentIndex === 0
+                                onCommitRequested: function(value) { controller.setVolume(Math.round(value)) }
+                            }
                             RowLayout {
-                                GButton { text:"Тише −5"; selected:window.focusZone===1&&window.contentIndex===0; onClicked:{window.focusZone=1;window.contentIndex=0;controller.setVolume(controller.volume-5)} }
-                                GButton { text:"Громче +5"; selected:window.focusZone===1&&window.contentIndex===1; onClicked:{window.focusZone=1;window.contentIndex=1;controller.setVolume(controller.volume+5)} }
-                                GButton { text:controller.muted?"Включить звук":"Выключить звук"; selected:window.focusZone===1&&window.contentIndex===2; onClicked:{window.focusZone=1;window.contentIndex=2;controller.setMuted(!controller.muted)} }
+                                GButton { objectName:"muteButton"; text:controller.muted?"Включить звук":"Выключить звук"; selected:window.focusZone===1&&window.contentIndex===1; onClicked:{window.focusZone=1;window.contentIndex=1;controller.setMuted(!controller.muted)} }
                             }
                             Text { text:"Меняется только громкость игры. Системная громкость не затрагивается."; color:"#a99e8e"; wrapMode:Text.WordWrap; Layout.fillWidth:true }
                             Text { text:controller.audioError; color:"#d58a81"; visible:text.length>0 }
@@ -909,6 +992,20 @@ ApplicationWindow {
                             anchors.fill: parent
                             visible: window.currentPage === "Debug"
                             spacing: 8
+                            GButton {
+                                objectName: "testMenuToggle"
+                                text: controller.testMenuEnabled ? "Тестовое меню (F10): вкл" : "Тестовое меню (F10): выкл"
+                                enabled: controller.configValid && !(controller.gameActive || controller.buildActive)
+                                selected: window.focusZone === 1 && window.contentIndex === 0
+                                onClicked: { window.focusZone = 1; window.contentIndex = 0; window.activateControl(0) }
+                            }
+                            Text {
+                                objectName: "debugSettingsErrorText"
+                                text: controller.debugSettingsError
+                                visible: text.length > 0
+                                color: "#d58a81"
+                                wrapMode: Text.WordWrap
+                            }
                             Text { text: "Диагностические журналы"; color: "#e0c47e"; font.pixelSize: 17 }
                             Text { text: "Обновление в реальном времени · logs/launcher.log · logs/game.log · logs/build.log"; color: "#a99e8e"; wrapMode: Text.WordWrap }
                             Rectangle {

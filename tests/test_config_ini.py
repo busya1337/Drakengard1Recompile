@@ -21,6 +21,39 @@ class IniDuplicateSectionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid Saves/active_slot"):
                 Ini(TEMPLATE.replace("active_slot=1", f"active_slot={slot}")).validate()
 
+    def test_mouse_validation_and_old_template_compatibility(self):
+        Ini(TEMPLATE).validate()
+        self.assertEqual(Ini(TEMPLATE).get("Mouse", "invert_y"), "1")
+        old = TEMPLATE[:TEMPLATE.index("[Mouse]")] + TEMPLATE[TEMPLATE.index("[Audio]"):]
+        Ini(old).validate()
+        for key, value in (("sensitivity", "0.0001"), ("sensitivity", "1"),
+                           ("center_rate", "0"), ("center_rate", "1"),
+                           ("invert_x", "0"), ("invert_y", "1")):
+            candidate = Ini(TEMPLATE)
+            candidate.set("Mouse", key, value)
+            candidate.validate()
+        for key, value in (("sensitivity", "nan"), ("sensitivity", "+0.005"),
+                           ("sensitivity", "0.0_05"), ("sensitivity", "0.00009"),
+                           ("sensitivity", "1.01"), ("center_rate", "inf"),
+                            ("center_rate", "-0.1"), ("invert_x", "true"),
+                           ("invert_y", "2")):
+            with self.assertRaisesRegex(ValueError, "Mouse"):
+                candidate = Ini(TEMPLATE)
+                candidate.set("Mouse", key, value)
+                candidate.validate()
+
+    def test_debug_test_menu_validation(self):
+        Ini(TEMPLATE).validate()
+        for value in ("0", "1"):
+            candidate = Ini(TEMPLATE)
+            candidate.set("Debug", "test_menu", value)
+            candidate.validate()
+        for value in ("true", "2", ""):
+            candidate = Ini(TEMPLATE)
+            candidate.set("Debug", "test_menu", value)
+            with self.assertRaisesRegex(ValueError, "Debug/test_menu"):
+                candidate.validate()
+
     def test_get_set_and_validate_across_duplicate_sections(self):
         ini = Ini(TEMPLATE + "\n[Audio]\nvolume=17\n[Audio]\nlast_volume=42\n")
         self.assertEqual(ini.get("Audio", "volume"), "17")

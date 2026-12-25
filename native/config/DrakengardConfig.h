@@ -13,9 +13,19 @@ namespace drakengard::config {
 struct Firmware {
     std::string bootElf, iso;
 };
+struct Mouse {
+    float sensitivity{0.003f};
+    bool invertX{false}, invertY{true};
+    float centerRate{0.01f};
+};
+struct Debug {
+    bool testMenu{false};
+};
 struct DrakengardConfig {
     int configVersion{1};
     Firmware firmware;
+    Mouse mouse;
+    Debug debug;
     drakengard::ControlSettings controls{drakengard::ControlSettings::defaults()};
     int volume{5}, lastVolume{5}, liveScale{1};
     int windowWidth{1280}, windowHeight{800};

@@ -1,5 +1,6 @@
 """Small strict UTF-8 INI editor that keeps comments and unknown content intact."""
 import re
+import math
 
 
 _SECTION = re.compile(r"^\s*\[([^\[\]\r\n]+)\]\s*$")
@@ -123,6 +124,24 @@ class Ini:
                 if value is not None and (not re.fullmatch(r"[0-9]+", value)
                                           or not low <= int(value) <= high):
                     raise ValueError(f"invalid {section}/{key}")
+        for key, low, high in (("sensitivity", 0.0001, 1.0), ("center_rate", 0.0, 1.0)):
+            value = self.get("Mouse", key)
+            if value is not None:
+                if not re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", value):
+                    raise ValueError(f"invalid Mouse/{key}")
+                try:
+                    number = float(value)
+                except ValueError:
+                    raise ValueError(f"invalid Mouse/{key}") from None
+                if not math.isfinite(number) or not low <= number <= high:
+                    raise ValueError(f"invalid Mouse/{key}")
+        for key in ("invert_x", "invert_y"):
+            value = self.get("Mouse", key)
+            if value is not None and value not in ("0", "1"):
+                raise ValueError(f"invalid Mouse/{key}")
+        value = self.get("Debug", "test_menu")
+        if value is not None and value not in ("0", "1"):
+            raise ValueError("invalid Debug/test_menu")
         for section, key in (("Input", "active"), ("Saves", "active_card")):
             value = self.get(section, key)
             if value is not None and (not value or any(c in value for c in "\r\n\0")):

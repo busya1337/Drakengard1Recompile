@@ -1,5 +1,4 @@
 #include "sif_transport.h"
-#include "native_save_dir.h"
 #include "mcserv_bounds.h"
 #include "sif_channel.h"
 #include "fileio_rpc.h"
@@ -25,6 +24,8 @@
 #include <algorithm>
 #include <unordered_set>
 #include <cstdlib>
+
+namespace drakengard { void syncActiveNativeSaveFiles(); }
 
 // Frequent SIF/mcserv diagnostics stay silent unless DRAKENGARD_VERBOSE_LOG is set.
 static const bool sifTransportVerboseLog = std::getenv("DRAKENGARD_VERBOSE_LOG") != nullptr;

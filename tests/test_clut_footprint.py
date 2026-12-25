@@ -23,7 +23,8 @@ def compiler():
                 src = Path(tmp) / "probe.cpp"
                 exe = Path(tmp) / ("probe.exe" if os.name == "nt" else "probe")
                 src.write_text(probe, encoding="utf-8")
-                result = subprocess.run([candidate, "-std=c++17", str(src), "-o", str(exe)],
+                result = subprocess.run([candidate, "-std=c++17", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
+                                         str(src), "-o", str(exe)],
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if result.returncode == 0:
                 return candidate
@@ -152,7 +153,8 @@ int main() {
             src = Path(tmp) / "clut.cpp"
             exe = Path(tmp) / "clut.exe"
             src.write_text(source, encoding="utf-8")
-            subprocess.run([cxx, "-std=c++17", str(src), "-o", str(exe)], check=True)
+            subprocess.run([cxx, "-std=c++17", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
+                            str(src), "-o", str(exe)], check=True)
             env = os.environ.copy()
             env["PATH"] = str(Path(cxx).resolve().parent) + os.pathsep + env.get("PATH", "")
             for enabled in ("0", "1"):

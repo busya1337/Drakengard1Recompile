@@ -1,4 +1,5 @@
 #include "DrakengardConfig.h"
+#include "ConfigManager.h"
 #include "IniFile.h"
 
 #include <cstdlib>
@@ -36,6 +37,8 @@ int main() {
     CHECK(activeSlotAt!=std::string::npos);
     oldTemplate.erase(activeSlotAt,std::string("active_slot=1\n").size());
     CHECK(parseText(oldTemplate,&c)&&c.activeSlot==1);
+    CHECK(c.mouse.sensitivity==0.003f&&c.mouse.centerRate==0.01f&&!c.mouse.invertX&&c.mouse.invertY);
+    CHECK(!c.debug.testMenu);
     IniFile doc; CHECK(IniFile::parse("; keep\n[Unknown]\nx=one\nx=two\n",&doc));
     CHECK(doc.get("Unknown","x")=="two"); doc.set("Unknown","x","three");
     CHECK(doc.serialize().find("; keep")!=std::string::npos && doc.serialize().find("[Unknown]")!=std::string::npos);
@@ -46,9 +49,52 @@ int main() {
     const auto volumeAt=invalidSettings.find("volume=5");
     invalidSettings.replace(volumeAt,8,"volume=900");
     CHECK(parseText(invalidSettings,&c)&&c.volume==5);
+    auto invalidMouse=std::string(defaultTemplateText());
+    auto sensitivityAt=invalidMouse.find("sensitivity=0.003");
+    invalidMouse.replace(sensitivityAt,17,"sensitivity=+0.005");
+    const auto invertAt=invalidMouse.find("invert_x=0");
+    invalidMouse.replace(invertAt,9,"invert_x=yes");
+    CHECK(parseText(invalidMouse,&c)&&c.mouse.sensitivity==0.003f&&!c.mouse.invertX);
+    const auto underscored=std::string(defaultTemplateText());
+    auto underscoreText=underscored;
+    sensitivityAt=underscoreText.find("sensitivity=0.003");
+    underscoreText.replace(sensitivityAt,17,"sensitivity=0.0_05");
+    CHECK(parseText(underscoreText,&c)&&c.mouse.sensitivity==0.003f);
+    invalidMouse += "\n[Debug]\ntest_menu=invalid\n";
+    CHECK(parseText(invalidMouse,&c)&&!c.debug.testMenu);
+    auto enabledDebug=std::string(defaultTemplateText());
+    enabledDebug += "\n[Debug]\ntest_menu=1\n";
+    CHECK(parseText(enabledDebug,&c)&&c.debug.testMenu);
+    auto oldMouseTemplate=std::string(defaultTemplateText());
+    oldMouseTemplate.erase(oldMouseTemplate.find("[Mouse]"),oldMouseTemplate.find("[Audio]")-oldMouseTemplate.find("[Mouse]"));
+    CHECK(parseText(oldMouseTemplate,&c)&&c.mouse.sensitivity==0.003f&&c.mouse.centerRate==0.01f&&c.mouse.invertY);
     const auto temp=std::filesystem::temp_directory_path()/"drakengard-config-test";
     std::error_code ec;std::filesystem::remove_all(temp,ec);std::filesystem::create_directories(temp);
     CHECK(ensureConfig(temp));std::string raw;CHECK(loadConfig(temp,&c,&raw));CHECK(hasValidFirmwareShape(c));
+    {
+        ConfigManager manager;
+        const auto managerDir=temp/"manager";
+        std::filesystem::path missing=managerDir/"missing";
+        CHECK(manager.load(missing,false));CHECK(!manager.loaded());
+        int notifications=0;manager.addListener([&](const auto&){++notifications;});
+        CHECK(manager.updateMouse(Mouse{.125f,true,false,.2f}));
+        CHECK(manager.snapshot().mouse.sensitivity==.125f&&notifications==1);
+        CHECK(!std::filesystem::exists(missing/"config"/"Drakengard.ini"));
+        ConfigManager created;
+        CHECK(created.load(missing,true));CHECK(created.loaded());
+        CHECK(std::filesystem::is_regular_file(missing/"config"/"Drakengard.ini"));
+        CHECK(manager.load(managerDir,true));CHECK(manager.loaded());
+        CHECK(manager.updateMouse(Mouse{.25f,false,true,.3f}));
+        DrakengardConfig reloaded;CHECK(loadConfig(managerDir,&reloaded));
+        CHECK(reloaded.mouse.sensitivity==.25f&&reloaded.mouse.invertY);
+        CHECK(!manager.updateMouse(Mouse{2.f,false,false,.1f}));
+        CHECK(manager.snapshot().mouse.sensitivity==.25f);
+        auto invalidControls=manager.snapshot().controls;
+        invalidControls.profiles.at(invalidControls.active).buttons[0].key=static_cast<drakengard::ControlKey>(999);
+        CHECK(!manager.updateControls(invalidControls));
+        CHECK(manager.snapshot().controls.validate().empty());
+        CHECK(notifications==2);
+    }
     CHECK(std::filesystem::exists(temp/"config"/"Drakengard.ini.lock"));
     const auto atomicTarget=temp/"atomic.ini", victim=temp/"victim";
     {std::ofstream f(victim);f<<"victim";}
@@ -64,12 +110,17 @@ int main() {
     CHECK(updateConfig(temp,raw,[](auto& v){v.volume=33;v.activeSlot=3;return true;}));
     CHECK(!updateConfig(temp,{},[](auto& v){v.activeSlot=0;return true;}));
     CHECK(!updateConfig(temp,{},[](auto& v){v.activeSlot=-1;return true;}));
+    CHECK(loadConfig(temp,&c,&raw));CHECK(c.volume==33&&c.activeSlot==3);
+    CHECK(updateConfig(temp,raw,[](auto& v){v.volume=33;v.mouse.sensitivity=0.125f;v.mouse.invertY=true;v.debug.testMenu=true;return true;}));
     CHECK(!updateConfig(temp,raw,[](auto&){return true;}));
-    CHECK(loadConfig(temp,&c));CHECK(c.volume==33&&c.activeSlot==3);
-    {std::ofstream f(temp/"config"/"Drakengard.ini",std::ios::app);f<<"\n[Unknown]\nx=kept\n; user comment\n";}
+    CHECK(loadConfig(temp,&c));CHECK(c.volume==33&&c.mouse.sensitivity==0.125f&&c.mouse.invertY&&c.debug.testMenu);
+    CHECK(loadConfig(temp,&c,&raw));
+    CHECK(updateConfig(temp,raw,[](auto& v){v.mouse.sensitivity=0.0001f;v.mouse.centerRate=1.0f;return true;},&raw));
+    CHECK(loadConfig(temp,&c)&&c.mouse.sensitivity==0.0001f&&c.mouse.centerRate==1.0f);
+    {std::ofstream f(temp/"config"/"Drakengard.ini",std::ios::app);f<<"\n[Unknown]\nx=kept\n; user comment\n[Debug]\ncustom_flag=kept\n; debug comment\n";}
     CHECK(loadConfig(temp,&c,&raw));
     CHECK(updateConfig(temp,raw,[](auto& v){v.volume=34;return true;}));
-    CHECK(loadConfig(temp,&c,&raw)&&c.volume==34&&raw.find("; user comment")!=std::string::npos&&raw.find("x=kept")!=std::string::npos);
+    CHECK(loadConfig(temp,&c,&raw)&&c.volume==34&&raw.find("; user comment")!=std::string::npos&&raw.find("x=kept")!=std::string::npos&&raw.find("custom_flag=kept")!=std::string::npos&&raw.find("; debug comment")!=std::string::npos);
     const std::string inputText="[Input]\nversion=2\nactive=custom\n; preserve input\n[Input.profile.custom]\ndevice=9\ncustom_binding=YES\n";
     {std::ofstream f(temp/"config"/"Drakengard.ini",std::ios::trunc);f<<raw<<inputText;}
     CHECK(loadConfig(temp,&c,&raw));
