@@ -466,7 +466,7 @@ struct GpuBridge {
     }
     template<class Lookup>
     void submit(const void* backend, const GSPrimitiveBatch& batch, uint8_t* vram,
-                uint32_t size, const Lookup& lookup) {
+                uint32_t size, const Lookup& lookup, const uint32_t* palette=nullptr) {
         std::lock_guard lock(queue);
         const auto* pending = owner.load(std::memory_order_relaxed);
         if (pending && backend != pending) {
@@ -499,7 +499,7 @@ struct GpuBridge {
         if (!device || !device->storageReady) {
             runGpuTask([&]{ gpu_detail::gpuDevice().ensureStorage(vram); });
         }
-        gpuDraw(batch,vram,size,lookup);
+        gpuDraw(batch,vram,size,lookup,palette);
         ++submissions;
         if (owner.load(std::memory_order_relaxed) != backend)
             gpuPublishGeneration.fetch_add(1, std::memory_order_relaxed);

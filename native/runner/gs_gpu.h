@@ -9,6 +9,7 @@
 #include <string>
 #include <chrono>
 #include <bitset>
+#include <cstring>
 #include <iostream>
 #include <cstdlib>
 
@@ -1191,7 +1192,7 @@ inline void gpuFlush(){
         device->stagedUploadBytes=0;
     }
 }
-template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,uint32_t bytes,Lookup lookup) {
+template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,uint32_t bytes,Lookup lookup,const uint32_t* palette=nullptr) {
     const drakengard::GsFeTimeScope feDraw(drakengard::GsFeCat::GpuDraw);
     using namespace gpu_detail;
     if(bytes<Device::size)throw std::runtime_error("GPU requires 4 MiB GS memory");
@@ -1243,7 +1244,7 @@ template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,u
     top=std::max(top,int(a.scissor.y0));bottom=std::min(bottom,int(a.scissor.y1));
     if(r<l||bottom<top){cmds.pop_back();return;}
     c[0]=l;c[1]=top;c[30]=r;c[31]=bottom;
-    if(s.prim.tme&&t.psm>=16&&t.psm<48){ const drakengard::GsFeTimeScope feClut(drakengard::GsFeCat::ClutLookup); drakengard::GsFeNotePalettedCmd(); for(U i=0;i<256;i++)c[64+i]=lookup(i); }
+    if(s.prim.tme&&t.psm>=16&&t.psm<48){ const drakengard::GsFeTimeScope feClut(drakengard::GsFeCat::ClutLookup); drakengard::GsFeNotePalettedCmd(); if(palette)std::memcpy(&c[64],palette,256*sizeof(U));else for(U i=0;i<256;i++)c[64+i]=lookup(i); }
     pendingFootprint.command(c);
     pendingWriteFootprint.rectangle(c[2],c[3],c[4],c[0],c[1],c[30],c[31]);
     if(!c[11])pendingWriteFootprint.rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);

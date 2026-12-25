@@ -186,7 +186,7 @@ inline void gpuDiscard() noexcept {
     if (auto* device = gpu_detail::gpuDeviceIfCreated()) device->invalidateStorage();
 }
 template<class Lookup>
-void gpuDraw(const GSPrimitiveBatch&, uint8_t* ram, uint32_t, Lookup) {
+void gpuDraw(const GSPrimitiveBatch&, uint8_t* ram, uint32_t, Lookup, const uint32_t* = nullptr) {
     ++drawCalls;
     gpu_detail::vram = ram;
 }

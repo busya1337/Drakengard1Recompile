@@ -22,6 +22,13 @@ function(drakengard_fifo_declaration variable header)
     std::array<uint32_t, 9> m_clutCacheKey{};
     uint64_t m_clutCacheGpuGeneration{};
     bool m_clutCacheValid{};
+    std::array<uint32_t, 9> m_clutPaletteLoadKey{};
+    std::array<uint32_t, 16> m_clutPaletteKey{};
+    std::array<uint32_t, 256> m_clutPalette{};
+    uint64_t m_clutGeneration{};
+    uint64_t m_clutPaletteGeneration{};
+    bool m_clutPaletteValid{};
+    const uint32_t* ClutPaletteTable(const GSDrawState& state);
     void markClutPagesRect(uint32_t psm,uint32_t base,uint32_t bw,
                            uint32_t x,uint32_t y,uint32_t width,uint32_t height);
     drakengard::GsFifoTransferView HistoryAtIssue() const noexcept;
@@ -132,6 +139,8 @@ void GSCpuBackend::TextureFlushImmediate()
     // Failed backing release resets this state too. Its unverified ticket
     // remains attached to the public history until the worker confirms it.
     m_localToHostBuffer.clear();]=] "reset provisional transfer state without losing failures")
+    drakengard_replace_pinned(src "    m_clut.fill(0u);"
+        "    m_clut.fill(0u);\n    ++m_clutGeneration;\n    m_clutPaletteValid = false;\n    m_clutPaletteLoadKey.fill(0u);" "reset cached GPU palette")
     set(anchor "GSTransferSnapshot GSCpuBackend::GetTransferSnapshot() const\n{")
     drakengard_replace_pinned(src "${anchor}" "${anchor}\n    const auto order=drakengard::GsCpuDrawFifo::tinyOrder();\n    if (order.owns_lock()) ConfirmTinyTransfers();" "public cursor waits for actual transfer execution")
     drakengard_replace_pinned(src [=[    std::lock_guard<std::mutex> lock(m_mutex);

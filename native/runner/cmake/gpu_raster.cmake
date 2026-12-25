@@ -152,9 +152,12 @@ function(drakengard_gpu_raster variable)
         [=[    if (drakengard::useGpuRaster()) {
         const auto& state = batch.state;
         const auto& tex = state.context.tex0;
+        const uint32_t* palette = nullptr;
+        if (state.prim.tme && tex.psm >= 16 && tex.psm < 48)
+            palette = ClutPaletteTable(state);
         drakengard::gpuBridge.submit(this, batch, m_vram, m_vramSize, [&](uint32_t i) {
             return LookupCLUT(state, uint8_t(i), tex.cpsm, tex.csm, tex.csa, tex.psm);
-        });
+        }, palette);
         return;
     }
     if (const auto* sink = drakengard::GsTextureSnapshotScope::active)]=] "route guest draw before CPU paths")
@@ -213,6 +216,7 @@ function(drakengard_gpu_raster variable)
         this, tex0, texclut, clutGpuRaster ? &clutSourcePages : nullptr);
     const std::array<uint32_t, 9> clutKey{tex0.psm, tex0.cpsm, tex0.csm, tex0.csa, tex0.cbp,
                                           tex0.cld, texclut.cbw, texclut.cou, texclut.cov};
+    m_clutPaletteLoadKey = clutKey;
     const bool clutCacheHit = clutCacheEligible && !clutSourceChanged && m_clutCacheValid &&
         m_clutCacheKey == clutKey &&
         m_clutCacheGpuGeneration == drakengard::gpuBridge.publishGeneration() &&
