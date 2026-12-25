@@ -103,7 +103,7 @@ struct Device {
         std::bitset<512> pages;
         std::vector<uint8_t> snapshot;
     };
-    std::bitset<512> gpuNewer, published;
+    std::bitset<512> gpuNewer, gpuNewerColor, gpuNewerDepth, published;
     std::vector<UploadEvent> uploadEvents;
     std::vector<int> submissionOrder;
     uint64_t stagedUploadBytes{};
@@ -114,6 +114,8 @@ struct Device {
         stagedUploadBytes = 0;
         storageReady = false;
         gpuNewer.reset();
+        gpuNewerColor.reset();
+        gpuNewerDepth.reset();
         ++invalidations;
     }
     void ensureStorage(uint8_t*) {
@@ -128,6 +130,8 @@ __PRODUCTION_QUEUE_UPLOAD__
         ++publishCalls;
         events.push_back(2);
         gpuNewer &= ~download;
+        gpuNewerColor &= ~download;
+        gpuNewerDepth &= ~download;
     }
 };
 inline Device*& gpuDeviceSlot() { static Device* device{}; return device; }
@@ -149,6 +153,8 @@ inline void gpuFlush() {
             while (nextUpload < device->uploadEvents.size() &&
                    device->uploadEvents[nextUpload].commandIndex <= i) {
                 device->gpuNewer &= ~device->uploadEvents[nextUpload].pages;
+                device->gpuNewerColor &= ~device->uploadEvents[nextUpload].pages;
+                device->gpuNewerDepth &= ~device->uploadEvents[nextUpload].pages;
                 device->submissionOrder.push_back(100);
                 ++nextUpload;
             }
@@ -156,12 +162,15 @@ inline void gpuFlush() {
         }
         while (nextUpload < device->uploadEvents.size()) {
             device->gpuNewer &= ~device->uploadEvents[nextUpload].pages;
+            device->gpuNewerColor &= ~device->uploadEvents[nextUpload].pages;
+            device->gpuNewerDepth &= ~device->uploadEvents[nextUpload].pages;
             device->submissionOrder.push_back(100);
             ++nextUpload;
         }
         device->uploadEvents.clear();
         device->stagedUploadBytes = 0;
         device->gpuNewer |= gpu_detail::pendingWriteFootprint.bits;
+        device->gpuNewerColor |= gpu_detail::pendingWriteFootprint.bits;
     }
     gpu_detail::cmds.clear();
     gpu_detail::pendingFootprint.bits.reset();
@@ -300,17 +309,24 @@ int main() {
         assert(d.uploadEvents.empty() && events.empty());
     }
     {
-        // barrier publishes every gpuNewer page but keeps the owner/mirror.
+        // Presentation publishes dirty color pages but leaves depth for later
+        // reads; a full barrier still publishes the remaining dirty pages.
         Device& d = reset();
         d.storageReady = true;
         gpuBridge.owner.store(&backend);
         vram = host;
-        d.gpuNewer.set(1); d.gpuNewer.set(4);
-        gpuBridge.barrier(&backend, "Present");
-        assert(mockFlushes == 0 && d.publishCalls == 1);
-        assert(d.published[1] && d.published[4] && !d.gpuNewer[1] && !d.gpuNewer[4]);
+        d.gpuNewer.set(1); d.gpuNewerColor.set(1);
+        d.gpuNewer.set(4); d.gpuNewerDepth.set(4);
+        gpuBridge.barrierColor(&backend, "Present");
+        assert(d.publishCalls == 1 && d.published[1] && !d.gpuNewer[1]);
+        assert(d.gpuNewer[4] && !d.published[4]);
         assert(gpuBridge.owner.load() == &backend);
         assert(gpuBridge.barriers == 1 && gpuBridge.barrierReasons["Present"] == 1);
+        gpuBridge.barrier(&backend, "Present");
+        assert(mockFlushes == 0 && d.publishCalls == 2);
+        assert(d.published[1] && d.published[4] && !d.gpuNewer[1] && !d.gpuNewer[4]);
+        assert(gpuBridge.owner.load() == &backend);
+        assert(gpuBridge.barriers == 2 && gpuBridge.barrierReasons["Present"] == 2);
     }
     {
         // CLUT publication flushes only on pending-write overlap and publishes only source pages.

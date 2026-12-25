@@ -284,7 +284,7 @@ template<class Signature> auto load(const char* name) {
     bool timeQueriesReady{};
     uint64_t queryTimeNs{},queryTimeCount{},queryTimeMax{};
     DispatchAccessProfile dispatchProfile;
-    std::bitset<512> gpuNewer;
+    std::bitset<512> gpuNewer, gpuNewerColor, gpuNewerDepth;
     bool storageReady{};
     std::vector<UploadEvent> uploadEvents;
     uint64_t stagedUploadBytes{};
@@ -348,6 +348,8 @@ template<class Signature> auto load(const char* name) {
         stagedUploadBytes=0;
         storageReady=false;
         gpuNewer.reset();
+        gpuNewerColor.reset();
+        gpuNewerDepth.reset();
         shadow.invalidateAll();
     }
     void ensureStorage(uint8_t* host) {
@@ -361,6 +363,8 @@ template<class Signature> auto load(const char* name) {
         }
         storageReady=true;
         gpuNewer.reset();
+        gpuNewerColor.reset();
+        gpuNewerDepth.reset();
         writes+=size;
         ++uploadCalls;
         shadow.record(0,size,host);
@@ -459,6 +463,8 @@ template<class Signature> auto load(const char* name) {
             }
         }
         gpuNewer&=~download.bits;
+        gpuNewerColor&=~download.bits;
+        gpuNewerDepth&=~download.bits;
     }
     void publishAll(uint8_t* host) {
         std::bitset<512> all; all.set();
@@ -676,10 +682,14 @@ template<class Signature> auto load(const char* name) {
         auto started=std::chrono::steady_clock::now();
         dispatchProfile.reads.reset();
         dispatchProfile.writes.reset();
-        Pages destinations;
+        Pages destinations,destinationsColor,destinationsDepth;
         for(auto& c:cmds){
             destinations.surface(c,c[2],c[4]);
-            if(!c[11])destinations.surface(c,c[6],c[7]);
+            destinationsColor.surface(c,c[2],c[4]);
+            if(!c[11]){
+                destinations.surface(c,c[6],c[7]);
+                destinationsDepth.surface(c,c[6],c[7]);
+            }
         }
         if(ownershipProfileEnabled())ownershipProfile.submitted(destinations.bits);
         drawCount+=cmds.size();
@@ -999,8 +1009,11 @@ template<class Signature> auto load(const char* name) {
         }
         applyUploads(tailUploadFrom,uploadEvents.size());
         shadow.invalidate(destinations.bits);
-        gpuNewer&=~uploadedPages;
-        gpuNewer|=destinations.bits;
+        gpuNewerColor&=~uploadedPages;
+        gpuNewerDepth&=~uploadedPages;
+        gpuNewerColor|=destinationsColor.bits;
+        gpuNewerDepth|=destinationsDepth.bits;
+        gpuNewer=gpuNewerColor|gpuNewerDepth;
         std::chrono::steady_clock::time_point finalbarStarted{};
         if(submitProfileEnabled)finalbarStarted=std::chrono::steady_clock::now();
         barrier(0x2200);
