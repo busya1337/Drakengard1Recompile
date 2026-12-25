@@ -1,14 +1,13 @@
 #pragma once
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -23,6 +22,10 @@
 #endif
 
 namespace drakengard {
+class NativeSaveFiles;
+inline std::mutex activeNativeSaveFilesMutex;
+inline NativeSaveFiles* activeNativeSaveFiles{};
+
 // Native saves keep system.dat and numbered slotNN.dat files in saves/.
 // The game still talks to a normal PS2 memory-card directory, so the runner
 // stages BESLES-52322/<files> in a private temporary directory and mirrors the
@@ -82,33 +85,32 @@ public:
                     if (ec) throw std::runtime_error("Cannot stage native slot save");
                 }
             }
-
-            syncOnce();
-            worker = std::thread([this] {
-                while (!stop.load(std::memory_order_relaxed)) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(250));
-                    if (!stop.load(std::memory_order_relaxed)) {
-                        try { syncOnce(); } catch (...) {}
-                    }
-                }
-            });
         } catch (...) {
             releaseLease();
             fs::remove_all(staging, ec);
             throw;
         }
+        std::lock_guard lock(activeNativeSaveFilesMutex);
+        activeNativeSaveFiles = this;
     }
 
     NativeSaveFiles(const NativeSaveFiles&) = delete;
     NativeSaveFiles& operator=(const NativeSaveFiles&) = delete;
 
     ~NativeSaveFiles() {
-        stop.store(true, std::memory_order_relaxed);
-        if (worker.joinable()) worker.join();
-        try { syncOnce(); } catch (...) {}
+        {
+            std::lock_guard lock(activeNativeSaveFilesMutex);
+            if (activeNativeSaveFiles == this) activeNativeSaveFiles = nullptr;
+        }
+        try { syncNow(); } catch (...) {}
         releaseLease();
         std::error_code ec;
         std::filesystem::remove_all(staging, ec);
+    }
+
+    void syncNow() {
+        std::lock_guard lock(syncMutex);
+        syncOnce();
     }
 
     const std::filesystem::path& stagingRoot() const { return staging; }
@@ -236,8 +238,7 @@ private:
     std::filesystem::path stageSystem;
     std::filesystem::path stageSlot;
     std::filesystem::path leaseFile;
-    std::atomic<bool> stop{false};
-    std::thread worker;
+    std::mutex syncMutex;
 #ifdef _WIN32
     HANDLE lease{INVALID_HANDLE_VALUE};
 #else
@@ -245,4 +246,9 @@ private:
 #endif
     bool leaseHeld{false};
 };
+
+inline void syncActiveNativeSaveFiles() {
+    std::lock_guard lock(activeNativeSaveFilesMutex);
+    if (activeNativeSaveFiles) activeNativeSaveFiles->syncNow();
+}
 }
