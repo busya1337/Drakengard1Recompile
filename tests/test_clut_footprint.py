@@ -69,6 +69,7 @@ struct Bridge {
     int drains{};
     int publications{};
     std::bitset<512> publishedPages;
+    uint64_t publishGeneration() const { return publications; }
     void flushPending() { ++flushes; }
     void publishPages(const std::bitset<512>& pages) {
         ++publications;
