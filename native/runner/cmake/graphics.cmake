@@ -3,6 +3,10 @@ file(READ "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp" graphi
 include("${CMAKE_CURRENT_LIST_DIR}/pinned_patch.cmake")
 drakengard_replace_pinned(graphics_source "#include <stdexcept>"
     "#include <stdexcept>\n#include <memory>" "GS <memory> include")
+drakengard_replace_pinned(graphics_source
+    "    const uint32_t stride = fbw * 64u * bytesPerPixel;\n\n    for (uint32_t y = 0; y < height; ++y)"
+    "    const uint32_t stride = fbw * 64u * bytesPerPixel;\n\n    if (useLocalMemoryLayout && frame.psm == GS_PSM_CT32 &&\n        drakengard::copyFrameToHostRgbaCt32Fast(m_vram, basePtr, fbw, width, height,\n            sourceOriginX, sourceOriginY, preserveAlpha, outPixels))\n        return true;\n\n    for (uint32_t y = 0; y < height; ++y)"
+    "GS CT32 block scanout conversion")
 set(copy_begin "        selected = displayFrame;\n        pixels.clear();")
 string(REPLACE "${copy_begin}"
     "        const uint32_t readHeight=gsScanoutReadHeight(height,request.smode2);\n${copy_begin}"
@@ -575,7 +579,7 @@ drakengard_gpu_raster(graphics_clut_measured)
 include("${CMAKE_CURRENT_LIST_DIR}/gs_latch_profile.cmake")
 drakengard_profile_scanout(graphics_clut_measured)
 file(CONFIGURE OUTPUT "${graphics_file}"
-    CONTENT "#include \"caim_vif_trace.h\"\n#include \"gs_production_metrics.h\"\n#include \"gs_bilinear.h\"\n#include \"gs_scanout.h\"\n#include \"gs_vblank_capture.h\"\n#include \"gs_cpu_fastpath.h\"\n#include \"gs_cpu_rows.h\"\n#include \"gs_gouraud_uv.h\"\n#include \"capture/gs_color_diagnostic.h\"\n${graphics_clut_measured}" @ONLY)
+    CONTENT "#include \"caim_vif_trace.h\"\n#include \"gs_production_metrics.h\"\n#include \"gs_bilinear.h\"\n#include \"gs_scanout.h\"\n#include \"gs_vblank_capture.h\"\n#include \"gs_cpu_fastpath.h\"\n#include \"gs_scanout_fast.h\"\n#include \"gs_cpu_rows.h\"\n#include \"gs_gouraud_uv.h\"\n#include \"capture/gs_color_diagnostic.h\"\n${graphics_clut_measured}" @ONLY)
 set_source_files_properties("${graphics_file}" TARGET_DIRECTORY ps2_runtime PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/gs")
 get_target_property(runtime_sources ps2_runtime SOURCES)
