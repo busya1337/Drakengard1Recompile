@@ -1,7 +1,6 @@
 #pragma once
 
 #include "gs_frame_replay.h"
-#include <cstring>
 #include <fstream>
 #include <type_traits>
 
@@ -52,21 +51,7 @@ inline void writeGsReplayArchive(std::ostream& file, const GsReplayFrame& frame,
     write(header);
     write(frame.startTick);
     write(frame.endTick);
-    // GSFrameReg has padding after psm; zero it and copy fields so GSR1 bytes are deterministic.
-    GsReplayScanout scanout{};
-    std::memset(&scanout, 0, sizeof scanout);
-    scanout.kind = frame.scanout.kind;
-    scanout.source.fbp = frame.scanout.source.fbp;
-    scanout.source.fbw = frame.scanout.source.fbw;
-    scanout.source.psm = frame.scanout.source.psm;
-    scanout.source.fbmsk = frame.scanout.source.fbmsk;
-    scanout.originX = frame.scanout.originX;
-    scanout.originY = frame.scanout.originY;
-    scanout.width = frame.scanout.width;
-    scanout.readHeight = frame.scanout.readHeight;
-    scanout.displayHeight = frame.scanout.displayHeight;
-    scanout.smode2 = frame.scanout.smode2;
-    write(scanout);
+    write(frame.scanout);
     bytes(frame.initialVramBytes());
     for (std::size_t page = 0; page < GsReplayFrame::PageCount; ++page) write(uint8_t(frame.uploadedPages[page]));
 

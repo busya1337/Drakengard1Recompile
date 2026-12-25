@@ -92,11 +92,7 @@ ivec4 sampleTexture(TextureConfig c,vec2 uv){
     vec2 p=uv-0.5;
     ivec2 i=ivec2(floor(p));
     vec2 d=fract(p);
-    int x0=wrapU(c,i.x),y0=wrapV(c,i.y);
-    if(d.x==0.0&&d.y==0.0)return texelAt(c,ivec2(x0,y0));
-    int x1=wrapU(c,i.x+1),y1=wrapV(c,i.y+1);
-    if(d.x==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x0,y1))),d.y)+0.5);
-    if(d.y==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x)+0.5);
+    int x0=wrapU(c,i.x),x1=wrapU(c,i.x+1),y0=wrapV(c,i.y),y1=wrapV(c,i.y+1);
     return ivec4(mix(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x),
                      mix(vec4(texelAt(c,ivec2(x0,y1))),vec4(texelAt(c,ivec2(x1,y1))),d.x),d.y)+0.5);
 }
@@ -436,11 +432,7 @@ ivec4 sampleTexture(TextureConfig c,vec2 uv){
     vec2 p=uv-0.5;
     ivec2 i=ivec2(floor(p));
     vec2 d=fract(p);
-    int x0=wrapU(c,i.x),y0=wrapV(c,i.y);
-    if(d.x==0.0&&d.y==0.0)return texelAt(c,ivec2(x0,y0));
-    int x1=wrapU(c,i.x+1),y1=wrapV(c,i.y+1);
-    if(d.x==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x0,y1))),d.y)+0.5);
-    if(d.y==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x)+0.5);
+    int x0=wrapU(c,i.x),x1=wrapU(c,i.x+1),y0=wrapV(c,i.y),y1=wrapV(c,i.y+1);
     return ivec4(mix(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x),
                      mix(vec4(texelAt(c,ivec2(x0,y1))),vec4(texelAt(c,ivec2(x1,y1))),d.x),d.y)+0.5);
 }
@@ -665,11 +657,7 @@ ivec4 sampleTexture(TextureConfig c,vec2 uv){
     vec2 p=uv-0.5;
     ivec2 i=ivec2(floor(p));
     vec2 d=fract(p);
-    int x0=wrapU(c,i.x),y0=wrapV(c,i.y);
-    if(d.x==0.0&&d.y==0.0)return texelAt(c,ivec2(x0,y0));
-    int x1=wrapU(c,i.x+1),y1=wrapV(c,i.y+1);
-    if(d.x==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x0,y1))),d.y)+0.5);
-    if(d.y==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x)+0.5);
+    int x0=wrapU(c,i.x),x1=wrapU(c,i.x+1),y0=wrapV(c,i.y),y1=wrapV(c,i.y+1);
     return ivec4(mix(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x),
                      mix(vec4(texelAt(c,ivec2(x0,y1))),vec4(texelAt(c,ivec2(x1,y1))),d.x),d.y)+0.5);
 }
@@ -941,11 +929,7 @@ ivec4 sampleTexture(TextureConfig c,vec2 uv){
     vec2 p=uv-0.5;
     ivec2 i=ivec2(floor(p));
     vec2 d=fract(p);
-    int x0=wrapU(c,i.x),y0=wrapV(c,i.y);
-    if(d.x==0.0&&d.y==0.0)return texelAt(c,ivec2(x0,y0));
-    int x1=wrapU(c,i.x+1),y1=wrapV(c,i.y+1);
-    if(d.x==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x0,y1))),d.y)+0.5);
-    if(d.y==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x)+0.5);
+    int x0=wrapU(c,i.x),x1=wrapU(c,i.x+1),y0=wrapV(c,i.y),y1=wrapV(c,i.y+1);
     return ivec4(mix(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x),
                      mix(vec4(texelAt(c,ivec2(x0,y1))),vec4(texelAt(c,ivec2(x1,y1))),d.x),d.y)+0.5);
 }

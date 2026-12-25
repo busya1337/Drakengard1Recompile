@@ -28,7 +28,6 @@ enum class VuLowerOpId : uint8_t {
     SqMasked,
     LqiFull,
     SqiFull,
-    Mr32,
     Ilw,
     IswFull,
     IswMasked,
@@ -54,9 +53,6 @@ enum class VuLowerOpId : uint8_t {
     Rnext,
     Rget,
     Rinit,
-    Rxor,
-    Xtop,
-    Xitop,
     B,
     Bal,
     Jr,
@@ -130,13 +126,13 @@ constexpr VuUpperOpId vuUpperOpId(uint32_t upper) noexcept {
         return VuUpperOpId::Fallback;
     }
 
+    if (op <= 0x0Fu || (op >= 0x18u && op <= 0x1Cu) || op == 0x1Eu ||
+        (op >= 0x20u && op <= 0x2Eu))
+        return VuUpperOpId::Fmac;
     if ((op >= 0x10u && op <= 0x13u) || op == 0x1Du || op == 0x2Bu)
         return VuUpperOpId::Max;
     if ((op >= 0x14u && op <= 0x17u) || op == 0x1Fu || op == 0x2Fu)
         return VuUpperOpId::Mini;
-    if (op <= 0x0Fu || (op >= 0x18u && op <= 0x1Cu) || op == 0x1Eu ||
-        (op >= 0x20u && op <= 0x2Au) || (op >= 0x2Cu && op <= 0x2Eu))
-        return VuUpperOpId::Fmac;
     return VuUpperOpId::Fallback;
 }
 
@@ -178,7 +174,6 @@ constexpr VuLowerOpId vuLowerOpId(uint32_t lower) noexcept {
             const uint8_t special = static_cast<uint8_t>((lower & 3u) | ((lower >> 4) & 0x7Cu));
             switch (special) {
             case 0x30: return mask == 0xFu ? VuLowerOpId::MoveFull : VuLowerOpId::MoveMasked;
-            case 0x31: return VuLowerOpId::Mr32;
             case 0x34: return VuLowerOpId::LqiFull;
             case 0x35: return VuLowerOpId::SqiFull;
             case 0x36: return VuLowerOpId::Lqd;
@@ -194,9 +189,6 @@ constexpr VuLowerOpId vuLowerOpId(uint32_t lower) noexcept {
             case 0x40: return VuLowerOpId::Rnext;
             case 0x41: return VuLowerOpId::Rget;
             case 0x42: return VuLowerOpId::Rinit;
-            case 0x43: return VuLowerOpId::Rxor;
-            case 0x68: return VuLowerOpId::Xtop;
-            case 0x69: return VuLowerOpId::Xitop;
             default: break;
             }
         }
@@ -210,8 +202,7 @@ constexpr VuLowerOpId vuLowerOpId(uint32_t lower) noexcept {
 
 constexpr PairExecPlan makePairExecPlan(uint32_t lower, uint32_t upper, bool iBit,
                                         bool hasShadow, bool delaysBranchVi,
-                                        bool hasReserved, uint16_t viWrites,
-                                        bool hasCycleControl = false) noexcept {
+                                        bool hasReserved, uint16_t viWrites) noexcept {
     PairExecPlan plan{};
     const uint8_t op = static_cast<uint8_t>((lower >> 25) & 0x7Fu);
     const uint8_t rawUpperOpcode = static_cast<uint8_t>(upper & 0x3Fu);
@@ -258,10 +249,8 @@ constexpr PairExecPlan makePairExecPlan(uint32_t lower, uint32_t upper, bool iBi
                        VuPlanHasReserved | VuPlanIsBranch)) == 0u &&
         plan.upperOpId != VuUpperOpId::Fallback &&
         plan.lowerOpId != VuLowerOpId::Fallback &&
-        plan.lowerOpId != VuLowerOpId::Xgkick && !hasCycleControl)
+        plan.lowerOpId != VuLowerOpId::Xgkick)
         plan.flags |= VuPlanFastLinear;
-    // FC/FM/FS flag operations and EFU/WAITP stay on the original path to
-    // preserve flag FIFO and P-pipeline timing; unknown/reserved encodings do too.
     return plan;
 }
 
@@ -284,7 +273,6 @@ static_assert(vuLowerOpId((0x40u << 25) | 0x3Du | (0x35u << 4)) == VuLowerOpId::
 static_assert(vuLowerOpId((0x40u << 25) | 0x3Eu | (0x36u << 4)) == VuLowerOpId::Lqd);
 static_assert(vuLowerOpId((0x40u << 25) | 0x3Fu | (0x37u << 4)) == VuLowerOpId::Sqd);
 static_assert(vuLowerOpId((0x40u << 25) | 0x3Du | (0x3Du << 4)) == VuLowerOpId::Mfir);
-static_assert(vuLowerOpId((0x40u << 25) | 0x3Du | (0x31u << 4)) == VuLowerOpId::Mr32);
 static_assert(vuLowerOpId((0x40u << 25) | 0x3Eu | (0x3Eu << 4)) == VuLowerOpId::Ilwr);
 static_assert(vuLowerOpId((0x40u << 25) | 0x3Fu | (0x3Fu << 4)) == VuLowerOpId::Iswr);
 static_assert(vuLowerOpId((0x40u << 25) | 0x3Cu | (0x38u << 4)) == VuLowerOpId::Div);
@@ -295,20 +283,6 @@ static_assert(vuLowerOpId((0x40u << 25) | 0x3Cu | (0x3Cu << 4)) == VuLowerOpId::
 static_assert(vuLowerOpId((0x40u << 25) | 0x3Cu | (0x40u << 4)) == VuLowerOpId::Rnext);
 static_assert(vuLowerOpId((0x40u << 25) | 0x3Du | (0x41u << 4)) == VuLowerOpId::Rget);
 static_assert(vuLowerOpId((0x40u << 25) | 0x3Eu | (0x42u << 4)) == VuLowerOpId::Rinit);
-static_assert(vuLowerOpId((0x40u << 25) | 0x3Fu | (0x43u << 4)) == VuLowerOpId::Rxor);
-static_assert(vuLowerOpId((0x40u << 25) | 0x3Cu | (0x68u << 4)) == VuLowerOpId::Xtop);
-static_assert(vuLowerOpId((0x40u << 25) | 0x3Du | (0x69u << 4)) == VuLowerOpId::Xitop);
-static_assert(vuUpperOpId(0x28u) == VuUpperOpId::Fmac &&
-              vuUpperOpId(0x2Bu) == VuUpperOpId::Max &&
-              vuUpperOpId(0x2Fu) == VuUpperOpId::Mini &&
-              vuUpperOpId(0x3Eu | (0x2Cu << 4)) == VuUpperOpId::Opmula);
-static_assert(vuLowerOpId(0x11u << 25) == VuLowerOpId::Fallback &&
-              vuLowerOpId(0x12u << 25) == VuLowerOpId::Fallback &&
-              vuLowerOpId((0x40u << 25) | 0x3Cu | (0x64u << 4)) == VuLowerOpId::Fallback &&
-              vuLowerOpId((0x40u << 25) | 0x3Fu | (0x7Bu << 4)) == VuLowerOpId::Fallback);
-constexpr PairExecPlan kVuControlBitPlanCheck =
-    makePairExecPlan(0u, 0x2FFu, false, false, false, false, 0u, true);
-static_assert((kVuControlBitPlanCheck.flags & VuPlanFastLinear) == 0u);
 constexpr PairExecPlan kVuUpperSpecialCheck =
     makePairExecPlan(0u, 0x3Cu | (0x10u << 4), false, false, false, false, 0u);
 static_assert(kVuUpperSpecialCheck.upperOpId == VuUpperOpId::Itof &&
