@@ -56,6 +56,8 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     }]=]
         [=[    const auto viLatency = decoded.lowerUsage.viLatency != 0u
                                ? decoded.lowerUsage.viLatency : decoded.lowerUsage.latency;
+    if ((decoded.lowerUsage.viWrite & 0xfffeu) != 0u)
+        m_dataReadyHighWater = std::max(m_dataReadyHighWater, m_cycle + viLatency);
     for (uint32_t writes = decoded.lowerUsage.viWrite & 0xfffeu; writes != 0u; writes &= writes - 1u)
         m_viReady[std::countr_zero(writes)] = m_cycle + viLatency;]=]
         "micro VU integer dependency writes")
@@ -74,7 +76,7 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
         [=[        // VI0 is immutable. Preserve the first writable destination in mask order.
         const uint32_t viWrites = decoded.lowerUsage.viWrite & 0xfffeu;
         const auto writtenVi = static_cast<uint8_t>(viWrites ? std::countr_zero(viWrites) : 0u);
-        const int32_t oldVi = writtenVi ? m_state.vi[writtenVi] : 0;]=]
+        int32_t oldVi = 0;]=]
         "micro VU integer writeback destination")
     set(anchor "execLower(decoded.lower, vuData, dataSize, gs, memory, decoded.upper);")
     string(REGEX MATCHALL "execLower\\(decoded[.]lower, vuData, dataSize, gs, memory, decoded[.]upper\\)" calls "${prepared}")
@@ -82,7 +84,9 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     if(NOT count EQUAL 2)
         message(FATAL_ERROR "Pinned micro VU lower dispatch changed")
     endif()
-    string(REPLACE "${anchor}" "{ drakengard::MicroVf0LowerScope vf0Phase; ${anchor} }" prepared "${prepared}")
+    string(REPLACE "${anchor}"
+        "{ drakengard::MicroVf0LowerScope vf0Phase; if (writtenVi != 0u && decoded.lowerUsage.delaysNextBranchRead) oldVi = m_state.vi[writtenVi]; ${anchor} }"
+        prepared "${prepared}")
     set(anchor "    if (m_activeMemory)\n        m_activeMemory->submitGifPacket(GifPathId::Path1, m_xgkick.packet.data(), m_xgkick.totalBytes);")
     string(REPLACE "${anchor}"
         "    const drakengard::NativePhaseTime timing(drakengard::xgkickWallNanoseconds);\n    drakengard::caimVifTrace.kick(m_state.pc,m_xgkick.sourceAddress,m_xgkick.packet.data(),m_xgkick.totalBytes);\n    drakengard::GsKickOfferScope kickOrigin(m_xgkick.packet.data(),m_xgkick.totalBytes,{true,m_state.pc,m_xgkick.sourceAddress,m_xgkick.totalBytes,m_xgkick.issueCycle,m_cycle});\n${anchor}"
@@ -146,26 +150,6 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
         for (const ScalarPipelineEntry &entry : m_efu)
             if (entry.valid)
                 consider(entry.readyCycle);
-        for (uint32_t occupied = m_storeSlots; occupied != 0u; occupied &= occupied - 1u)
-        {
-            const auto slot = std::countr_zero(occupied);
-            consider(m_storePipeline[slot].readyCycle);
-        }
-        for (uint32_t occupied = m_vfWriteSlots; occupied != 0u; occupied &= occupied - 1u)
-        {
-            const auto slot = std::countr_zero(occupied);
-            consider(m_vfWritePipeline[slot].readyCycle);
-        }
-        for (uint32_t occupied = m_viWriteSlots; occupied != 0u; occupied &= occupied - 1u)
-        {
-            const auto slot = std::countr_zero(occupied);
-            consider(m_viWritePipeline[slot].readyCycle);
-        }
-        for (uint32_t occupied = m_accWriteSlots; occupied != 0u; occupied &= occupied - 1u)
-        {
-            const auto slot = std::countr_zero(occupied);
-            consider(m_accWritePipeline[slot].readyCycle);
-        }
         if (readyNow)
         {
             advanceOneCycle();
@@ -276,7 +260,9 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
             for (uint32_t component = 0; component < 4u; ++component)
                 if ((lowerWrite.lanes & laneForComponent(component)) != 0u)
                     m_vfReady[lowerWrite.reg][component] = m_cycle + latency;
-        }]=]
+        }
+        if (lowerWrite.lanes != 0u)
+            m_dataReadyHighWater = std::max(m_dataReadyHighWater, m_cycle + latency);]=]
         "micro VU full-lane lower write readiness")
     drakengard_replace_pinned(next
         [=[        for (uint32_t component = 0; component < 4u; ++component)
@@ -296,7 +282,9 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
             for (uint32_t component = 0; component < 4u; ++component)
                 if ((upperWrite.lanes & laneForComponent(component)) != 0u)
                     m_vfReady[upperWrite.reg][component] = m_cycle + latency;
-        }]=]
+        }
+        if (upperWrite.lanes != 0u)
+            m_dataReadyHighWater = std::max(m_dataReadyHighWater, m_cycle + latency);]=]
         "micro VU full-lane upper write readiness")
     drakengard_replace_pinned(next
         [=[    for (uint32_t component = 0; component < 4u; ++component)
@@ -316,8 +304,27 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
         for (uint32_t component = 0; component < 4u; ++component)
             if ((decoded.upperUsage.accWrite & laneForComponent(component)) != 0u)
                 m_accReady[component] = m_cycle + kAccForwardLatency;
-    }]=]
+    }
+    if (decoded.upperUsage.accWrite != 0u)
+        m_dataReadyHighWater = std::max(m_dataReadyHighWater, m_cycle + kAccForwardLatency);]=]
         "micro VU full-lane ACC write readiness")
+    string(FIND "${next}" "        const VfAccess upperWrite = decoded.upperUsage.vfWrite;" writeBegin)
+    string(FIND "${next}" "\n        if (decoded.iBit)" writeEnd)
+    if(writeBegin LESS 0 OR writeEnd LESS writeBegin)
+        message(FATAL_ERROR "Pinned micro VU run destination capture changed")
+    endif()
+    string(SUBSTRING "${next}" 0 ${writeBegin} writePrefix)
+    string(SUBSTRING "${next}" ${writeEnd} -1 writeSuffix)
+    set(next "${writePrefix}${writeSuffix}")
+
+    string(FIND "${next}" "        if (hasUpperWrite)" writeBegin)
+    string(FIND "${next}" "        markPairWrites(decoded);" writeEnd)
+    if(writeBegin LESS 0 OR writeEnd LESS writeBegin)
+        message(FATAL_ERROR "Pinned micro VU deferred destination writeback changed")
+    endif()
+    string(SUBSTRING "${next}" 0 ${writeBegin} writePrefix)
+    string(SUBSTRING "${next}" ${writeEnd} -1 writeSuffix)
+    set(next "${writePrefix}${writeSuffix}")
     file(CONFIGURE OUTPUT "${output}" CONTENT "${next}" @ONLY)
 endfunction()
 
