@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -29,11 +30,16 @@ enum class GsFeCat : unsigned
     DebugRecord,
     GpuDraw,
     ClutLookup,
+    ProcessLock,
+    WritePacked,
+    WriteUnlocked,
     Count
 };
 
 inline std::uint64_t ns[static_cast<unsigned>(GsFeCat::Count)]{};
 inline std::uint64_t calls[static_cast<unsigned>(GsFeCat::Count)]{};
+inline std::array<std::uint64_t, 16> packedDesc{};
+inline std::array<std::uint64_t, 256> unlockedReg{};
 inline std::uint64_t palettedCmds = 0;
 inline std::uint64_t draws = 0;
 inline std::chrono::steady_clock::time_point intervalStart{};
@@ -59,6 +65,26 @@ inline void maybeReport()
     const auto callCount = [](GsFeCat cat) {
         return calls[static_cast<unsigned>(cat)];
     };
+    const auto printTop = [](const auto& counters) {
+        auto remaining = counters;
+        std::cerr << '[';
+        bool first = true;
+        for (unsigned rank = 0; rank < 6; ++rank)
+        {
+            std::size_t best = remaining.size();
+            for (std::size_t i = 0; i < remaining.size(); ++i)
+                if (remaining[i] > 0 && (best == remaining.size() || remaining[i] > remaining[best]))
+                    best = i;
+            if (best == remaining.size())
+                break;
+            if (!first)
+                std::cerr << ',';
+            std::cerr << best << ':' << remaining[best];
+            remaining[best] = 0;
+            first = false;
+        }
+        std::cerr << ']';
+    };
     std::cerr << "[gs-fe-time]"
               << " arbiterSubmit_ms=" << ms(GsFeCat::ArbiterSubmit) << " calls=" << callCount(GsFeCat::ArbiterSubmit)
               << " gifProcess_ms=" << ms(GsFeCat::GifProcess) << " calls=" << callCount(GsFeCat::GifProcess)
@@ -69,13 +95,22 @@ inline void maybeReport()
               << " debugRecord_ms=" << ms(GsFeCat::DebugRecord) << " calls=" << callCount(GsFeCat::DebugRecord)
               << " gpuDraw_ms=" << ms(GsFeCat::GpuDraw) << " calls=" << callCount(GsFeCat::GpuDraw)
               << " clutLookup_ms=" << ms(GsFeCat::ClutLookup) << " calls=" << callCount(GsFeCat::ClutLookup)
-              << " draws=" << draws << " palettedCmds=" << palettedCmds << '\n';
+              << " processLock_ms=" << ms(GsFeCat::ProcessLock) << " calls=" << callCount(GsFeCat::ProcessLock)
+              << " writePacked_ms=" << ms(GsFeCat::WritePacked) << " calls=" << callCount(GsFeCat::WritePacked)
+              << " writeUnlocked_ms=" << ms(GsFeCat::WriteUnlocked) << " calls=" << callCount(GsFeCat::WriteUnlocked)
+              << " packedTop=";
+    printTop(packedDesc);
+    std::cerr << " unlockedTop=";
+    printTop(unlockedReg);
+    std::cerr << " draws=" << draws << " palettedCmds=" << palettedCmds << '\n';
 
     for (unsigned i = 0; i < static_cast<unsigned>(GsFeCat::Count); ++i)
     {
         ns[i] = 0;
         calls[i] = 0;
     }
+    packedDesc.fill(0);
+    unlockedReg.fill(0);
     draws = 0;
     palettedCmds = 0;
     intervalStart = now;
@@ -126,6 +161,22 @@ inline void GsFeNoteDraw()
         return;
     std::lock_guard<std::recursive_mutex> lock(profileMutex);
     ++draws;
+}
+
+inline void GsFeNotePacked(std::uint8_t regDesc)
+{
+    if (!gsFeProfileEnabled() || regDesc >= packedDesc.size())
+        return;
+    std::lock_guard<std::recursive_mutex> lock(profileMutex);
+    ++packedDesc[regDesc];
+}
+
+inline void GsFeNoteUnlocked(std::uint8_t regAddr)
+{
+    if (!gsFeProfileEnabled())
+        return;
+    std::lock_guard<std::recursive_mutex> lock(profileMutex);
+    ++unlockedReg[regAddr];
 }
 
 } // namespace drakengard

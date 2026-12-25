@@ -592,9 +592,17 @@ include("${CMAKE_CURRENT_LIST_DIR}/pinned_patch.cmake")
 file(READ "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/gs/gs_frontend.cpp" frontend_source)
 drakengard_replace_pinned(frontend_source "${gs_pinned_decl}" "${gs_owned_decl}" "GS frontend CPU backend include")
 drakengard_replace_pinned(frontend_source
-    "void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)\n{"
-    "void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::ProcessGif);"
-    "GS frontend processGIFPacket timer")
+    "void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)\n{\n    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);"
+    "void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::ProcessGif);\n    std::unique_lock<std::recursive_mutex> lock(m_stateMutex, std::defer_lock);\n    { const drakengard::GsFeTimeScope feLock(drakengard::GsFeCat::ProcessLock); lock.lock(); }"
+    "GS frontend processGIFPacket timer and lock")
+drakengard_replace_pinned(frontend_source
+    "void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)\n{"
+    "void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::WritePacked);\n    drakengard::GsFeNotePacked(regDesc);"
+    "GS frontend writeRegisterPacked timer and descriptor count")
+drakengard_replace_pinned(frontend_source
+    "void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)\n{"
+    "void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::WriteUnlocked);\n    drakengard::GsFeNoteUnlocked(regAddr);"
+    "GS frontend writeRegisterUnlocked timer and register count")
 drakengard_replace_pinned(frontend_source
     "void GS::vertexKick(bool drawing)\n{"
     "void GS::vertexKick(bool drawing)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::VertexKick);"
