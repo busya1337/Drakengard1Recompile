@@ -761,6 +761,75 @@ drakengard_replace_pinned(frontend_source
     "                    if (offset + 8 > sizeBytes)"
     "                    if (offset > sizeBytes || end - (data + offset) < 8)"
     "GS reglist GIF bounds")
+# Valid packed tags skip per-entry bounds checks; malformed tags retain the
+# original per-entry truncation behavior, including writes before truncation.
+drakengard_replace_pinned(frontend_source
+    [=[            for (uint32_t loop = 0; loop < nloop; ++loop)
+            {
+                for (uint32_t r = 0; r < nreg; ++r)
+                {
+                    if (offset > sizeBytes || end - (data + offset) < 16)
+                        return;
+                    uint64_t lo = loadLE64(data + offset);
+                    uint64_t hi = loadLE64(data + offset + 8);
+                    offset += 16;
+                    drakengard::gsCurrentGifDataOffset=offset-16u;
+                    writeRegisterPacked(regs[r], lo, hi);
+                }
+            }]=]
+    [=[            const uint32_t packedEntries = nloop * nreg;
+            if (offset <= sizeBytes && packedEntries <= (sizeBytes - offset) / 16u)
+            {
+                for (uint32_t loop = 0; loop < nloop; ++loop)
+                {
+                    for (uint32_t r = 0; r < nreg; ++r)
+                    {
+                        uint64_t lo = loadLE64(data + offset);
+                        uint64_t hi = loadLE64(data + offset + 8);
+                        offset += 16;
+                        drakengard::gsCurrentGifDataOffset=offset-16u;
+                        writeRegisterPacked(regs[r], lo, hi);
+                    }
+                }
+            }
+            else
+            {
+                for (uint32_t loop = 0; loop < nloop; ++loop)
+                {
+                    for (uint32_t r = 0; r < nreg; ++r)
+                    {
+                        if (offset > sizeBytes || end - (data + offset) < 16)
+                            return;
+                        uint64_t lo = loadLE64(data + offset);
+                        uint64_t hi = loadLE64(data + offset + 8);
+                        offset += 16;
+                        drakengard::gsCurrentGifDataOffset=offset-16u;
+                        writeRegisterPacked(regs[r], lo, hi);
+                    }
+                }
+            }]=]
+    "GS packed GIF complete-payload fast path")
+# Narrow casts already discard these high bits; multiplication by 1/16 is
+# exact for the unsigned 16-bit fixed-point coordinates.
+foreach(packed_assignment IN ITEMS
+        "m_curR = static_cast<uint8_t>(lo & 0xFF);|m_curR = static_cast<uint8_t>(lo);"
+        "m_curG = static_cast<uint8_t>((lo >> 32) & 0xFF);|m_curG = static_cast<uint8_t>(lo >> 32);"
+        "m_curB = static_cast<uint8_t>(hi & 0xFF);|m_curB = static_cast<uint8_t>(hi);"
+        "m_curA = static_cast<uint8_t>((hi >> 32) & 0xFF);|m_curA = static_cast<uint8_t>(hi >> 32);"
+        "uint32_t sBits = static_cast<uint32_t>(lo & 0xFFFFFFFF);|uint32_t sBits = static_cast<uint32_t>(lo);"
+        "uint32_t tBits = static_cast<uint32_t>((lo >> 32) & 0xFFFFFFFF);|uint32_t tBits = static_cast<uint32_t>(lo >> 32);"
+        "uint32_t qBits = static_cast<uint32_t>(hi & 0xFFFFFFFF);|uint32_t qBits = static_cast<uint32_t>(hi);"
+        "uint16_t x = static_cast<uint16_t>(lo & 0xFFFF);|uint16_t x = static_cast<uint16_t>(lo);"
+        "uint16_t y = static_cast<uint16_t>((lo >> 32) & 0xFFFF);|uint16_t y = static_cast<uint16_t>(lo >> 32);"
+        "static_cast<float>(x) / 16.0f|static_cast<float>(x) * 0.0625f"
+        "static_cast<float>(y) / 16.0f|static_cast<float>(y) * 0.0625f")
+    string(FIND "${packed_assignment}" "|" packed_separator)
+    string(SUBSTRING "${packed_assignment}" 0 ${packed_separator} packed_anchor)
+    math(EXPR packed_replacement_start "${packed_separator} + 1")
+    string(SUBSTRING "${packed_assignment}" ${packed_replacement_start} -1 packed_replacement)
+    drakengard_replace_pinned(frontend_source "${packed_anchor}"
+        "${packed_replacement}" "GS packed vertex bit extraction")
+endforeach()
 # The long register classifiers are debug-only; compile/evaluate them only with logging enabled.
 drakengard_replace_pinned(frontend_source
     "    const bool interestingReg ="

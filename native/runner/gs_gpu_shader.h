@@ -28,16 +28,6 @@ uint addr(int p,uint base,int bw,ivec2 xy){
     if(p>=48)a^=49152u;
     return (base*2048u+uint((xy.y/h)*(bw*64/w)+xy.x/w)*65536u+a)&33554431u;
 }
-uint readAt(int p,uint a){
-    uint v=mem[a>>5]>>(a&31u);
-    if(p==19)return v&255u;
-    if(p==20)return v&15u;
-    if(p==27)return v>>24;
-    if(p==36)return (v>>24)&15u;
-    if(p==44)return v>>28;
-    if(narrow(p))return v&65535u;
-    return (p&1)!=0?v&16777215u:v;
-}
 void putHalf(uint a,uint v){
     uint index=a>>5,sh=a&16u,old=mem[index],desired;
     do{
@@ -53,24 +43,60 @@ int wrapCoord(int x,int n,int mode,int lo,int hi){
     if(mode==2)return clamp(x,lo,max(lo,hi));
     return (x&lo)|hi;
 }
-ivec4 texel(uint b,ivec2 t){
-    t.x=wrapCoord(t.x,K(b,15),K(b,17)&3,K(b,18),K(b,19));
-    t.y=wrapCoord(t.y,K(b,16),(K(b,17)>>2)&3,K(b,20),K(b,21));
-    int p=K(b,14);
-    uint v=readAt(p,addr(p,D(b,12),K(b,13),t));
-    if(p>=16&&p<48)return rgba(D(b,64+int(v&255u)));
-    ivec4 a=narrow(p)?expand16(v):rgba(v);
-    if(p==1||p==2||p==10)a.w=a.w!=0?K(b,23):(K(b,24)!=0&&all(equal(a.xyz,ivec3(0)))?0:K(b,22));
-    return a;
+struct TextureConfig{
+    uint command;int psm;uint base;int bw,width,height,modeU,modeV,minU,maxU,minV,maxV;
+    int texa0,texa1,texa2;bool palette,narrowFormat,linear,alphaFix;
+    int addrW,addrH,addrOff,addrStride;uint addrBase,addrXor,readShift,readMask;
+};
+TextureConfig loadTexture(uint b){
+    TextureConfig c;
+    int textureFlags=K(b,17),p=K(b,14);
+    c.command=b;c.psm=p;c.base=D(b,12);c.bw=K(b,13);
+    c.width=K(b,15);c.height=K(b,16);
+    c.modeU=textureFlags&3;c.modeV=(textureFlags>>2)&3;
+    c.minU=K(b,18);c.maxU=K(b,19);c.minV=K(b,20);c.maxV=K(b,21);
+    c.texa0=K(b,24);c.texa1=K(b,23);c.texa2=K(b,22);
+    c.palette=p>=16&&p<48;
+    c.narrowFormat=narrow(p);c.linear=K(b,25)!=0;
+    c.alphaFix=p==1||p==2||p==10;
+    int w=64,h=32,off=0;
+    if(p==19){w=128;h=64;off=10240;}
+    else if(p==20){w=128;h=128;off=18432;}
+    else if(c.narrowFormat){h=64;off=((p&8)!=0)?6144:2048;}
+    c.addrW=w;c.addrH=h;c.addrOff=off;c.addrStride=c.bw*64/w;
+    c.addrBase=c.base*2048u;c.addrXor=p>=48?49152u:0u;
+    c.readShift=(p==27||p==36)?24u:(p==44?28u:0u);
+    if(p==19||p==27)c.readMask=255u;
+    else if(p==20||p==36||p==44)c.readMask=15u;
+    else if(c.narrowFormat)c.readMask=65535u;
+    else c.readMask=(p&1)!=0?16777215u:0xffffffffu;
+    return c;
 }
-ivec4 filtered(uint b,vec2 uv){
-    if(K(b,25)==0)return texel(b,ivec2(uv));
+uint configAddr(TextureConfig c,ivec2 t){
+    uint a=tab[c.addrOff+(t.y&(c.addrH-1))*c.addrW+(t.x&(c.addrW-1))]^c.addrXor;
+    return (c.addrBase+uint((t.y/c.addrH)*c.addrStride+t.x/c.addrW)*65536u+a)&33554431u;
+}
+ivec4 texelAt(TextureConfig c,ivec2 t){
+    uint a=configAddr(c,t);
+    uint v=((mem[a>>5]>>(a&31u))>>c.readShift)&c.readMask;
+    if(c.palette)return rgba(D(c.command,64+int(v&255u)));
+    ivec4 px=c.narrowFormat?expand16(v):rgba(v);
+    if(c.alphaFix)px.w=px.w!=0?c.texa1:(c.texa0!=0&&all(equal(px.xyz,ivec3(0)))?0:c.texa2);
+    return px;
+}
+int wrapU(TextureConfig c,int x){return wrapCoord(x,c.width,c.modeU,c.minU,c.maxU);}
+int wrapV(TextureConfig c,int y){return wrapCoord(y,c.height,c.modeV,c.minV,c.maxV);}
+ivec4 textureTexel(TextureConfig c,ivec2 t){return texelAt(c,ivec2(wrapU(c,t.x),wrapV(c,t.y)));}
+ivec4 sampleTexture(TextureConfig c,vec2 uv){
+    if(!c.linear)return textureTexel(c,ivec2(uv));
     vec2 p=uv-0.5;
     ivec2 i=ivec2(floor(p));
     vec2 d=fract(p);
-    return ivec4(mix(mix(vec4(texel(b,i)),vec4(texel(b,i+ivec2(1,0))),d.x),
-                     mix(vec4(texel(b,i+ivec2(0,1))),vec4(texel(b,i+ivec2(1,1))),d.x),d.y)+0.5);
+    int x0=wrapU(c,i.x),x1=wrapU(c,i.x+1),y0=wrapV(c,i.y),y1=wrapV(c,i.y+1);
+    return ivec4(mix(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x),
+                     mix(vec4(texelAt(c,ivec2(x0,y1))),vec4(texelAt(c,ivec2(x1,y1))),d.x),d.y)+0.5);
 }
+ivec4 filtered(uint b,vec2 uv){return sampleTexture(loadTexture(b),uv);}
 bool passTest(int a,int b,int test){
     if(test<2)return test==1;
     if(test<4)return test==2?a<b:a<=b;
@@ -315,16 +341,6 @@ uint addr(int p,uint base,int bw,ivec2 xy){
     if(p>=48)a^=49152u;
     return (base*2048u+uint((xy.y/h)*(bw*64/w)+xy.x/w)*65536u+a)&33554431u;
 }
-uint readAt(int p,uint a){
-    uint v=mem[a>>5]>>(a&31u);
-    if(p==19)return v&255u;
-    if(p==20)return v&15u;
-    if(p==27)return v>>24;
-    if(p==36)return (v>>24)&15u;
-    if(p==44)return v>>28;
-    if(narrow(p))return v&65535u;
-    return (p&1)!=0?v&16777215u:v;
-}
 void putHalf(uint a,uint v){
     uint index=a>>5,sh=a&16u,old=mem[index],desired;
     do{
@@ -369,37 +385,56 @@ uint roundedDepth(uint d0,uint d1,uint d2,vec3 w){
 }
 struct TextureConfig{
     uint command;int psm;uint base;int bw,width,height,modeU,modeV,minU,maxU,minV,maxV;
-    int texa0,texa1,texa2;bool palette,narrowFormat,linear;
+    int texa0,texa1,texa2;bool palette,narrowFormat,linear,alphaFix;
+    int addrW,addrH,addrOff,addrStride;uint addrBase,addrXor,readShift,readMask;
 };
 TextureConfig loadTexture(uint b){
     TextureConfig c;
-    int textureFlags=K(b,17);
-    c.command=b;c.psm=K(b,14);c.base=D(b,12);c.bw=K(b,13);
+    int textureFlags=K(b,17),p=K(b,14);
+    c.command=b;c.psm=p;c.base=D(b,12);c.bw=K(b,13);
     c.width=K(b,15);c.height=K(b,16);
     c.modeU=textureFlags&3;c.modeV=(textureFlags>>2)&3;
     c.minU=K(b,18);c.maxU=K(b,19);c.minV=K(b,20);c.maxV=K(b,21);
     c.texa0=K(b,24);c.texa1=K(b,23);c.texa2=K(b,22);
-    c.palette=c.psm>=16&&c.psm<48;
-    c.narrowFormat=narrow(c.psm);c.linear=K(b,25)!=0;
+    c.palette=p>=16&&p<48;
+    c.narrowFormat=narrow(p);c.linear=K(b,25)!=0;
+    c.alphaFix=p==1||p==2||p==10;
+    int w=64,h=32,off=0;
+    if(p==19){w=128;h=64;off=10240;}
+    else if(p==20){w=128;h=128;off=18432;}
+    else if(c.narrowFormat){h=64;off=((p&8)!=0)?6144:2048;}
+    c.addrW=w;c.addrH=h;c.addrOff=off;c.addrStride=c.bw*64/w;
+    c.addrBase=c.base*2048u;c.addrXor=p>=48?49152u:0u;
+    c.readShift=(p==27||p==36)?24u:(p==44?28u:0u);
+    if(p==19||p==27)c.readMask=255u;
+    else if(p==20||p==36||p==44)c.readMask=15u;
+    else if(c.narrowFormat)c.readMask=65535u;
+    else c.readMask=(p&1)!=0?16777215u:0xffffffffu;
     return c;
 }
-ivec4 textureTexel(TextureConfig c,ivec2 t){
-    t.x=wrapCoord(t.x,c.width,c.modeU,c.minU,c.maxU);
-    t.y=wrapCoord(t.y,c.height,c.modeV,c.minV,c.maxV);
-    uint v=readAt(c.psm,addr(c.psm,c.base,c.bw,t));
-    if(c.palette)return rgba(D(c.command,64+int(v&255u)));
-    ivec4 a=c.narrowFormat?expand16(v):rgba(v);
-    if(c.psm==1||c.psm==2||c.psm==10)
-        a.w=a.w!=0?c.texa1:(c.texa0!=0&&all(equal(a.xyz,ivec3(0)))?0:c.texa2);
-    return a;
+uint configAddr(TextureConfig c,ivec2 t){
+    uint a=tab[c.addrOff+(t.y&(c.addrH-1))*c.addrW+(t.x&(c.addrW-1))]^c.addrXor;
+    return (c.addrBase+uint((t.y/c.addrH)*c.addrStride+t.x/c.addrW)*65536u+a)&33554431u;
 }
+ivec4 texelAt(TextureConfig c,ivec2 t){
+    uint a=configAddr(c,t);
+    uint v=((mem[a>>5]>>(a&31u))>>c.readShift)&c.readMask;
+    if(c.palette)return rgba(D(c.command,64+int(v&255u)));
+    ivec4 px=c.narrowFormat?expand16(v):rgba(v);
+    if(c.alphaFix)px.w=px.w!=0?c.texa1:(c.texa0!=0&&all(equal(px.xyz,ivec3(0)))?0:c.texa2);
+    return px;
+}
+int wrapU(TextureConfig c,int x){return wrapCoord(x,c.width,c.modeU,c.minU,c.maxU);}
+int wrapV(TextureConfig c,int y){return wrapCoord(y,c.height,c.modeV,c.minV,c.maxV);}
+ivec4 textureTexel(TextureConfig c,ivec2 t){return texelAt(c,ivec2(wrapU(c,t.x),wrapV(c,t.y)));}
 ivec4 sampleTexture(TextureConfig c,vec2 uv){
     if(!c.linear)return textureTexel(c,ivec2(uv));
     vec2 p=uv-0.5;
     ivec2 i=ivec2(floor(p));
     vec2 d=fract(p);
-    return ivec4(mix(mix(vec4(textureTexel(c,i)),vec4(textureTexel(c,i+ivec2(1,0))),d.x),
-                     mix(vec4(textureTexel(c,i+ivec2(0,1))),vec4(textureTexel(c,i+ivec2(1,1))),d.x),d.y)+0.5);
+    int x0=wrapU(c,i.x),x1=wrapU(c,i.x+1),y0=wrapV(c,i.y),y1=wrapV(c,i.y+1);
+    return ivec4(mix(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x),
+                     mix(vec4(texelAt(c,ivec2(x0,y1))),vec4(texelAt(c,ivec2(x1,y1))),d.x),d.y)+0.5);
 }
 ivec4 combineTexture(ivec4 col,ivec4 s,int mode,bool tcc){
     ivec4 outc=s;
@@ -531,16 +566,6 @@ uint addr(int p,uint base,int bw,ivec2 xy){
     if(p>=48)a^=49152u;
     return (base*2048u+uint((xy.y/h)*(bw*64/w)+xy.x/w)*65536u+a)&33554431u;
 }
-uint readAt(int p,uint a){
-    uint v=mem[a>>5]>>(a&31u);
-    if(p==19)return v&255u;
-    if(p==20)return v&15u;
-    if(p==27)return v>>24;
-    if(p==36)return (v>>24)&15u;
-    if(p==44)return v>>28;
-    if(narrow(p))return v&65535u;
-    return (p&1)!=0?v&16777215u:v;
-}
 void putHalf(uint a,uint v){
     uint index=a>>5,sh=a&16u,old=mem[index],desired;
     do{
@@ -585,25 +610,56 @@ uint roundedDepth(uint d0,uint d1,uint d2,vec3 w){
 }
 struct TextureConfig{
     uint command;int psm;uint base;int bw,width,height,modeU,modeV,minU,maxU,minV,maxV;
-    int texa0,texa1,texa2;bool palette,narrowFormat,linear;
+    int texa0,texa1,texa2;bool palette,narrowFormat,linear,alphaFix;
+    int addrW,addrH,addrOff,addrStride;uint addrBase,addrXor,readShift,readMask;
 };
-ivec4 textureTexel(TextureConfig c,ivec2 t){
-    t.x=wrapCoord(t.x,c.width,c.modeU,c.minU,c.maxU);
-    t.y=wrapCoord(t.y,c.height,c.modeV,c.minV,c.maxV);
-    uint v=readAt(c.psm,addr(c.psm,c.base,c.bw,t));
-    if(c.palette)return rgba(D(c.command,64+int(v&255u)));
-    ivec4 a=c.narrowFormat?expand16(v):rgba(v);
-    if(c.psm==1||c.psm==2||c.psm==10)
-        a.w=a.w!=0?c.texa1:(c.texa0!=0&&all(equal(a.xyz,ivec3(0)))?0:c.texa2);
-    return a;
+TextureConfig loadTexture(uint b){
+    TextureConfig c;
+    int textureFlags=K(b,17),p=K(b,14);
+    c.command=b;c.psm=p;c.base=D(b,12);c.bw=K(b,13);
+    c.width=K(b,15);c.height=K(b,16);
+    c.modeU=textureFlags&3;c.modeV=(textureFlags>>2)&3;
+    c.minU=K(b,18);c.maxU=K(b,19);c.minV=K(b,20);c.maxV=K(b,21);
+    c.texa0=K(b,24);c.texa1=K(b,23);c.texa2=K(b,22);
+    c.palette=p>=16&&p<48;
+    c.narrowFormat=narrow(p);c.linear=K(b,25)!=0;
+    c.alphaFix=p==1||p==2||p==10;
+    int w=64,h=32,off=0;
+    if(p==19){w=128;h=64;off=10240;}
+    else if(p==20){w=128;h=128;off=18432;}
+    else if(c.narrowFormat){h=64;off=((p&8)!=0)?6144:2048;}
+    c.addrW=w;c.addrH=h;c.addrOff=off;c.addrStride=c.bw*64/w;
+    c.addrBase=c.base*2048u;c.addrXor=p>=48?49152u:0u;
+    c.readShift=(p==27||p==36)?24u:(p==44?28u:0u);
+    if(p==19||p==27)c.readMask=255u;
+    else if(p==20||p==36||p==44)c.readMask=15u;
+    else if(c.narrowFormat)c.readMask=65535u;
+    else c.readMask=(p&1)!=0?16777215u:0xffffffffu;
+    return c;
 }
+uint configAddr(TextureConfig c,ivec2 t){
+    uint a=tab[c.addrOff+(t.y&(c.addrH-1))*c.addrW+(t.x&(c.addrW-1))]^c.addrXor;
+    return (c.addrBase+uint((t.y/c.addrH)*c.addrStride+t.x/c.addrW)*65536u+a)&33554431u;
+}
+ivec4 texelAt(TextureConfig c,ivec2 t){
+    uint a=configAddr(c,t);
+    uint v=((mem[a>>5]>>(a&31u))>>c.readShift)&c.readMask;
+    if(c.palette)return rgba(D(c.command,64+int(v&255u)));
+    ivec4 px=c.narrowFormat?expand16(v):rgba(v);
+    if(c.alphaFix)px.w=px.w!=0?c.texa1:(c.texa0!=0&&all(equal(px.xyz,ivec3(0)))?0:c.texa2);
+    return px;
+}
+int wrapU(TextureConfig c,int x){return wrapCoord(x,c.width,c.modeU,c.minU,c.maxU);}
+int wrapV(TextureConfig c,int y){return wrapCoord(y,c.height,c.modeV,c.minV,c.maxV);}
+ivec4 textureTexel(TextureConfig c,ivec2 t){return texelAt(c,ivec2(wrapU(c,t.x),wrapV(c,t.y)));}
 ivec4 sampleTexture(TextureConfig c,vec2 uv){
     if(!c.linear)return textureTexel(c,ivec2(uv));
     vec2 p=uv-0.5;
     ivec2 i=ivec2(floor(p));
     vec2 d=fract(p);
-    return ivec4(mix(mix(vec4(textureTexel(c,i)),vec4(textureTexel(c,i+ivec2(1,0))),d.x),
-                     mix(vec4(textureTexel(c,i+ivec2(0,1))),vec4(textureTexel(c,i+ivec2(1,1))),d.x),d.y)+0.5);
+    int x0=wrapU(c,i.x),x1=wrapU(c,i.x+1),y0=wrapV(c,i.y),y1=wrapV(c,i.y+1);
+    return ivec4(mix(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x),
+                     mix(vec4(texelAt(c,ivec2(x0,y1))),vec4(texelAt(c,ivec2(x1,y1))),d.x),d.y)+0.5);
 }
 bool passTest(int a,int b,int test){
     if(test<2)return test==1;
@@ -756,14 +812,8 @@ void main(){
         TextureConfig texCfg;
         int textureMode=0;bool textureTcc=false;
         if((flags&1)!=0){
-            int textureFlags=K(b,17),textureReg=K(b,28);
-            texCfg.command=b;texCfg.psm=K(b,14);texCfg.base=D(b,12);texCfg.bw=K(b,13);
-            texCfg.width=K(b,15);texCfg.height=K(b,16);
-            texCfg.modeU=textureFlags&3;texCfg.modeV=(textureFlags>>2)&3;
-            texCfg.minU=K(b,18);texCfg.maxU=K(b,19);texCfg.minV=K(b,20);texCfg.maxV=K(b,21);
-            texCfg.texa0=K(b,24);texCfg.texa1=K(b,23);texCfg.texa2=K(b,22);
-            texCfg.palette=texCfg.psm>=16&&texCfg.psm<48;
-            texCfg.narrowFormat=narrow(texCfg.psm);texCfg.linear=K(b,25)!=0;
+            int textureReg=K(b,28);
+            texCfg=loadTexture(b);
             textureMode=textureReg&3;textureTcc=(textureReg&4)!=0;
         }
         uint depthMask=D(b,11);
@@ -815,16 +865,6 @@ uint addr(int p,uint base,int bw,ivec2 xy){
     if(p>=48)a^=49152u;
     return (base*2048u+uint((xy.y/h)*(bw*64/w)+xy.x/w)*65536u+a)&33554431u;
 }
-uint readAt(int p,uint a){
-    uint v=mem[a>>5]>>(a&31u);
-    if(p==19)return v&255u;
-    if(p==20)return v&15u;
-    if(p==27)return v>>24;
-    if(p==36)return (v>>24)&15u;
-    if(p==44)return v>>28;
-    if(narrow(p))return v&65535u;
-    return (p&1)!=0?v&16777215u:v;
-}
 void putHalf(uint a,uint v){
     uint index=a>>5,sh=a&16u,old=mem[index],desired;
     do{
@@ -842,37 +882,56 @@ int wrapCoord(int x,int n,int mode,int lo,int hi){
 }
 struct TextureConfig{
     uint command;int psm;uint base;int bw,width,height,modeU,modeV,minU,maxU,minV,maxV;
-    int texa0,texa1,texa2;bool palette,narrowFormat,linear;
+    int texa0,texa1,texa2;bool palette,narrowFormat,linear,alphaFix;
+    int addrW,addrH,addrOff,addrStride;uint addrBase,addrXor,readShift,readMask;
 };
 TextureConfig loadTexture(uint b){
     TextureConfig c;
-    int textureFlags=K(b,17);
-    c.command=b;c.psm=K(b,14);c.base=D(b,12);c.bw=K(b,13);
+    int textureFlags=K(b,17),p=K(b,14);
+    c.command=b;c.psm=p;c.base=D(b,12);c.bw=K(b,13);
     c.width=K(b,15);c.height=K(b,16);
     c.modeU=textureFlags&3;c.modeV=(textureFlags>>2)&3;
     c.minU=K(b,18);c.maxU=K(b,19);c.minV=K(b,20);c.maxV=K(b,21);
     c.texa0=K(b,24);c.texa1=K(b,23);c.texa2=K(b,22);
-    c.palette=c.psm>=16&&c.psm<48;
-    c.narrowFormat=narrow(c.psm);c.linear=K(b,25)!=0;
+    c.palette=p>=16&&p<48;
+    c.narrowFormat=narrow(p);c.linear=K(b,25)!=0;
+    c.alphaFix=p==1||p==2||p==10;
+    int w=64,h=32,off=0;
+    if(p==19){w=128;h=64;off=10240;}
+    else if(p==20){w=128;h=128;off=18432;}
+    else if(c.narrowFormat){h=64;off=((p&8)!=0)?6144:2048;}
+    c.addrW=w;c.addrH=h;c.addrOff=off;c.addrStride=c.bw*64/w;
+    c.addrBase=c.base*2048u;c.addrXor=p>=48?49152u:0u;
+    c.readShift=(p==27||p==36)?24u:(p==44?28u:0u);
+    if(p==19||p==27)c.readMask=255u;
+    else if(p==20||p==36||p==44)c.readMask=15u;
+    else if(c.narrowFormat)c.readMask=65535u;
+    else c.readMask=(p&1)!=0?16777215u:0xffffffffu;
     return c;
 }
-ivec4 textureTexel(TextureConfig c,ivec2 t){
-    t.x=wrapCoord(t.x,c.width,c.modeU,c.minU,c.maxU);
-    t.y=wrapCoord(t.y,c.height,c.modeV,c.minV,c.maxV);
-    uint v=readAt(c.psm,addr(c.psm,c.base,c.bw,t));
-    if(c.palette)return rgba(D(c.command,64+int(v&255u)));
-    ivec4 a=c.narrowFormat?expand16(v):rgba(v);
-    if(c.psm==1||c.psm==2||c.psm==10)
-        a.w=a.w!=0?c.texa1:(c.texa0!=0&&all(equal(a.xyz,ivec3(0)))?0:c.texa2);
-    return a;
+uint configAddr(TextureConfig c,ivec2 t){
+    uint a=tab[c.addrOff+(t.y&(c.addrH-1))*c.addrW+(t.x&(c.addrW-1))]^c.addrXor;
+    return (c.addrBase+uint((t.y/c.addrH)*c.addrStride+t.x/c.addrW)*65536u+a)&33554431u;
 }
+ivec4 texelAt(TextureConfig c,ivec2 t){
+    uint a=configAddr(c,t);
+    uint v=((mem[a>>5]>>(a&31u))>>c.readShift)&c.readMask;
+    if(c.palette)return rgba(D(c.command,64+int(v&255u)));
+    ivec4 px=c.narrowFormat?expand16(v):rgba(v);
+    if(c.alphaFix)px.w=px.w!=0?c.texa1:(c.texa0!=0&&all(equal(px.xyz,ivec3(0)))?0:c.texa2);
+    return px;
+}
+int wrapU(TextureConfig c,int x){return wrapCoord(x,c.width,c.modeU,c.minU,c.maxU);}
+int wrapV(TextureConfig c,int y){return wrapCoord(y,c.height,c.modeV,c.minV,c.maxV);}
+ivec4 textureTexel(TextureConfig c,ivec2 t){return texelAt(c,ivec2(wrapU(c,t.x),wrapV(c,t.y)));}
 ivec4 sampleTexture(TextureConfig c,vec2 uv){
     if(!c.linear)return textureTexel(c,ivec2(uv));
     vec2 p=uv-0.5;
     ivec2 i=ivec2(floor(p));
     vec2 d=fract(p);
-    return ivec4(mix(mix(vec4(textureTexel(c,i)),vec4(textureTexel(c,i+ivec2(1,0))),d.x),
-                     mix(vec4(textureTexel(c,i+ivec2(0,1))),vec4(textureTexel(c,i+ivec2(1,1))),d.x),d.y)+0.5);
+    int x0=wrapU(c,i.x),x1=wrapU(c,i.x+1),y0=wrapV(c,i.y),y1=wrapV(c,i.y+1);
+    return ivec4(mix(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x),
+                     mix(vec4(texelAt(c,ivec2(x0,y1))),vec4(texelAt(c,ivec2(x1,y1))),d.x),d.y)+0.5);
 }
 bool passTest(int a,int b,int test){
     if(test<2)return test==1;
