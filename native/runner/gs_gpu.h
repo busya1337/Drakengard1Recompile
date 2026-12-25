@@ -16,7 +16,11 @@ namespace drakengard {
 namespace gpu_detail {
 using U=uint32_t;
 using Command=std::array<U,320>;
-inline std::vector<Command> cmds;
+inline std::vector<Command> cmds=[] {
+    std::vector<Command> commands;
+    commands.reserve(2048);
+    return commands;
+}();
 inline uint8_t* vram{};
 inline uint64_t gpuLastFlushNs{};
 inline uint64_t gpuClockNs() {
@@ -1197,7 +1201,8 @@ template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,u
     }
     vram=ram;
     const auto& s=batch.state;const auto& a=s.context;const auto& t=a.tex0;
-    Command c{};
+    Command& c=cmds.emplace_back();
+    c.fill(0);
     c[2]=a.frame.fbp*32;c[3]=std::max<U>(a.frame.fbw,1);c[4]=a.frame.psm;c[5]=a.frame.fbmsk;
     c[6]=a.zbuf.zbp*32;c[7]=a.zbuf.psm|48;c[8]=a.test;c[9]=a.alpha&255;c[10]=(a.alpha>>32)&255;c[11]=a.zbuf.zmask;
     c[12]=t.tbp0;c[13]=t.tbw;c[14]=t.psm;c[15]=s.textureWidth;c[16]=s.textureHeight;
@@ -1236,10 +1241,9 @@ template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,u
     if(c[27]==6){r=std::max(l,r-1);bottom=std::max(top,bottom-1);}
     l=std::max(l,int(a.scissor.x0));r=std::min(r,int(a.scissor.x1));
     top=std::max(top,int(a.scissor.y0));bottom=std::min(bottom,int(a.scissor.y1));
-    if(r<l||bottom<top)return;
+    if(r<l||bottom<top){cmds.pop_back();return;}
     c[0]=l;c[1]=top;c[30]=r;c[31]=bottom;
     if(s.prim.tme&&t.psm>=16&&t.psm<48){ const drakengard::GsFeTimeScope feClut(drakengard::GsFeCat::ClutLookup); drakengard::GsFeNotePalettedCmd(); for(U i=0;i<256;i++)c[64+i]=lookup(i); }
-    cmds.push_back(c);
     pendingFootprint.command(c);
     pendingWriteFootprint.rectangle(c[2],c[3],c[4],c[0],c[1],c[30],c[31]);
     if(!c[11])pendingWriteFootprint.rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);

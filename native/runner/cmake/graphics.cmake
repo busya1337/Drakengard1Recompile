@@ -685,6 +685,53 @@ drakengard_replace_pinned(frontend_source
     "                    writeRegisterUnlocked(regs[r], loadLE64(data + offset));"
     "                    drakengard::gsCurrentGifDataOffset=offset;\n                    writeRegisterUnlocked(regs[r], loadLE64(data + offset));"
     "register GIF data offset")
+# Debug histories are normally paused; skip their out-of-line early-out on hot writes.
+drakengard_replace_pinned(frontend_source
+    "    recordRegisterDebugEventUnlocked(regAddr, value);"
+    "    if (!m_debugHistoryPaused) recordRegisterDebugEventUnlocked(regAddr, value);"
+    "paused GS register history fast path")
+drakengard_replace_pinned(frontend_source
+    "        recordGifTagDebugEventUnlocked(sizeBytes, nloop, flg, nreg);"
+    "        if (!m_debugHistoryPaused) recordGifTagDebugEventUnlocked(sizeBytes, nloop, flg, nreg);"
+    "paused GS GIF history fast path")
+drakengard_replace_pinned(frontend_source
+    "        recordGifTagDebugEventUnlocked(sizeBytes, tag.nloop, GIF_FMT_PACKED, tag.nreg);"
+    "        if (!m_debugHistoryPaused) recordGifTagDebugEventUnlocked(sizeBytes, tag.nloop, GIF_FMT_PACKED, tag.nreg);"
+    "paused native packed GIF history fast path")
+drakengard_replace_pinned(frontend_source
+    "        drakengard::observeGsGifTag(offset-16u,tagLo,tagHi);"
+    "        if (drakengard::gsGifPacketContext.id) drakengard::observeGsGifTag(offset-16u,tagLo,tagHi);"
+    "active GIF tag diagnostic fast path")
+# Keep malformed packet truncation behavior while checking against a hoisted end pointer.
+drakengard_replace_pinned(frontend_source
+    "    uint32_t offset = 0;\n    while (offset + 16 <= sizeBytes)"
+    "    const uint8_t* end = data + sizeBytes;\n    uint32_t offset = 0;\n    while (offset <= sizeBytes && end - (data + offset) >= 16)"
+    "GS GIF tag bounds")
+drakengard_replace_pinned(frontend_source
+    "                    if (offset + 16 > sizeBytes)"
+    "                    if (offset > sizeBytes || end - (data + offset) < 16)"
+    "GS packed GIF bounds")
+drakengard_replace_pinned(frontend_source
+    "                    if (offset + 8 > sizeBytes)"
+    "                    if (offset > sizeBytes || end - (data + offset) < 8)"
+    "GS reglist GIF bounds")
+# The long register classifiers are debug-only; compile/evaluate them only with logging enabled.
+drakengard_replace_pinned(frontend_source
+    "    const bool interestingReg ="
+    "    PS2_IF_AGRESSIVE_LOGS({\n        const bool interestingReg ="
+    "GS debug register classifier guard")
+drakengard_replace_pinned(frontend_source
+    "    PS2_IF_AGRESSIVE_LOGS({\n        if (interestingReg)"
+    "        if (interestingReg)"
+    "GS debug register classifier body")
+drakengard_replace_pinned(frontend_source
+    "    const bool isCopyRelevantReg ="
+    "    PS2_IF_AGRESSIVE_LOGS({\n        const bool isCopyRelevantReg ="
+    "GS copy debug register classifier guard")
+drakengard_replace_pinned(frontend_source
+    "    PS2_IF_AGRESSIVE_LOGS({\n        if (isCopyRelevantReg"
+    "        if (isCopyRelevantReg"
+    "GS copy debug register classifier body")
 set(frontend_file "${CMAKE_BINARY_DIR}/private_sampled_GsFrontend.cpp")
 foreach(gs_fence IN ITEMS Finish Signal Label)
     string(TOUPPER "${gs_fence}" gs_fence_name)
