@@ -67,12 +67,19 @@ enum class GsCpuPhase : unsigned {
     GpuFootprint,
     GpuFlushCheck,
     GpuFlush,        // runs on the caller; the draw FIFO worker's own phases are merged in
+    UploadObserve,   // gpuBridge.observeUpload in UploadImageImmediate
+    UploadBefore,    // gpuBridge.beforeUpload in UploadImageImmediate
+    UploadPublish,   // publishPages inside beforeUpload, nested in UploadBefore
+    UploadMark,      // markClutPagesRect in UploadImageImmediate
+    UploadReplay,    // gsFrameReplayCapture.imageUpload
+    UploadCopy,      // pixel copy from the upload point to the end of the function
     Count
 };
 inline constexpr unsigned gsCpuPhaseCount = static_cast<unsigned>(GsCpuPhase::Count);
 inline constexpr const char* gsCpuPhaseNames[gsCpuPhaseCount] = {
     "processGifTotal", "processLock", "parseTag", "tagSetup", "reglist", "writePacked", "writeUnlocked", "imageUpload", "imageData", "vertexKick", "buildBatch", "bridgeSubmit",
-    "gpuDraw", "gpuCommandBuild", "gpuFootprint", "gpuFlushCheck", "gpuFlush"};
+    "gpuDraw", "gpuCommandBuild", "gpuFootprint", "gpuFlushCheck", "gpuFlush",
+    "uploadObserve", "uploadBefore", "uploadPublish", "uploadMark", "uploadReplay", "uploadCopy"};
 
 inline std::atomic<uint64_t> gsCpuSelfTicks[gsCpuPhaseCount]{};
 inline std::atomic<uint64_t> gsCpuInclTicks[gsCpuPhaseCount]{};
