@@ -50,6 +50,28 @@ inline constexpr std::array<std::array<uint8_t, 4>, 8> kGsBlockTableZ16S{{
     {21, 23, 5, 7},
 }};
 
+inline constexpr std::array<std::array<uint8_t, 4>, 8> kGsBlockTableC16{{
+    {0, 2, 8, 10},
+    {1, 3, 9, 11},
+    {4, 6, 12, 14},
+    {5, 7, 13, 15},
+    {16, 18, 24, 26},
+    {17, 19, 25, 27},
+    {20, 22, 28, 30},
+    {21, 23, 29, 31},
+}};
+
+inline constexpr std::array<std::array<uint8_t, 4>, 8> kGsBlockTableC16S{{
+    {0, 2, 16, 18},
+    {1, 3, 17, 19},
+    {8, 10, 24, 26},
+    {9, 11, 25, 27},
+    {4, 6, 20, 22},
+    {5, 7, 21, 23},
+    {12, 14, 28, 30},
+    {13, 15, 29, 31},
+}};
+
 inline constexpr std::array<std::array<uint8_t, 8>, 4> kGsBlockTableP8{{
     {0, 1, 4, 5, 16, 17, 20, 21},
     {2, 3, 6, 7, 18, 19, 22, 23},
@@ -246,6 +268,115 @@ inline bool fastWriteFrameOrDepth(uint8_t* vram, uint32_t psm, uint32_t base, ui
         return true;
     }
     return false;
+}
+
+inline bool fastUploadImage(uint8_t* vram, const uint8_t* source, uint32_t psm, uint32_t base, uint32_t bw,
+                            uint32_t x0, uint32_t y0, uint32_t width, uint32_t height) noexcept {
+    constexpr uint32_t vramMask = static_cast<uint32_t>(GSMem::MEMORY_SIZE - 1u);
+    constexpr uint32_t wordMask = static_cast<uint32_t>(GSMem::MEMORY_SIZE - 2u);
+    switch (psm) {
+    case GS_PSM_CT32:
+        for (uint32_t row = 0; row < height; ++row) {
+            const uint32_t y = y0 + row;
+            for (uint32_t col = 0; col < width;) {
+                const uint32_t x = x0 + col;
+                const uint32_t page = (base >> 5u) + (y >> 5u) * bw + (x >> 6u);
+                const uint32_t block = kGsBlockTableC32[(y >> 3u) & 3u][(x >> 3u) & 7u];
+                const uint32_t blockByte = ((page << 11u) + (((base & 31u) + block) << 6u)) << 2u;
+                const uint32_t run = std::min(width - col, 8u - (x & 7u));
+                uint32_t inRun = 0;
+                if ((x & 1u) != 0u) {
+                    const uint32_t address =
+                        (blockByte + uint32_t(kGsColumnTable32[y & 7u][x & 7u]) * 4u) & (vramMask - 3u);
+                    std::memcpy(vram + address, source + (row * width + col) * 4u, 4u);
+                    ++inRun;
+                }
+                while (inRun + 1u < run) {
+                    const uint32_t pairX = x + inRun;
+                    const uint32_t address =
+                        (blockByte + uint32_t(kGsColumnTable32[y & 7u][pairX & 7u]) * 4u) & (vramMask - 7u);
+                    std::memcpy(vram + address, source + (row * width + col + inRun) * 4u, 8u);
+                    inRun += 2u;
+                }
+                if (inRun < run) {
+                    const uint32_t lastX = x + inRun;
+                    const uint32_t address =
+                        (blockByte + uint32_t(kGsColumnTable32[y & 7u][lastX & 7u]) * 4u) & (vramMask - 3u);
+                    std::memcpy(vram + address, source + (row * width + col + inRun) * 4u, 4u);
+                    ++inRun;
+                }
+                col += run;
+            }
+        }
+        return true;
+    case GS_PSM_CT16:
+    case GS_PSM_CT16S:
+    case GS_PSM_Z16:
+    case GS_PSM_Z16S:
+        for (uint32_t row = 0; row < height; ++row) {
+            const uint32_t y = y0 + row;
+            for (uint32_t col = 0; col < width;) {
+                const uint32_t x = x0 + col;
+                const uint32_t page = (base >> 5u) + (y >> 6u) * bw + (x >> 6u);
+                const uint32_t block = psm == GS_PSM_CT16
+                    ? kGsBlockTableC16[(y >> 3u) & 7u][(x >> 4u) & 3u]
+                    : psm == GS_PSM_CT16S
+                        ? kGsBlockTableC16S[(y >> 3u) & 7u][(x >> 4u) & 3u]
+                        : (psm == GS_PSM_Z16S ? kGsBlockTableZ16S : kGsBlockTableZ16)
+                              [(y >> 3u) & 7u][(x >> 4u) & 3u];
+                const uint32_t blockByte = (page << 13u) + (((base & 31u) + block) << 8u);
+                const uint32_t run = std::min(width - col, 16u - (x & 15u));
+                for (uint32_t i = 0; i < run; ++i) {
+                    const uint32_t address =
+                        (blockByte + uint32_t(kGsColumnTable16[y & 7u][(x + i) & 15u]) * 2u) & wordMask;
+                    std::memcpy(vram + address, source + (row * width + col + i) * 2u, 2u);
+                }
+                col += run;
+            }
+        }
+        return true;
+    case GS_PSM_T8:
+        for (uint32_t row = 0; row < height; ++row) {
+            const uint32_t y = y0 + row;
+            for (uint32_t col = 0; col < width;) {
+                const uint32_t x = x0 + col;
+                const uint32_t page = (y >> 6u) * ((bw * 64u) / 128u) + (x >> 7u);
+                const uint32_t block = kGsBlockTableP8[(y >> 4u) & 3u][(x >> 4u) & 7u];
+                const uint32_t blockByte = (base << 8u) + (page << 13u) + (block << 8u);
+                const uint32_t run = std::min(width - col, 16u - (x & 15u));
+                for (uint32_t i = 0; i < run; ++i)
+                    vram[(blockByte + kGsColumnTable8[y & 15u][(x + i) & 15u]) & vramMask] =
+                        source[row * width + col + i];
+                col += run;
+            }
+        }
+        return true;
+    case GS_PSM_T4:
+        for (uint32_t row = 0; row < height; ++row) {
+            const uint32_t y = y0 + row;
+            for (uint32_t col = 0; col < width;) {
+                const uint32_t x = x0 + col;
+                const uint32_t page = (base >> 5u) + (y >> 7u) * ((bw * 64u) / 128u) + (x >> 7u);
+                const uint32_t block = kGsBlockTableP4[(y >> 4u) & 7u][(x >> 5u) & 3u];
+                const uint32_t blockBits =
+                    ((page << 14u) + (((base & 31u) + block) << 9u)) << 2u;
+                const uint32_t run = std::min(width - col, 32u - (x & 31u));
+                for (uint32_t i = 0; i < run; ++i) {
+                    const uint32_t pixel = row * width + col + i;
+                    const uint32_t bits = blockBits + uint32_t(kGsColumnTable4[y & 15u][(x + i) & 31u]) * 4u;
+                    const uint32_t address = (bits >> 3u) & vramMask;
+                    const uint32_t shift = bits & 7u;
+                    const uint8_t mask = static_cast<uint8_t>(0x0Fu << shift);
+                    const uint8_t nibble = static_cast<uint8_t>((source[pixel >> 1u] >> ((pixel & 1u) * 4u)) & 0x0Fu);
+                    vram[address] = static_cast<uint8_t>((vram[address] & ~mask) | (nibble << shift));
+                }
+                col += run;
+            }
+        }
+        return true;
+    default:
+        return false;
+    }
 }
 
 inline std::optional<uint32_t> fastReadTexture(GSMem::TexturePageCache& cache, const uint8_t* vram, uint32_t psm,
@@ -676,8 +807,8 @@ public:
         }
     }
 
-    void onClutLoad(const void* backend, const std::array<uint16_t, 512>& clut) {
-        if (!backend) return;
+    uint64_t onClutLoad(const void* backend, const std::array<uint16_t, 512>& clut) {
+        if (!backend) return 0;
         std::lock_guard lock(mutex);
         auto& state = findOrCreateBackend(backend);
         state.lastUse = ++accessTick;
@@ -685,7 +816,7 @@ public:
                                            [&](const auto& palette) { return palette.words == clut; });
         if (existing != state.palettes.end()) {
             state.clutEpoch = existing->epoch;
-            return;
+            return state.clutEpoch;
         }
         state.clutEpoch = ++state.nextClutEpoch;
         const PaletteVersion version{clut, state.clutEpoch};
@@ -695,6 +826,23 @@ public:
             state.palettes[state.nextPaletteSlot] = version;
             state.nextPaletteSlot = (state.nextPaletteSlot + 1) % MaxPalettes;
         }
+        return state.clutEpoch;
+    }
+
+    // Reuses a palette epoch known from an earlier onClutLoad; false means the caller must do the full onClutLoad.
+    bool onClutLoadKnown(const void* backend, uint64_t epoch) {
+        if (!backend) return false;
+        std::lock_guard lock(mutex);
+        auto* state = findBackend(backend);
+        if (!state) return false;
+        state->lastUse = ++accessTick;
+        for (std::size_t i = 0; i < state->palettes.size() && i < MaxPalettes; ++i) {
+            if (state->palettes[i].epoch == epoch) {
+                state->clutEpoch = epoch;
+                return true;
+            }
+        }
+        return false;
     }
 
     void onTextureFlush(const void* backend) {

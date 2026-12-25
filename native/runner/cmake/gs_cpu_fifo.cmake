@@ -23,6 +23,7 @@ function(drakengard_fifo_declaration variable header)
     std::array<uint32_t, 9> m_clutCacheKey{};
     uint64_t m_clutCacheGpuGeneration{};
     bool m_clutCacheValid{};
+    uint64_t m_clutCacheEpoch{};
     std::array<uint32_t, 9> m_clutPaletteLoadKey{};
     std::array<uint32_t, 16> m_clutPaletteKey{};
     std::array<uint32_t, 256> m_clutPalette{};

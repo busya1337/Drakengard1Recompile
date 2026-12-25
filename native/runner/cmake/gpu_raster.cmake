@@ -60,6 +60,7 @@ function(drakengard_track_gpu_upload variable)
             };
             uint32_t lastX = dsax + ((totalPixels - 1u) % rrw);
             uint32_t lastY = dsay + ((totalPixels - 1u) / rrw);
+            if (!drakengard::fastUploadImage(m_vram, data, dpsm, dbp, dbw, dsax, dsay, rrw, rrh))
             switch (dpsm)
             {
             case GS_PSM_CT32:
@@ -175,6 +176,12 @@ function(drakengard_track_gpu_upload variable)
         }
     }]=])
         string(REPLACE "${upload_anchor}" "${upload_anchor}\n${upload_fast_path}" body "${body}")
+    endif()
+    if(NOT body MATCHES "fastUploadImage")
+        set(fast_upload_switch "            uint32_t lastY = dsay + ((totalPixels - 1u) / rrw);\n            switch (dpsm)")
+        string(REPLACE "${fast_upload_switch}"
+            "            uint32_t lastY = dsay + ((totalPixels - 1u) / rrw);\n            if (!drakengard::fastUploadImage(m_vram, data, dpsm, dbp, dbw, dsax, dsay, rrw, rrh))\n            switch (dpsm)"
+            body "${body}")
     endif()
     if(NOT body MATCHES "gpuBridge[.]beforeUpload")
         message(FATAL_ERROR "Missing GS upload barrier")
@@ -362,17 +369,17 @@ function(drakengard_gpu_raster variable)
         !drakengard::gsMetricPath();
     const std::array<uint32_t, 9> clutKey{tex0.psm, tex0.cpsm, tex0.csm, tex0.csa, tex0.cbp,
                                           tex0.cld, texclut.cbw, texclut.cou, texclut.cov};
-    std::bitset<512> clutSourcePages;
-    if (clutGpuRaster)
-        clutSourcePages = drakengard::gpuBridge.clutSourcePages(
-            tex0.csm, tex0.cbp, tex0.cpsm, texclut.cou, texclut.cov, texclut.cbw);
     m_clutPaletteLoadKey = clutKey;
+    // Source pages are a pure function of the key fields, so a key match reuses the cached pages.
     bool clutCacheHit = clutCacheEligible && m_clutCacheValid &&
-        m_clutCacheKey == clutKey && m_clutCacheSourcePages == clutSourcePages &&
-        (m_clutDirtyPages & clutSourcePages).none() &&
+        m_clutCacheKey == clutKey && (m_clutDirtyPages & m_clutCacheSourcePages).none() &&
         drakengard::gpuBridge.clutSourceCacheClean(this, m_clutCacheSourcePages,
                                                     m_clutCacheGpuGeneration);
     if (!clutCacheHit) {
+        std::bitset<512> clutSourcePages;
+        if (clutGpuRaster)
+            clutSourcePages = drakengard::gpuBridge.clutSourcePages(
+                tex0.csm, tex0.cbp, tex0.cpsm, texclut.cou, texclut.cov, texclut.cbw);
         const bool clutSourceChanged = drakengard::gpuBridge.beforeClut(
             this, tex0, texclut, clutGpuRaster ? &clutSourcePages : nullptr);
         clutCacheHit = clutCacheEligible && !clutSourceChanged && m_clutCacheValid &&
@@ -413,7 +420,9 @@ function(drakengard_gpu_raster variable)
             calls = hits = misses = loads = skipped = 0;
         }
     }
-    drakengard::gsSnapshotCache.onClutLoad(this, m_clut);]=] body "${body}")
+    // Hit: palette unchanged since the stored epoch, so skip the 1KB palette compare.
+    if (!(clutCacheHit && drakengard::gsSnapshotCache.onClutLoadKnown(this, m_clutCacheEpoch)))
+        m_clutCacheEpoch = drakengard::gsSnapshotCache.onClutLoad(this, m_clut);]=] body "${body}")
             endif()
             if(NOT body MATCHES "m_clutDirtyPages")
                 message(FATAL_ERROR "Pinned GS CLUT cache insertion point changed")
