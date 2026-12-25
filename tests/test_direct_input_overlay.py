@@ -20,6 +20,23 @@ class DirectInputOverlayTests(unittest.TestCase):
         self.assertIn('std::getenv("DRAKENGARD_LEGACY_PAD")', source)
         self.assertIn("getLastVirtualPadInput(input)", source)
 
+    def test_mouse_camera_uses_unique_verified_tick_and_ground_hooks(self):
+        overlay = (ROOT / "native/runner/cmake/mouse_camera.cmake").read_text()
+        source = (ROOT / "native/runner/direct_input.cpp").read_text()
+        self.assertIn('set(anchor "label_197468:', overlay)
+        self.assertIn('set(anchor "label_13ff7c:', overlay)
+        self.assertIn("if(NOT duplicate LESS 0)", overlay)
+        self.assertIn("directInputApplyMouseLook(rdram, ctx)", overlay)
+        self.assertIn("directInputMouseTick(rdram, ctx)", overlay)
+        self.assertIn("0x00346f90u", source)
+        self.assertIn("-0.6f, 0.6f)", source)
+        self.assertIn("DRAKENGARD_MOUSE_SENSITIVITY", source)
+        self.assertIn("mouseDx = mouseDy = 0", source)
+        self.assertIn("tickPending = true", source)
+        self.assertIn("if (readLe32(rdram, suppression))", source)
+        self.assertIn("if (freeze) mousePitch = 0;", source)
+        self.assertIn("else mousePitch = std::clamp(mousePitch +", source)
+
     def test_ee_ram_range_accepts_generic_input_objects_and_packets(self):
         compiler = shutil.which("g++") or shutil.which("c++")
         self.assertIsNotNone(compiler, "g++ or c++ is required for direct-input RAM bounds")

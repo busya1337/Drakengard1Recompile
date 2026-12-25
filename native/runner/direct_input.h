@@ -12,4 +12,8 @@ constexpr bool directInputRamRangeValid(uint32_t address, uint32_t size) {
 
 bool directInputBypassPadRead(uint8_t* rdram, R5900Context* ctx);
 void directInputFillGeneric(uint8_t* rdram, R5900Context* ctx);
+void directInputAccumulateMouse(float dx, float dy);
+void directInputResetMouseAccumulation();
+void directInputMouseTick(uint8_t* rdram, R5900Context* ctx);
+void directInputApplyMouseLook(uint8_t* rdram, R5900Context* ctx);
 }

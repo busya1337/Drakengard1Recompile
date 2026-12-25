@@ -9,6 +9,7 @@
 #include <iostream>
 #include <chrono>
 #include "pad_control_file.h"
+#include "direct_input.h"
 
 namespace {
 drakengard::ControlSettings controlSettings = drakengard::ControlSettings::defaults();
@@ -98,6 +99,45 @@ void finishHostPadWindowConfiguration() {
     // InitWindow installs its default Escape exit key. A hidden file-driven
     // diagnostic has no keyboard control; its process runner owns the stop cap.
     if(hostPadWindowHiddenRequested())SetExitKey(KEY_NULL);
+}
+namespace {
+bool mouseCaptured{};
+bool discardMouseSample{};
+bool directMouseAllowed() {
+    const char* legacy=std::getenv("DRAKENGARD_LEGACY_PAD");
+    const char* hidden=std::getenv("DRAKENGARD_DIAGNOSTIC_HIDDEN");
+    return !(legacy && legacy[0]=='1' && legacy[1]=='\0') &&
+        !std::getenv("DRAKENGARD_PAD_CONTROL") &&
+        !(hidden && std::strcmp(hidden,"1")==0) &&
+        !std::getenv("DRAKENGARD_TEST_MENU");
+}
+}
+void releaseDirectMouseCapture() {
+    if (mouseCaptured && IsWindowReady()) EnableCursor();
+    mouseCaptured=false;
+    discardMouseSample=false;
+    drakengard::directInputResetMouseAccumulation();
+}
+void pollDirectMouseCapture() {
+    if (!IsWindowReady()) return;
+    const bool active=directMouseAllowed() && IsWindowFocused() &&
+        !IsWindowState(FLAG_WINDOW_HIDDEN) && !IsWindowState(FLAG_WINDOW_MINIMIZED);
+    if (!active) {
+        releaseDirectMouseCapture();
+        return;
+    }
+    if (!mouseCaptured) {
+        DisableCursor();
+        mouseCaptured=true;
+        discardMouseSample=true;
+        drakengard::directInputResetMouseAccumulation();
+    }
+    const Vector2 delta=GetMouseDelta();
+    if (discardMouseSample) {
+        discardMouseSample=false;
+        return;
+    }
+    drakengard::directInputAccumulateMouse(delta.x,delta.y);
 }
 void pollVirtualPadInput() {
     if (!std::getenv("DRAKENGARD_VIRTUAL_PAD")) return;

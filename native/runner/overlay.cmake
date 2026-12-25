@@ -36,6 +36,8 @@ function(drakengard_configure_runner)
     drakengard_prepare_test_menu(guest_sources "${REPO_ROOT}")
     include("${REPO_ROOT}/native/runner/cmake/direct_input.cmake")
     drakengard_prepare_direct_input(guest_sources)
+    include("${REPO_ROOT}/native/runner/cmake/mouse_camera.cmake")
+    drakengard_prepare_mouse_camera(guest_sources)
     # Optional trace probes require the upstream Ghidra boundaries.
     include("${REPO_ROOT}/native/runner/cmake/body_probe.cmake")
 

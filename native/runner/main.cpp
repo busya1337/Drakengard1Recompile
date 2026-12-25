@@ -239,6 +239,7 @@ int main(int argc, char** argv) {
             [](PS2Runtime& rt, void* data) {
                 auto& state = *static_cast<Diagnostics*>(data);
                 pollVirtualPadInput();
+                pollDirectMouseCapture();
                 drakengard::testMenuDrawOverlay();
                 state.capture.observe(rt.gs());
                 drakengard::pollGsProductionMetrics();
@@ -286,18 +287,21 @@ int main(int argc, char** argv) {
         drakengard::trace::checkpoint(2);
         try { runtime->run(); }
         catch (...) {
+            releaseDirectMouseCapture();
             drakengard::trace::checkpoint(6);
             drakengard::dumpEeWatchedWrites();
             try { diagnostics.capture.saveFinal(runtime->gs()); }
             catch (const std::exception& error) { std::cerr << "Final frame diagnostic failed: " << error.what() << '\n'; }
             throw;
         }
+        releaseDirectMouseCapture();
         drakengard::trace::checkpoint(7);
         drakengard::dumpEeWatchedWrites();
         diagnostics.capture.saveFinal(runtime->gs());
         std::cerr << "Diagnostic run ended; this is not a playable-port acceptance result\n";
         return 5;
     } catch (const std::exception& error) {
+        releaseDirectMouseCapture();
         std::cerr << "Native blocker: " << error.what() << '\n';
         return 6;
     }
