@@ -5,8 +5,42 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <mutex>
+
+#if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
+#include <intrin.h>
+#elif defined(__i386__) || defined(__x86_64__)
+#include <x86intrin.h>
+#endif
 
 namespace drakengard {
+
+inline uint64_t vuHotNow() noexcept {
+#if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
+    return __rdtsc();
+#elif defined(__i386__) || defined(__x86_64__)
+    return __rdtsc();
+#else
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+#endif
+}
+inline uint64_t vuHotNanoseconds(uint64_t ticks) noexcept {
+    static std::once_flag calibration;
+    static double nsPerTick = 1.0;
+    std::call_once(calibration, [] {
+        const auto start = std::chrono::steady_clock::now();
+        const uint64_t startTicks = vuHotNow();
+        while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(12)) {}
+        const uint64_t endTicks = vuHotNow();
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        if (endTicks != startTicks) {
+            nsPerTick = std::chrono::duration<double, std::nano>(elapsed).count() /
+                static_cast<double>(endTicks - startTicks);
+        }
+    });
+    return static_cast<uint64_t>(ticks * nsPerTick);
+}
 
 // Sampling is deliberately opt-in. Counts and times describe samples only.
 inline bool vuHotProfiling() noexcept {
@@ -75,12 +109,11 @@ inline VuHotStats vuHotSnapshot() noexcept {
 }
 
 class VuHotScope {
-    using Clock = std::chrono::steady_clock;
     inline static thread_local std::array<uint32_t, vuHotCount> randomState{
         0x9e3779b9u, 0x243f6a88u, 0xb7e15162u, 0x85ebca6bu, 0xc2b2ae35u};
     inline static thread_local VuHotScope* active = nullptr;
     VuHotScope* parent{};
-    Clock::time_point start{};
+    uint64_t start{};
     uint64_t children{};
     unsigned phase{};
     bool sampled{};
@@ -96,19 +129,20 @@ public:
         sampled = true;
         parent = active;
         active = this;
-        start = Clock::now();
+        start = vuHotNow();
     }
     VuHotScope(const VuHotScope&) = delete;
     ~VuHotScope() {
         if (!sampled) return;
-        const auto elapsed = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
+        const uint64_t elapsed = vuHotNow() - start;
         active = parent;
         if (parent) parent->children += elapsed;
-        vuHotNs[phase].fetch_add(elapsed - children, std::memory_order_relaxed);
+        const uint64_t nanoseconds = vuHotNanoseconds(elapsed - children);
+        vuHotNs[phase].fetch_add(nanoseconds, std::memory_order_relaxed);
         vuHotSamples[phase].fetch_add(1, std::memory_order_relaxed);
         if (opcode < vuOpcodeCount) {
             const unsigned index = phase == static_cast<unsigned>(VuHotPhase::Upper) ? 0u : 1u;
-            vuOpcodeNs[index][opcode].fetch_add(elapsed - children, std::memory_order_relaxed);
+            vuOpcodeNs[index][opcode].fetch_add(nanoseconds, std::memory_order_relaxed);
             vuOpcodeSamples[index][opcode].fetch_add(1, std::memory_order_relaxed);
         }
     }
