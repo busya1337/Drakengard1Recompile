@@ -85,7 +85,7 @@ public:
 private:
     void run() {
         for (;;) {
-            std::vector<uint8_t> packet;
+            std::deque<std::vector<uint8_t>> batch;
             {
                 std::unique_lock lock(m_mutex);
                 m_ready.wait(lock, [&] { return m_stopping || !m_queue.empty(); });
@@ -94,18 +94,19 @@ private:
                         return;
                     continue;
                 }
-                packet = std::move(m_queue.front());
-                m_queue.pop_front();
+                batch.swap(m_queue);
                 m_active = true;
             }
 
-            try {
-                GsGifWorkerContext context(m_gs);
-                processGsGifPacketOnWorker(m_gs, packet.data(), static_cast<uint32_t>(packet.size()));
-            } catch (...) {
-                std::lock_guard lock(m_mutex);
-                if (!m_failure)
-                    m_failure = std::current_exception();
+            for (const auto& packet : batch) {
+                try {
+                    GsGifWorkerContext context(m_gs);
+                    processGsGifPacketOnWorker(m_gs, packet.data(), static_cast<uint32_t>(packet.size()));
+                } catch (...) {
+                    std::lock_guard lock(m_mutex);
+                    if (!m_failure)
+                        m_failure = std::current_exception();
+                }
             }
 
             {

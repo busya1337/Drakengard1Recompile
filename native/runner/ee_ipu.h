@@ -143,7 +143,8 @@ class EeIpu {
                 // levels use the IPU signed arithmetic shift, including negatives.
                 const int residual=(2*level+(level<0?-1:1))*int(scale)*int(matrices[1][next]);
                 const int quantized=!intra ? residual/32 : ac.escape?(product>=0?product/16:-((-product+15)/16)):product/16;
-                coefficients[ipuZigzag(next)]=static_cast<int16_t>(std::clamp(quantized,-2048,2047));
+                coefficients[ipuCoefficientScan(next,(configuration&0x00100000u)!=0)]=
+                    static_cast<int16_t>(std::clamp(quantized,-2048,2047));
                 coefficientIndex=next; advance(consumed); continue;
             }
             if (blockStage==BlockStage::Output) {
@@ -295,10 +296,12 @@ public:
             throw std::runtime_error("Unsupported IPU VDEC table: value="+std::to_string(value)+
                                      " CTRL="+std::to_string(read(Control))+
                                      " PCT="+std::to_string((configuration>>24)&7u));
-        if (opcode==2 && ((configuration&0x00900000u) || ((value&0x08000000u) && !(configuration&0x00200000u))))
-            throw std::runtime_error("Unsupported BDEC mode (requires MPEG2 intra, IVF1, normal scan): value="+
+        if (opcode==2 && ((configuration&0x00800000u) ||
+                          ((value&0x08000000u) && !(configuration&0x00200000u))))
+            throw std::runtime_error("Unsupported BDEC mode (MP1 or MPEG1-compatible intra VLC): value="+
                                      std::to_string(value)+" CTRL="+std::to_string(read(Control))+
-                                     " PCT="+std::to_string((configuration>>24)&7u));
+                                     " MP1="+std::to_string((configuration>>23)&1u)+
+                                     " IVF="+std::to_string((configuration>>21)&1u));
         if (opcode==7 && (value&0x08000000u))
             throw std::runtime_error("Unsupported CSC RGB16 output: value="+std::to_string(value));
         const uint32_t options=opcode==0?0x7fu:opcode==2?0x0e1f003fu:opcode==3?0x0c00003fu:opcode==4?0x3fu:opcode==5?0x0800003fu:opcode==7?0x040007ffu:opcode==9?0x01ff01ffu:0u;
