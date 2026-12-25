@@ -284,26 +284,10 @@ inline bool fastUploadImage(uint8_t* vram, const uint8_t* source, uint32_t psm, 
                 const uint32_t block = kGsBlockTableC32[(y >> 3u) & 3u][(x >> 3u) & 7u];
                 const uint32_t blockByte = ((page << 11u) + (((base & 31u) + block) << 6u)) << 2u;
                 const uint32_t run = std::min(width - col, 8u - (x & 7u));
-                uint32_t inRun = 0;
-                if ((x & 1u) != 0u) {
+                for (uint32_t i = 0; i < run; ++i) {
                     const uint32_t address =
-                        (blockByte + uint32_t(kGsColumnTable32[y & 7u][x & 7u]) * 4u) & (vramMask - 3u);
-                    std::memcpy(vram + address, source + (row * width + col) * 4u, 4u);
-                    ++inRun;
-                }
-                while (inRun + 1u < run) {
-                    const uint32_t pairX = x + inRun;
-                    const uint32_t address =
-                        (blockByte + uint32_t(kGsColumnTable32[y & 7u][pairX & 7u]) * 4u) & (vramMask - 7u);
-                    std::memcpy(vram + address, source + (row * width + col + inRun) * 4u, 8u);
-                    inRun += 2u;
-                }
-                if (inRun < run) {
-                    const uint32_t lastX = x + inRun;
-                    const uint32_t address =
-                        (blockByte + uint32_t(kGsColumnTable32[y & 7u][lastX & 7u]) * 4u) & (vramMask - 3u);
-                    std::memcpy(vram + address, source + (row * width + col + inRun) * 4u, 4u);
-                    ++inRun;
+                        (blockByte + uint32_t(kGsColumnTable32[y & 7u][(x + i) & 7u]) * 4u) & (vramMask - 3u);
+                    std::memcpy(vram + address, source + (row * width + col + i) * 4u, 4u);
                 }
                 col += run;
             }

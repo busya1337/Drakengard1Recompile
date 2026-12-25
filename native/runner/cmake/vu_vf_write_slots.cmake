@@ -28,9 +28,13 @@ function(drakengard_prepare_vu_writeback_header upstream_root header_dir)
 ]=]
         "" "micro VU pending writeback storage")
     drakengard_replace_pinned(header
+        "        uint8_t vfReadCount = 0;\n        uint16_t viRead = 0;\n"
+        "        uint8_t vfReadCount = 0;\n        uint8_t waitFlags = 0;\n        uint16_t viRead = 0;\n"
+        "micro VU decoded wait flags")
+    drakengard_replace_pinned(header
         "    uint8_t suppressedLowerVf = 0;\n"
-        "    uint8_t suppressedLowerVf = 0;\n    bool noWaitReady = false;\n"
-        "micro VU no-wait readiness cache")
+        "    uint8_t suppressedLowerVf = 0;\n    uint8_t readyFlags = 0;\n"
+        "micro VU readiness flags")
     drakengard_replace_pinned(header
         "    };\n\n    struct FlagPipelineEntry\n"
         "    };\n    static_assert(sizeof(DecodedInstructionPair) == 64u);\n\n    struct FlagPipelineEntry\n"

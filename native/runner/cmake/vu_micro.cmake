@@ -151,7 +151,8 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     ++m_cycle;
     m_state.cycles = m_cycle;
     if (!m_xgkick.active && m_xgkick.cycleCredit == 0u &&
-        m_flagCount == 0u && m_efuSlots == 0u && !m_fdiv.valid)
+        m_efuSlots == 0u && !m_fdiv.valid &&
+        (m_flagCount == 0u || m_flagPipeline[m_flagHead].readyCycle > m_cycle))
         return;
     // LSU commits become visible at the cycle boundary before PATH1 consumes
     // its next qword from VU memory.
@@ -168,11 +169,22 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
 
     const InstructionUsage &upperUsage = decoded.upperUsage;
     const InstructionUsage &lowerUsage = decoded.lowerUsage;
-    decoded.noWaitReady =
+    decoded.lowerUsage.waitFlags = static_cast<uint8_t>(
+        (lowerUsage.pipeline == PipelineFdiv ? 1u : 0u) |
+        (lowerUsage.pipeline == PipelineEfu ? 2u : 0u) |
+        (lowerUsage.pipeline == PipelineXgkick ? 4u : 0u) |
+        (lowerUsage.waitQ ? 8u : 0u) | (lowerUsage.waitP ? 16u : 0u));
+    decoded.upperUsage.waitFlags = static_cast<uint8_t>(
+        (upperUsage.pipeline == PipelineFdiv ? 1u : 0u) |
+        (upperUsage.pipeline == PipelineEfu ? 2u : 0u) |
+        (upperUsage.pipeline == PipelineXgkick ? 4u : 0u) |
+        (upperUsage.waitQ ? 8u : 0u) | (upperUsage.waitP ? 16u : 0u));
+    const bool hasAnyDataRead =
         (upperUsage.vfReadCount | upperUsage.viRead | upperUsage.accRead |
-         lowerUsage.vfReadCount | lowerUsage.viRead | lowerUsage.accRead) == 0u &&
-        lowerUsage.pipeline != PipelineFdiv && lowerUsage.pipeline != PipelineEfu &&
-        lowerUsage.pipeline != PipelineXgkick && !lowerUsage.waitQ && !lowerUsage.waitP;
+         lowerUsage.vfReadCount | lowerUsage.viRead | lowerUsage.accRead) != 0u;
+    decoded.readyFlags = static_cast<uint8_t>(
+        (hasAnyDataRead ? 2u : 0u) |
+        (!hasAnyDataRead && (upperUsage.waitFlags | lowerUsage.waitFlags) == 0u ? 1u : 0u));
 
     const uint8_t upperWriteReg = decoded.upperUsage.vfWrite.reg;]=]
         "micro VU no-wait decode flag")
@@ -255,7 +267,7 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
         "        uint64_t readyCycle = calculatePairReadyCycle(decoded);"
         [=[        const bool dependenciesReady = m_cycle >= m_dataReadyHighWater &&
                                        !m_fdiv.valid && m_efuSlots == 0u && !m_xgkick.active;
-        uint64_t readyCycle = dependenciesReady || decoded.noWaitReady
+        uint64_t readyCycle = dependenciesReady || (decoded.readyFlags & 1u) != 0u
                                   ? m_cycle : calculatePairReadyCycle(decoded);]=]
         "micro VU no-pending-dependency fast path")
     drakengard_replace_pinned(next
@@ -887,8 +899,8 @@ function(drakengard_adapt_vu_pipeline_masks variable)
         "micro VU EFU slot enqueue")
     drakengard_replace_pinned(source
         "    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Commit, m_unit == Unit::VU1);\n"
-        "    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Commit, m_unit == Unit::VU1);\n    if (m_flagCount == 0u && m_efuSlots == 0u && !m_fdiv.valid)\n        return;\n"
-        "micro VU empty pipeline commit gate")
+        "    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Commit, m_unit == Unit::VU1);\n    if (m_efuSlots == 0u && !m_fdiv.valid &&\n        (m_flagCount == 0u || m_flagPipeline[m_flagHead].readyCycle > m_cycle))\n        return;\n"
+        "micro VU idle pipeline commit gate")
     drakengard_replace_pinned(source
         [=[    for (FlagPipelineEntry &entry : m_flagPipeline)
     {
@@ -1054,6 +1066,21 @@ function(drakengard_adapt_vu_pipeline_masks variable)
                                  std::max(m_accReady[2], m_accReady[3]));
     }]=]
         "micro VU full-register ACC readiness")
+    drakengard_replace_pinned(source
+        [=[    if ((decoded.lowerUsage.viWrite & 0xfffeu) != 0u)
+        m_dataReadyHighWater = std::max(m_dataReadyHighWater, m_cycle + viLatency);
+    for (uint32_t writes = decoded.lowerUsage.viWrite & 0xfffeu; writes != 0u; writes &= writes - 1u)
+        m_viReady[std::countr_zero(writes)] = m_cycle + viLatency;]=]
+        [=[    uint32_t viWrites = decoded.lowerUsage.viWrite & 0xfffeu;
+    if (viWrites != 0u)
+    {
+        m_dataReadyHighWater = std::max(m_dataReadyHighWater, m_cycle + viLatency);
+        m_viReady[std::countr_zero(viWrites)] = m_cycle + viLatency;
+        viWrites &= viWrites - 1u;
+        for (; viWrites != 0u; viWrites &= viWrites - 1u)
+            m_viReady[std::countr_zero(viWrites)] = m_cycle + viLatency;
+    }]=]
+        "micro VU common integer dependency writes")
     string(FIND "${source}" "uint64_t VU1Interpreter::calculatePairReadyCycle(const DecodedInstructionPair &decoded) const" readyBegin)
     string(FIND "${source}" "\nvoid VU1Interpreter::markPairWrites" readyEnd)
     if(readyBegin LESS 0 OR readyEnd LESS readyBegin)
@@ -1065,20 +1092,34 @@ function(drakengard_adapt_vu_pipeline_masks variable)
 {
     const drakengard::VuHotScope hot(drakengard::VuHotPhase::Ready, m_unit == Unit::VU1);
     uint64_t ready = m_cycle;
+    const auto processVfRead = [&](const VfAccess &access) {
+        if (access.lanes == 0xFu)
+            ready = std::max(ready, m_vfRegReady[access.reg]);
+        else if (access.lanes != 0u)
+        {
+            for (uint32_t component = 0; component < 4u; ++component)
+                if ((access.lanes & laneForComponent(component)) != 0u)
+                    ready = std::max(ready, m_vfReady[access.reg][component]);
+        }
+    };
     const auto processUsage = [&](const InstructionUsage &usage) {
         if ((usage.vfReadCount | usage.viRead | usage.accRead) == 0u)
             return;
-        for (uint32_t index = 0; index < usage.vfReadCount; ++index)
+        switch (usage.vfReadCount)
         {
-            const VfAccess &access = usage.vfRead[index];
-            if (access.lanes == 0xFu)
-                ready = std::max(ready, m_vfRegReady[access.reg]);
-            else if (access.lanes != 0u)
-            {
-                for (uint32_t component = 0; component < 4u; ++component)
-                    if ((access.lanes & laneForComponent(component)) != 0u)
-                        ready = std::max(ready, m_vfReady[access.reg][component]);
-            }
+        case 0:
+            break;
+        case 1:
+            processVfRead(usage.vfRead[0]);
+            break;
+        case 2:
+            processVfRead(usage.vfRead[0]);
+            processVfRead(usage.vfRead[1]);
+            break;
+        default:
+            for (uint32_t index = 0; index < usage.vfReadCount; ++index)
+                processVfRead(usage.vfRead[index]);
+            break;
         }
         for (uint32_t reads = usage.viRead & 0xfffeu; reads != 0u; reads &= reads - 1u)
             ready = std::max(ready, m_viReady[std::countr_zero(reads)]);
@@ -1091,22 +1132,26 @@ function(drakengard_adapt_vu_pipeline_masks variable)
                     ready = std::max(ready, m_accReady[component]);
         }
     };
-    processUsage(decoded.upperUsage);
-    processUsage(decoded.lowerUsage);
-
-    if (decoded.lowerUsage.pipeline == PipelineFdiv && m_fdiv.valid)
-        ready = std::max(ready, m_fdiv.readyCycle);
-    if (decoded.lowerUsage.pipeline == PipelineEfu)
-        ready = std::max(ready, m_efuResourceReady);
-    if (decoded.lowerUsage.waitQ && m_fdiv.valid)
-        ready = std::max(ready, m_fdiv.readyCycle);
-    if (decoded.lowerUsage.waitP)
+    if ((decoded.readyFlags & 2u) != 0u)
     {
-        for (uint32_t slots = m_efuSlots; slots != 0u; slots &= slots - 1u)
-            ready = std::max(ready, m_efu[std::countr_zero(slots)].readyCycle);
+        processUsage(decoded.upperUsage);
+        processUsage(decoded.lowerUsage);
     }
-    if (decoded.lowerUsage.pipeline == PipelineXgkick && m_xgkick.active)
-        ready = std::max(ready, m_cycle + 1u);
+    const uint8_t waitFlags = decoded.upperUsage.waitFlags | decoded.lowerUsage.waitFlags;
+    if (waitFlags != 0u)
+    {
+        if ((waitFlags & 0x9u) != 0u && m_fdiv.valid)
+            ready = std::max(ready, m_fdiv.readyCycle);
+        if ((waitFlags & 0x2u) != 0u)
+            ready = std::max(ready, m_efuResourceReady);
+        if ((waitFlags & 0x10u) != 0u)
+        {
+            for (uint32_t slots = m_efuSlots; slots != 0u; slots &= slots - 1u)
+                ready = std::max(ready, m_efu[std::countr_zero(slots)].readyCycle);
+        }
+        if ((waitFlags & 0x4u) != 0u && m_xgkick.active)
+            ready = std::max(ready, m_cycle + 1u);
+    }
     return ready;
 }
 ${readySuffix}")
