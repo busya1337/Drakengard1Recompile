@@ -29,5 +29,6 @@ int main() {
             cpp = pathlib.Path(directory) / 'sample.cpp'
             exe = pathlib.Path(directory) / 'sample.exe'
             cpp.write_text(source, encoding='utf-8')
-            subprocess.run([compiler, '-std=c++20', str(cpp), '-o', str(exe)], check=True)
+            subprocess.run([compiler, '-std=c++20', '-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH',
+                            str(cpp), '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True)

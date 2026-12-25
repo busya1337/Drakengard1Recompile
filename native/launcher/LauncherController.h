@@ -58,6 +58,13 @@ class LauncherController : public QObject {
     Q_PROPERTY(int volume READ volume NOTIFY audioChanged)
     Q_PROPERTY(bool muted READ muted NOTIFY audioChanged)
     Q_PROPERTY(QString audioError READ audioError NOTIFY audioChanged)
+    Q_PROPERTY(double mouseSensitivity READ mouseSensitivity NOTIFY mouseChanged)
+    Q_PROPERTY(bool mouseInvertX READ mouseInvertX NOTIFY mouseChanged)
+    Q_PROPERTY(bool mouseInvertY READ mouseInvertY NOTIFY mouseChanged)
+    Q_PROPERTY(double mouseCenterRate READ mouseCenterRate NOTIFY mouseChanged)
+    Q_PROPERTY(QString mouseError READ mouseError NOTIFY mouseChanged)
+    Q_PROPERTY(bool testMenuEnabled READ testMenuEnabled NOTIFY debugSettingsChanged)
+    Q_PROPERTY(QString debugSettingsError READ debugSettingsError NOTIFY debugSettingsChanged)
     Q_PROPERTY(QString activeCardPath READ activeCardPath NOTIFY savesChanged)
     Q_PROPERTY(QString activeCardName READ activeCardName NOTIFY savesChanged)
     Q_PROPERTY(QString activeCardInfo READ activeCardInfo NOTIFY savesChanged)
@@ -112,6 +119,13 @@ public:
     int volume() const { return gameVolume; }
     bool muted() const { return gameVolume == 0; }
     QString audioError() const { return audioErrorText; }
+    double mouseSensitivity() const { return config.mouseSensitivity(); }
+    bool mouseInvertX() const { return config.mouseInvertX(); }
+    bool mouseInvertY() const { return config.mouseInvertY(); }
+    double mouseCenterRate() const { return config.mouseCenterRate(); }
+    QString mouseError() const { return mouseErrorText; }
+    bool testMenuEnabled() const { return config.testMenuEnabled(); }
+    QString debugSettingsError() const { return debugSettingsErrorText; }
     QString activeCardPath() const { return activeCard; }
     QString activeCardName() const;
     QString activeCardInfo() const { return cardInfoText; }
@@ -151,6 +165,8 @@ public:
     Q_INVOKABLE bool saveControls();
     Q_INVOKABLE void setVolume(int value);
     Q_INVOKABLE void setMuted(bool muted);
+    Q_INVOKABLE bool setMouseSettings(double sensitivity, bool invertX, bool invertY, double centerRate);
+    Q_INVOKABLE bool setTestMenuEnabled(bool enabled);
     Q_INVOKABLE void refreshSaves();
     Q_INVOKABLE bool setActiveCard(QString path);
     Q_INVOKABLE bool createNewCard();
@@ -177,6 +193,8 @@ signals:
     void controlsChanged();
     void gamepadRawChanged();
     void audioChanged();
+    void mouseChanged();
+    void debugSettingsChanged();
     void savesChanged();
     void buildChanged();
     void installedLauncherReady(const QString& program, const QString& directory);
@@ -214,6 +232,7 @@ private:
     bool captureActive = false;
     int gameVolume = 5, lastNonZeroVolume = 5;
     QString audioErrorText;
+    QString mouseErrorText, debugSettingsErrorText;
     ExpectedHashes expected;
     GameConfig config;
     bool validConfig = false, verifying = false, pending = false, isDirty = false;

@@ -7,6 +7,9 @@
 #include "host_pad_input.h"
 #include "host_audio_output.h"
 #include "DrakengardConfig.h"
+#include "ConfigManager.h"
+#include "test_menu.h"
+#include "direct_input.h"
 #include "runtime/ee_scheduler.h"
 #include "ee_write_watch.h"
 #include "reference_trace.h"
@@ -151,23 +154,20 @@ int main(int argc, char** argv) {
     const auto base = std::filesystem::absolute(argv[0]).parent_path();
     const auto configPath = base / "config" / "Drakengard.ini";
     drakengard::config::setActiveConfigPath(configPath);
-    configureHostPadControls(configPath.string());
     const bool iniMode = argc == 1;
+    drakengard::config::ConfigManager configManager;
     int volume = 0;
     std::filesystem::path elfPath;
     std::filesystem::path isoPath;
+    drakengard::config::DrakengardConfig config;
 
     if (iniMode) {
         std::string error;
-        if (!drakengard::config::ensureConfig(base, &error)) {
-            std::cerr << "Could not create unified configuration: " << error << '\n';
-            return 2;
-        }
-        drakengard::config::DrakengardConfig config;
-        if (!drakengard::config::loadConfig(base, &config, nullptr, &error)) {
+        if (!configManager.load(base, true, &error)) {
             std::cerr << "Could not load config/Drakengard.ini: " << error << '\n';
             return 2;
         }
+        config = configManager.snapshot();
         if (!drakengard::config::hasValidFirmwareShape(config)) {
             std::cerr << "Invalid or incomplete firmware entries in config/Drakengard.ini\n";
             return 2;
@@ -189,6 +189,8 @@ int main(int argc, char** argv) {
             }
         }
     } else if (argc == 2 || argc == 3) {
+        configManager.load(base, false);
+        config = configManager.snapshot();
         elfPath = argv[1];
         isoPath = argc == 3 ? std::filesystem::path(argv[2]) : PS2Runtime::getIoPaths().cdImage;
         if (isoPath.empty()) {
@@ -199,6 +201,15 @@ int main(int argc, char** argv) {
         std::cerr << "Native HLE runner takes ELF and optional ISO (no firmware/BIOS arguments)\n";
         return 2;
     }
+    configManager.addListener([](const drakengard::config::DrakengardConfig& cfg) {
+        drakengard::configureDirectInput({cfg.mouse.sensitivity, cfg.mouse.invertX,
+                                          cfg.mouse.invertY, cfg.mouse.centerRate});
+        applyHostPadControls(cfg.controls);
+    });
+    drakengard::configureDirectInput({config.mouse.sensitivity, config.mouse.invertX,
+                                      config.mouse.invertY, config.mouse.centerRate});
+    applyHostPadControls(config.controls);
+    drakengard::configureTestMenu(config.debug.testMenu, &configManager);
     setDefaultEnvironment(iniMode);
 
     try {
@@ -237,7 +248,9 @@ int main(int argc, char** argv) {
             [](PS2Runtime&, void*) {},
             [](PS2Runtime& rt, void* data) {
                 auto& state = *static_cast<Diagnostics*>(data);
+                drakengard::testMenuDrawOverlay();
                 pollVirtualPadInput();
+                pollDirectMouseCapture();
                 state.capture.observe(rt.gs());
                 drakengard::pollGsProductionMetrics();
                 auto& ticks = state.frames;
@@ -284,18 +297,21 @@ int main(int argc, char** argv) {
         drakengard::trace::checkpoint(2);
         try { runtime->run(); }
         catch (...) {
+            releaseDirectMouseCapture();
             drakengard::trace::checkpoint(6);
             drakengard::dumpEeWatchedWrites();
             try { diagnostics.capture.saveFinal(runtime->gs()); }
             catch (const std::exception& error) { std::cerr << "Final frame diagnostic failed: " << error.what() << '\n'; }
             throw;
         }
+        releaseDirectMouseCapture();
         drakengard::trace::checkpoint(7);
         drakengard::dumpEeWatchedWrites();
         diagnostics.capture.saveFinal(runtime->gs());
         std::cerr << "Diagnostic run ended; this is not a playable-port acceptance result\n";
         return 5;
     } catch (const std::exception& error) {
+        releaseDirectMouseCapture();
         std::cerr << "Native blocker: " << error.what() << '\n';
         return 6;
     }

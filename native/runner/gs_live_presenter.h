@@ -276,6 +276,7 @@ public:
     }
 
     void drawFpsOverlay() const {
+        if (liveFpsOverlayHidden().load(std::memory_order_relaxed)) return;
         DrawRectangle(12, 12, MeasureText(displayedFps.c_str(), 24) + 20, 44, Color{0, 0, 0, 170});
         DrawText(displayedFps.c_str(), 22, 22, 24, WHITE);
     }
@@ -292,12 +293,14 @@ public:
         const auto rate = presentRate.observe(GsPresentRate::Clock::now(), tickToCount);
         if (!rate) return;
         const auto fps = std::to_string(static_cast<unsigned>(*rate + 0.5));
+        liveFpsValue().store(static_cast<int>(*rate + 0.5), std::memory_order_relaxed);
         displayedFps = "FPS: " + fps;
         SetWindowTitle(("Drakengard PAL RU | " + fps + " FPS").c_str());
         std::cerr << "[pal-present] gs_fps=" << *rate << '\n';
     }
 
     void release() {
+        liveFpsValue().store(-1, std::memory_order_relaxed);
         GsVBlankStats capture;
         if (recording) {
             if (vif1Session) vif1WorkCapture.end(vif1Session);

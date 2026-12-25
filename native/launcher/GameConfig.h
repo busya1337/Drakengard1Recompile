@@ -17,6 +17,11 @@ public:
     int liveScale() const { return value.liveScale; }
     int windowWidth() const { return value.windowWidth; }
     int windowHeight() const { return value.windowHeight; }
+    double mouseSensitivity() const { return value.mouse.sensitivity; }
+    bool mouseInvertX() const { return value.mouse.invertX; }
+    bool mouseInvertY() const { return value.mouse.invertY; }
+    double mouseCenterRate() const { return value.mouse.centerRate; }
+    bool testMenuEnabled() const { return value.debug.testMenu; }
     QString activeCard() const;
     const drakengard::ControlSettings& controls() const { return value.controls; }
     const QByteArray& rawBytes() const { return originalBytes; }

@@ -80,9 +80,13 @@ private slots:
         QVERIFY(temp.isValid());
         qunsetenv("DRAKENGARD_DEBUG_TAB");
         launcher::LauncherController controller(temp.path(), {});
-#ifndef DRAKENGARD_CANARY_BUILD
+#if defined(DRAKENGARD_CANARY_BUILD) || defined(DRAKENGARD_DEBUG_BUILD)
+        QVERIFY(controller.debugTabVisible());
+#else
         QVERIFY(!controller.debugTabVisible());
 #endif
+        qputenv("DRAKENGARD_DEBUG_TAB", "0");
+        QVERIFY(!controller.debugTabVisible());
         qputenv("DRAKENGARD_DEBUG_TAB", "1");
         QVERIFY(controller.debugTabVisible());
         QVERIFY(writeFile(temp.filePath("logs/game.log"), "game output"));
