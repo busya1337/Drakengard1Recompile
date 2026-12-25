@@ -96,6 +96,7 @@ enum : uint8_t {
     VuPlanDelaysBranchVi = 1u << 3,
     VuPlanHasReserved = 1u << 4,
     VuPlanUpperSpecial = 1u << 5,
+    VuPlanFastLinear = 1u << 6,
 };
 
 constexpr VuUpperOpId vuUpperOpId(uint32_t upper) noexcept {
@@ -244,6 +245,12 @@ constexpr PairExecPlan makePairExecPlan(uint32_t lower, uint32_t upper, bool iBi
                 (plan.destMask & 2u) != 0u ? 2u : 3u;
     plan.flags |= (plan.lowerOpId >= VuLowerOpId::B && plan.lowerOpId <= VuLowerOpId::Ibgez)
                       ? VuPlanIsBranch : 0u;
+    if ((plan.flags & (VuPlanIBit | VuPlanHasShadow | VuPlanDelaysBranchVi |
+                       VuPlanHasReserved | VuPlanIsBranch)) == 0u &&
+        plan.upperOpId != VuUpperOpId::Fallback &&
+        plan.lowerOpId != VuLowerOpId::Fallback &&
+        plan.lowerOpId != VuLowerOpId::Xgkick)
+        plan.flags |= VuPlanFastLinear;
     return plan;
 }
 
@@ -255,7 +262,11 @@ static_assert(kVuExecPlanCheck.lowerOpId == VuLowerOpId::B &&
               kVuExecPlanCheck.imm == -1 && kVuExecPlanCheck.byteOffset == -8 &&
               kVuExecPlanCheck.writtenVi == 3u &&
               (kVuExecPlanCheck.flags & (VuPlanIBit | VuPlanIsBranch | VuPlanDelaysBranchVi)) ==
-                  (VuPlanIBit | VuPlanIsBranch | VuPlanDelaysBranchVi));
+                  (VuPlanIBit | VuPlanIsBranch | VuPlanDelaysBranchVi) &&
+              (kVuExecPlanCheck.flags & VuPlanFastLinear) == 0u);
+constexpr PairExecPlan kVuFastLinearPlanCheck =
+    makePairExecPlan(0u, 0x2FFu, false, false, false, false, 0u);
+static_assert((kVuFastLinearPlanCheck.flags & VuPlanFastLinear) != 0u);
 static_assert(vuLowerOpId(0x6Cu << 25) == VuLowerOpId::Xgkick);
 static_assert(vuLowerOpId((0x40u << 25) | 0x3Cu | (0x34u << 4)) == VuLowerOpId::LqiFull);
 static_assert(vuLowerOpId((0x40u << 25) | 0x3Du | (0x35u << 4)) == VuLowerOpId::SqiFull);

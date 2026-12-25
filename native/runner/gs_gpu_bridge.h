@@ -498,12 +498,13 @@ struct GpuBridge {
                 uint32_t size, const Lookup& lookup, const uint32_t* palette=nullptr) {
         std::lock_guard lock(queue);
         const drakengard::GsCpuPhaseScope cpuSubmit(drakengard::GsCpuPhase::BridgeSubmit);
-        const auto* pending = owner.load(std::memory_order_relaxed);
+        auto* pending = owner.load(std::memory_order_relaxed);
         if (pending && backend != pending) {
             drain("backend_switch");
             gpuDiscard();
             owner.store(nullptr, std::memory_order_release);
             gpuPublishGeneration.fetch_add(1, std::memory_order_relaxed);
+            pending = nullptr;
         }
         if (gpu_detail::ownershipProfileEnabled() && profileOwner != backend) {
             // A different backing cannot retain the previous mirror's pages.
@@ -514,7 +515,7 @@ struct GpuBridge {
             gpu_detail::ownershipProfile.hypotheticalDirty.reset();
             profileOwner=backend;
         }
-        if (owner.load(std::memory_order_relaxed) == nullptr) {
+        if (pending == nullptr) {
             if (auto* device = gpu_detail::gpuDeviceIfCreated())
                 device->invalidateStorage();
         }
@@ -531,7 +532,7 @@ struct GpuBridge {
         }
         gpuDraw(batch,vram,size,lookup,palette);
         ++submissions;
-        if (owner.load(std::memory_order_relaxed) != backend)
+        if (pending != backend)
             gpuPublishGeneration.fetch_add(1, std::memory_order_relaxed);
         owner.store(backend,std::memory_order_release);
     }
