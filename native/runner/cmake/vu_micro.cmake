@@ -52,6 +52,13 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     {]=]
         "micro VU instruction boundary commit")
     drakengard_replace_pinned(prepared
+        [=[        m_state.vf[0][0] = 0.0f;
+        m_state.vf[0][1] = 0.0f;
+        m_state.vf[0][2] = 0.0f;
+        m_state.vf[0][3] = 1.0f;
+]=]
+        "" "micro VU redundant per-pair VF0 reset")
+    drakengard_replace_pinned(prepared
         [=[        for (uint32_t reg = 1; reg < m_viReady.size(); ++reg)
         {
             if ((usage->viRead & (1u << reg)) != 0u)
@@ -204,6 +211,12 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
         }
         const DecodedInstructionPair &decoded = *decodedPtr;]=]
         "micro VU decoded-cache hot lookup")
+    drakengard_replace_pinned(next
+        "        uint64_t readyCycle = calculatePairReadyCycle(decoded);"
+        [=[        const bool dependenciesReady = m_cycle >= m_dataReadyHighWater &&
+                                      !m_fdiv.valid && m_efuSlots == 0u && !m_xgkick.active;
+        uint64_t readyCycle = dependenciesReady ? m_cycle : calculatePairReadyCycle(decoded);]=]
+        "micro VU no-pending-dependency fast path")
     drakengard_replace_pinned(next
         [=[        for (uint32_t index = 0; index < usage->vfReadCount; ++index)
         {

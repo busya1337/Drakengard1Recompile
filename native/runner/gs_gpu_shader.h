@@ -340,27 +340,68 @@ int wrapCoord(int x,int n,int mode,int lo,int hi){
     if(mode==2)return clamp(x,lo,max(lo,hi));
     return (x&lo)|hi;
 }
-ivec4 texel(uint b,ivec2 t){
-    t.x=wrapCoord(t.x,K(b,15),K(b,17)&3,K(b,18),K(b,19));
-    t.y=wrapCoord(t.y,K(b,16),(K(b,17)>>2)&3,K(b,20),K(b,21));
-    int p=K(b,14);
-    uint v=readAt(p,addr(p,D(b,12),K(b,13),t));
-    if(p>=16&&p<48)return rgba(D(b,64+int(v&255u)));
-    ivec4 a=narrow(p)?expand16(v):rgba(v);
-    if(p==1||p==2||p==10)a.w=a.w!=0?K(b,23):(K(b,24)!=0&&all(equal(a.xyz,ivec3(0)))?0:K(b,22));
+void depthAdd(inout vec2 acc,float x){
+    float s=acc.x+x,v=s-acc.x,e=(acc.x-(s-v))+(x-v);
+    float t=acc.y+e,u=t-acc.y,f=(acc.y-(t-u))+(e-u);
+    float h=s+t,z=h-s,l=(s-(h-z))+(t-z)+f;
+    float n=h+l;
+    acc=vec2(n,l-(n-h));
+}
+void depthProduct(inout vec2 acc,uint d,float w){
+    float hi=float(d>>16u)*65536.0,lo=float(d&65535u);
+    float p=hi*w;
+    depthAdd(acc,p);depthAdd(acc,fma(hi,w,-p));
+    p=lo*w;
+    depthAdd(acc,p);depthAdd(acc,fma(lo,w,-p));
+}
+uint roundedDepth(uint d0,uint d1,uint d2,vec3 w){
+    vec2 acc=vec2(0.0);
+    depthProduct(acc,d0,w.x);depthProduct(acc,d1,w.y);depthProduct(acc,d2,w.z);
+    depthAdd(acc,0.5);
+    if(acc.x<0.0||(acc.x==0.0&&acc.y<0.0))return 0u;
+    const float depthMax=4294967040.0;
+    if(acc.x>depthMax||(acc.x==depthMax&&acc.y>0.0))return 4294967040u;
+    float high=floor(acc.x/65536.0)*65536.0;
+    float low=(acc.x-high)+acc.y;
+    if(low<0.0){high-=65536.0;low+=65536.0;}
+    else if(low>=65536.0){high+=65536.0;low-=65536.0;}
+    return uint(high)+uint(floor(low));
+}
+struct TextureConfig{
+    uint command;int psm;uint base;int bw,width,height,modeU,modeV,minU,maxU,minV,maxV;
+    int texa0,texa1,texa2;bool palette,narrowFormat,linear;
+};
+TextureConfig loadTexture(uint b){
+    TextureConfig c;
+    int textureFlags=K(b,17);
+    c.command=b;c.psm=K(b,14);c.base=D(b,12);c.bw=K(b,13);
+    c.width=K(b,15);c.height=K(b,16);
+    c.modeU=textureFlags&3;c.modeV=(textureFlags>>2)&3;
+    c.minU=K(b,18);c.maxU=K(b,19);c.minV=K(b,20);c.maxV=K(b,21);
+    c.texa0=K(b,24);c.texa1=K(b,23);c.texa2=K(b,22);
+    c.palette=c.psm>=16&&c.psm<48;
+    c.narrowFormat=narrow(c.psm);c.linear=K(b,25)!=0;
+    return c;
+}
+ivec4 textureTexel(TextureConfig c,ivec2 t){
+    t.x=wrapCoord(t.x,c.width,c.modeU,c.minU,c.maxU);
+    t.y=wrapCoord(t.y,c.height,c.modeV,c.minV,c.maxV);
+    uint v=readAt(c.psm,addr(c.psm,c.base,c.bw,t));
+    if(c.palette)return rgba(D(c.command,64+int(v&255u)));
+    ivec4 a=c.narrowFormat?expand16(v):rgba(v);
+    if(c.psm==1||c.psm==2||c.psm==10)
+        a.w=a.w!=0?c.texa1:(c.texa0!=0&&all(equal(a.xyz,ivec3(0)))?0:c.texa2);
     return a;
 }
-ivec4 filtered(uint b,vec2 uv){
-    if(K(b,25)==0)return texel(b,ivec2(uv));
+ivec4 sampleTexture(TextureConfig c,vec2 uv){
+    if(!c.linear)return textureTexel(c,ivec2(uv));
     vec2 p=uv-0.5;
     ivec2 i=ivec2(floor(p));
     vec2 d=fract(p);
-    return ivec4(mix(mix(vec4(texel(b,i)),vec4(texel(b,i+ivec2(1,0))),d.x),
-                     mix(vec4(texel(b,i+ivec2(0,1))),vec4(texel(b,i+ivec2(1,1))),d.x),d.y)+0.5);
+    return ivec4(mix(mix(vec4(textureTexel(c,i)),vec4(textureTexel(c,i+ivec2(1,0))),d.x),
+                     mix(vec4(textureTexel(c,i+ivec2(0,1))),vec4(textureTexel(c,i+ivec2(1,1))),d.x),d.y)+0.5);
 }
-ivec4 combineTexture(uint b,ivec4 col,ivec4 s){
-    int mode=K(b,28)&3;
-    bool tcc=(K(b,28)&4)!=0;
+ivec4 combineTexture(ivec4 col,ivec4 s,int mode,bool tcc){
     ivec4 outc=s;
     if(mode==0){
         outc.rgb=clamp((s.rgb*col.rgb)>>7,0,255);
@@ -410,9 +451,7 @@ void main(){
         w.y=(((v2.y-a.y)*(p.x-v2.x)+(a.x-v2.x)*(p.y-v2.y))*winding)*invAbsDenom;
         w.z=1.0-w.x-w.y;
         if(any(lessThan(w,vec3(-0.0001))))continue;
-        uint z=uint(clamp(double(D(b,34))*double(w.x)+double(D(b,42))*double(w.y)+
-                          double(D(b,50))*double(w.z)+double(0.5),
-                          double(0.0),double(4294967040.0)));
+        uint z=roundedDepth(D(b,34),D(b,42),D(b,50),w);
         int test=K(b,8),zt=(test>>17)&3;
         if(zt==0)continue;
         if(zt==2||zt==3){
@@ -434,7 +473,7 @@ void main(){
         if((flags&1)!=0){
             vec3 q=stq(b,32)*w.x+stq(b,40)*w.y+stq(b,48)*w.z;
             float qq=abs(q.z)>1e-8?q.z:1.0;
-            col=combineTexture(b,col,filtered(b,q.xy/qq));
+            col=combineTexture(col,sampleTexture(loadTexture(b),q.xy/qq),K(b,28)&3,(K(b,28)&4)!=0);
         }
         if((flags&64)!=0){
             int fog=clamp(int(dot(w,vec3(D(b,39),D(b,47),D(b,55)))),0,255);
@@ -517,23 +556,54 @@ int wrapCoord(int x,int n,int mode,int lo,int hi){
     if(mode==2)return clamp(x,lo,max(lo,hi));
     return (x&lo)|hi;
 }
-ivec4 texel(uint b,ivec2 t){
-    t.x=wrapCoord(t.x,K(b,15),K(b,17)&3,K(b,18),K(b,19));
-    t.y=wrapCoord(t.y,K(b,16),(K(b,17)>>2)&3,K(b,20),K(b,21));
-    int p=K(b,14);
-    uint v=readAt(p,addr(p,D(b,12),K(b,13),t));
-    if(p>=16&&p<48)return rgba(D(b,64+int(v&255u)));
-    ivec4 a=narrow(p)?expand16(v):rgba(v);
-    if(p==1||p==2||p==10)a.w=a.w!=0?K(b,23):(K(b,24)!=0&&all(equal(a.xyz,ivec3(0)))?0:K(b,22));
+void depthAdd(inout vec2 acc,float x){
+    float s=acc.x+x,v=s-acc.x,e=(acc.x-(s-v))+(x-v);
+    float t=acc.y+e,u=t-acc.y,f=(acc.y-(t-u))+(e-u);
+    float h=s+t,z=h-s,l=(s-(h-z))+(t-z)+f;
+    float n=h+l;
+    acc=vec2(n,l-(n-h));
+}
+void depthProduct(inout vec2 acc,uint d,float w){
+    float hi=float(d>>16u)*65536.0,lo=float(d&65535u);
+    float p=hi*w;
+    depthAdd(acc,p);depthAdd(acc,fma(hi,w,-p));
+    p=lo*w;
+    depthAdd(acc,p);depthAdd(acc,fma(lo,w,-p));
+}
+uint roundedDepth(uint d0,uint d1,uint d2,vec3 w){
+    vec2 acc=vec2(0.0);
+    depthProduct(acc,d0,w.x);depthProduct(acc,d1,w.y);depthProduct(acc,d2,w.z);
+    depthAdd(acc,0.5);
+    if(acc.x<0.0||(acc.x==0.0&&acc.y<0.0))return 0u;
+    const float depthMax=4294967040.0;
+    if(acc.x>depthMax||(acc.x==depthMax&&acc.y>0.0))return 4294967040u;
+    float high=floor(acc.x/65536.0)*65536.0;
+    float low=(acc.x-high)+acc.y;
+    if(low<0.0){high-=65536.0;low+=65536.0;}
+    else if(low>=65536.0){high+=65536.0;low-=65536.0;}
+    return uint(high)+uint(floor(low));
+}
+struct TextureConfig{
+    uint command;int psm;uint base;int bw,width,height,modeU,modeV,minU,maxU,minV,maxV;
+    int texa0,texa1,texa2;bool palette,narrowFormat,linear;
+};
+ivec4 textureTexel(TextureConfig c,ivec2 t){
+    t.x=wrapCoord(t.x,c.width,c.modeU,c.minU,c.maxU);
+    t.y=wrapCoord(t.y,c.height,c.modeV,c.minV,c.maxV);
+    uint v=readAt(c.psm,addr(c.psm,c.base,c.bw,t));
+    if(c.palette)return rgba(D(c.command,64+int(v&255u)));
+    ivec4 a=c.narrowFormat?expand16(v):rgba(v);
+    if(c.psm==1||c.psm==2||c.psm==10)
+        a.w=a.w!=0?c.texa1:(c.texa0!=0&&all(equal(a.xyz,ivec3(0)))?0:c.texa2);
     return a;
 }
-ivec4 filtered(uint b,vec2 uv){
-    if(K(b,25)==0)return texel(b,ivec2(uv));
+ivec4 sampleTexture(TextureConfig c,vec2 uv){
+    if(!c.linear)return textureTexel(c,ivec2(uv));
     vec2 p=uv-0.5;
     ivec2 i=ivec2(floor(p));
     vec2 d=fract(p);
-    return ivec4(mix(mix(vec4(texel(b,i)),vec4(texel(b,i+ivec2(1,0))),d.x),
-                     mix(vec4(texel(b,i+ivec2(0,1))),vec4(texel(b,i+ivec2(1,1))),d.x),d.y)+0.5);
+    return ivec4(mix(mix(vec4(textureTexel(c,i)),vec4(textureTexel(c,i+ivec2(1,0))),d.x),
+                     mix(vec4(textureTexel(c,i+ivec2(0,1))),vec4(textureTexel(c,i+ivec2(1,1))),d.x),d.y)+0.5);
 }
 bool passTest(int a,int b,int test){
     if(test<2)return test==1;
@@ -542,9 +612,7 @@ bool passTest(int a,int b,int test){
     return test==6?a>b:a!=b;
 }
 int pickRGB(int sel,int src,int dst){return sel==0?src:sel==1?dst:0;}
-ivec4 combineTexture(uint b,ivec4 col,ivec4 s){
-    int mode=K(b,28)&3;
-    bool tcc=(K(b,28)&4)!=0;
+ivec4 combineTexture(ivec4 col,ivec4 s,int mode,bool tcc){
     ivec4 outc=s;
     if(mode==0){
         outc.rgb=clamp((s.rgb*col.rgb)>>7,0,255);
@@ -565,10 +633,9 @@ uint framebufferRGBA(int fp,uint rawColor){
     if(fp==1)return (rawColor&0x00ffffffu)|0x80000000u;
     return rawColor;
 }
-ivec3 blendRGB(uint b,ivec4 src,ivec4 dst){
-    int alphaReg=K(b,9);
+ivec3 blendRGB(ivec4 src,ivec4 dst,int alphaReg,int alphaFix,bool clampResult){
     int asel=alphaReg&3,bsel=(alphaReg>>2)&3,csel=(alphaReg>>4)&3,dsel=(alphaReg>>6)&3;
-    int cAlpha=csel==0?src.a:csel==1?dst.a:K(b,10);
+    int cAlpha=csel==0?src.a:csel==1?dst.a:alphaFix;
     ivec3 blended;
     if((alphaReg&255)==0x44)blended=(((src.rgb-dst.rgb)*src.a)>>7)+dst.rgb;
     else{
@@ -577,13 +644,19 @@ ivec3 blendRGB(uint b,ivec4 src,ivec4 dst){
         ivec3 dv=ivec3(pickRGB(dsel,src.r,dst.r),pickRGB(dsel,src.g,dst.g),pickRGB(dsel,src.b,dst.b));
         blended=((av-bv)*cAlpha>>7)+dv;
     }
-    return (K(b,26)&8)!=0?clamp(blended,0,255):(blended&255);
+    return clampResult?clamp(blended,0,255):(blended&255);
 }
-void localWritePixel(uint b,ivec4 src,uint z,int fp,int zp,uint colorAddr,uint depthAddr,
+void localWritePixel(ivec4 src,uint z,int fog,int fp,int zp,uint colorAddr,uint depthAddr,
+                     int flags,int test,int alphaReg,int alphaFix,bool clampBlend,
+                     bool depthWrite,ivec3 fogColor,
                      inout uint rawColor,inout uint rawDepth,
                      inout bool colorLoaded,inout bool depthLoaded,
                      inout bool touchedColor,inout bool touchedDepth){
-    int test=K(b,8),fail=0;
+    int fail=0;
+    if((flags&64)!=0){
+        int f=clamp(fog,0,255),inverseFog=255-f;
+        src.rgb=((src.rgb*f)>>8)+((fogColor*inverseFog)>>8);
+    }
     bool pass=(test&1)==0||passTest(src.a,(test>>4)&255,(test>>1)&7);
     bool writeRgb=true,writeAlpha=true,writeDepth=true;
     if(!pass){
@@ -595,7 +668,6 @@ void localWritePixel(uint b,ivec4 src,uint z,int fp,int zp,uint colorAddr,uint d
     }
     bool preserveDestinationAlpha=writeRgb&&!writeAlpha&&fp==0;
     if(writeRgb||writeAlpha){
-        int flags=K(b,26);
         if((flags&2)!=0){
             if(!colorLoaded&&!touchedColor){
                 uint v=mem[colorAddr>>5];
@@ -603,7 +675,7 @@ void localWritePixel(uint b,ivec4 src,uint z,int fp,int zp,uint colorAddr,uint d
                 colorLoaded=true;
             }
             ivec4 dst=rgba(framebufferRGBA(fp,rawColor));
-            if(!((flags&4)!=0&&(src.a&128)==0))src.rgb=blendRGB(b,src,dst);
+            if(!((flags&4)!=0&&(src.a&128)==0))src.rgb=blendRGB(src,dst,alphaReg,alphaFix,clampBlend);
         }
         if(writeAlpha&&(flags&16)!=0&&fp!=1)src.a|=128;
         uint pixel=packColor(clamp(src,0,255));
@@ -616,7 +688,7 @@ void localWritePixel(uint b,ivec4 src,uint z,int fp,int zp,uint colorAddr,uint d
         rawColor=(fp==2||fp==10)?(pixel&65535u):pixel;
         touchedColor=true;colorLoaded=true;
     }
-    if(writeDepth&&D(b,11)==0u){
+    if(writeDepth&&depthWrite){
         rawDepth=(zp==50||zp==58)?(z&65535u):(zp==49?(z&0x00ffffffu):z);
         touchedDepth=true;depthLoaded=true;
     }
@@ -655,8 +727,21 @@ void main(){
         w.y=(((v2.y-a.y)*(p.x-v2.x)+(a.x-v2.x)*(p.y-v2.y))*winding)*invAbsDenom;
         w.z=1.0-w.x-w.y;
         if(any(lessThan(w,vec3(-0.0001))))continue;
-        double depth=double(D(b,34))*double(w.x)+double(D(b,42))*double(w.y)+double(D(b,50))*double(w.z);
-        uint z=uint(clamp(depth+double(0.5),double(0.0),double(4294967040.0)));
+        int flags=K(b,26);
+        ivec4 col;
+        if((flags&32)!=0)
+            col=clamp(ivec4(vec4(rgba(D(b,35)))*w.x+vec4(rgba(D(b,43)))*w.y+
+                            vec4(rgba(D(b,51)))*w.z),0,255);
+        else col=rgba(D(b,51));
+        int fog=0;
+        if((flags&64)!=0)fog=clamp(int(dot(w,vec3(D(b,39),D(b,47),D(b,55)))),0,255);
+        vec2 uv=vec2(0.0);
+        if((flags&1)!=0){
+            vec3 q=stq(b,32)*w.x+stq(b,40)*w.y+stq(b,48)*w.z;
+            float qq=abs(q.z)>1e-8?q.z:1.0;
+            uv=q.xy/qq;
+        }
+        uint z=roundedDepth(D(b,34),D(b,42),D(b,50),w);
         int test=K(b,8),zt=(test>>17)&3;
         if(zt==0)continue;
         if(zt==2||zt==3){
@@ -668,23 +753,26 @@ void main(){
             }
             if((zt==2&&z<rawDepth)||(zt==3&&z<=rawDepth))continue;
         }
-        int flags=K(b,26);
-        ivec4 col;
-        if((flags&32)!=0)
-            col=clamp(ivec4(vec4(rgba(D(b,35)))*w.x+vec4(rgba(D(b,43)))*w.y+
-                            vec4(rgba(D(b,51)))*w.z),0,255);
-        else col=rgba(D(b,51));
+        TextureConfig texCfg;
+        int textureMode=0;bool textureTcc=false;
         if((flags&1)!=0){
-            vec3 q=stq(b,32)*w.x+stq(b,40)*w.y+stq(b,48)*w.z;
-            float qq=abs(q.z)>1e-8?q.z:1.0;
-            col=combineTexture(b,col,filtered(b,q.xy/qq));
+            int textureFlags=K(b,17),textureReg=K(b,28);
+            texCfg.command=b;texCfg.psm=K(b,14);texCfg.base=D(b,12);texCfg.bw=K(b,13);
+            texCfg.width=K(b,15);texCfg.height=K(b,16);
+            texCfg.modeU=textureFlags&3;texCfg.modeV=(textureFlags>>2)&3;
+            texCfg.minU=K(b,18);texCfg.maxU=K(b,19);texCfg.minV=K(b,20);texCfg.maxV=K(b,21);
+            texCfg.texa0=K(b,24);texCfg.texa1=K(b,23);texCfg.texa2=K(b,22);
+            texCfg.palette=texCfg.psm>=16&&texCfg.psm<48;
+            texCfg.narrowFormat=narrow(texCfg.psm);texCfg.linear=K(b,25)!=0;
+            textureMode=textureReg&3;textureTcc=(textureReg&4)!=0;
         }
-        if((flags&64)!=0){
-            int fog=clamp(int(dot(w,vec3(D(b,39),D(b,47),D(b,55)))),0,255);
-            ivec3 fogColor=rgba(D(b,29)).rgb;
-            col.rgb=((col.rgb*fog)>>8)+(fogColor*(255-fog)>>8);
-        }
-        localWritePixel(b,col,z,fp,zp,colorAddr,depthAddr,rawColor,rawDepth,
+        uint depthMask=D(b,11);
+        int alphaReg=(flags&2)!=0?K(b,9):0,alphaFix=(flags&2)!=0?K(b,10):0;
+        bool clampBlend=(flags&8)!=0,depthWrite=depthMask==0u;
+        ivec3 fogColor=(flags&64)!=0?rgba(D(b,29)).rgb:ivec3(0);
+        if((flags&1)!=0)col=combineTexture(col,sampleTexture(texCfg,uv),textureMode,textureTcc);
+        localWritePixel(col,z,fog,fp,zp,colorAddr,depthAddr,flags,test,alphaReg,alphaFix,clampBlend,
+                        depthWrite,fogColor,rawColor,rawDepth,
                         colorLoaded,depthLoaded,touchedColor,touchedDepth);
     }
     if(touchedColor){
@@ -752,23 +840,39 @@ int wrapCoord(int x,int n,int mode,int lo,int hi){
     if(mode==2)return clamp(x,lo,max(lo,hi));
     return (x&lo)|hi;
 }
-ivec4 texel(uint b,ivec2 t){
-    t.x=wrapCoord(t.x,K(b,15),K(b,17)&3,K(b,18),K(b,19));
-    t.y=wrapCoord(t.y,K(b,16),(K(b,17)>>2)&3,K(b,20),K(b,21));
-    int p=K(b,14);
-    uint v=readAt(p,addr(p,D(b,12),K(b,13),t));
-    if(p>=16&&p<48)return rgba(D(b,64+int(v&255u)));
-    ivec4 a=narrow(p)?expand16(v):rgba(v);
-    if(p==1||p==2||p==10)a.w=a.w!=0?K(b,23):(K(b,24)!=0&&all(equal(a.xyz,ivec3(0)))?0:K(b,22));
+struct TextureConfig{
+    uint command;int psm;uint base;int bw,width,height,modeU,modeV,minU,maxU,minV,maxV;
+    int texa0,texa1,texa2;bool palette,narrowFormat,linear;
+};
+TextureConfig loadTexture(uint b){
+    TextureConfig c;
+    int textureFlags=K(b,17);
+    c.command=b;c.psm=K(b,14);c.base=D(b,12);c.bw=K(b,13);
+    c.width=K(b,15);c.height=K(b,16);
+    c.modeU=textureFlags&3;c.modeV=(textureFlags>>2)&3;
+    c.minU=K(b,18);c.maxU=K(b,19);c.minV=K(b,20);c.maxV=K(b,21);
+    c.texa0=K(b,24);c.texa1=K(b,23);c.texa2=K(b,22);
+    c.palette=c.psm>=16&&c.psm<48;
+    c.narrowFormat=narrow(c.psm);c.linear=K(b,25)!=0;
+    return c;
+}
+ivec4 textureTexel(TextureConfig c,ivec2 t){
+    t.x=wrapCoord(t.x,c.width,c.modeU,c.minU,c.maxU);
+    t.y=wrapCoord(t.y,c.height,c.modeV,c.minV,c.maxV);
+    uint v=readAt(c.psm,addr(c.psm,c.base,c.bw,t));
+    if(c.palette)return rgba(D(c.command,64+int(v&255u)));
+    ivec4 a=c.narrowFormat?expand16(v):rgba(v);
+    if(c.psm==1||c.psm==2||c.psm==10)
+        a.w=a.w!=0?c.texa1:(c.texa0!=0&&all(equal(a.xyz,ivec3(0)))?0:c.texa2);
     return a;
 }
-ivec4 filtered(uint b,vec2 uv){
-    if(K(b,25)==0)return texel(b,ivec2(uv));
+ivec4 sampleTexture(TextureConfig c,vec2 uv){
+    if(!c.linear)return textureTexel(c,ivec2(uv));
     vec2 p=uv-0.5;
     ivec2 i=ivec2(floor(p));
     vec2 d=fract(p);
-    return ivec4(mix(mix(vec4(texel(b,i)),vec4(texel(b,i+ivec2(1,0))),d.x),
-                     mix(vec4(texel(b,i+ivec2(0,1))),vec4(texel(b,i+ivec2(1,1))),d.x),d.y)+0.5);
+    return ivec4(mix(mix(vec4(textureTexel(c,i)),vec4(textureTexel(c,i+ivec2(1,0))),d.x),
+                     mix(vec4(textureTexel(c,i+ivec2(0,1))),vec4(textureTexel(c,i+ivec2(1,1))),d.x),d.y)+0.5);
 }
 bool passTest(int a,int b,int test){
     if(test<2)return test==1;
@@ -777,9 +881,7 @@ bool passTest(int a,int b,int test){
     return test==6?a>b:a!=b;
 }
 int pickRGB(int sel,int src,int dst){return sel==0?src:sel==1?dst:0;}
-ivec4 combineTexture(uint b,ivec4 col,ivec4 s){
-    int mode=K(b,28)&3;
-    bool tcc=(K(b,28)&4)!=0;
+ivec4 combineTexture(ivec4 col,ivec4 s,int mode,bool tcc){
     ivec4 outc=s;
     if(mode==0){
         outc.rgb=clamp((s.rgb*col.rgb)>>7,0,255);
@@ -898,7 +1000,7 @@ void main(){
         }
         int flags=K(b,26);
         ivec4 col=rgba(D(b,43));
-        if((flags&1)!=0)col=combineTexture(b,col,filtered(b,uv));
+        if((flags&1)!=0)col=combineTexture(col,sampleTexture(loadTexture(b),uv),K(b,28)&3,(K(b,28)&4)!=0);
         if((flags&64)!=0){
             int fog=clamp(int(D(b,47)),0,255);
             ivec3 fogColor=rgba(D(b,29)).rgb;
