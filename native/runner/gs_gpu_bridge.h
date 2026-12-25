@@ -14,6 +14,7 @@ namespace drakengard {
 struct GpuBridge {
     std::mutex queue;
     std::atomic<const void*> owner{};
+    std::atomic<uint64_t> gpuPublishGeneration{};
     const void* profileOwner{}; // Diagnostic lifetime only, protected by queue.
     uint64_t submissions{}, barriers{}, uploadDeferred{}, uploadConflicts;
     std::map<std::string_view, uint64_t> barrierReasons;
@@ -124,10 +125,14 @@ struct GpuBridge {
     };
 
     void flushPending() { gpuFlush(); }
+    uint64_t publishGeneration() const noexcept {
+        return gpuPublishGeneration.load(std::memory_order_relaxed);
+    }
     void publishPages(const std::bitset<512>& pages) {
         auto* device = gpu_detail::gpuDeviceIfCreated();
         if (!device || !gpu_detail::vram || (device->gpuNewer & pages).none()) return;
         runGpuTask([&]{ device->publish(pages, gpu_detail::vram); });
+        gpuPublishGeneration.fetch_add(1, std::memory_order_relaxed);
     }
     void publishColorPages() {
         auto* device = gpu_detail::gpuDeviceIfCreated();
@@ -135,6 +140,7 @@ struct GpuBridge {
         const auto pages = device->gpuNewerColor;
         if ((device->gpuNewer & pages).none()) return;
         runGpuTask([&]{ device->publish(pages, gpu_detail::vram); });
+        gpuPublishGeneration.fetch_add(1, std::memory_order_relaxed);
     }
     void publishAllPages() {
         std::bitset<512> all;
@@ -152,6 +158,7 @@ struct GpuBridge {
         if (owner.load(std::memory_order_relaxed) == backend) {
             gpuDiscard();
             owner.store(nullptr,std::memory_order_release);
+            gpuPublishGeneration.fetch_add(1, std::memory_order_relaxed);
         }
         if (gpu_detail::ownershipProfileEnabled() && profileOwner == backend) {
             std::bitset<512> all; all.set();
@@ -328,12 +335,12 @@ struct GpuBridge {
     // LoadClutUnlocked reads the palette from GS memory. Publish queued draws
     // only when they can have written any of its source pages.
     template<class Tex, class Clut>
-    void beforeClut(const void* backend, const Tex& tex, const Clut& clut) {
+    bool beforeClut(const void* backend, const Tex& tex, const Clut& clut) {
         if (owner.load(std::memory_order_acquire) != backend &&
-            !gpu_detail::ownershipProfileEnabled()) return;
+            !gpu_detail::ownershipProfileEnabled()) return false;
         std::lock_guard lock(queue);
         if (owner.load(std::memory_order_relaxed) != backend &&
-            (!gpu_detail::ownershipProfileEnabled() || profileOwner != backend)) return;
+            (!gpu_detail::ownershipProfileEnabled() || profileOwner != backend)) return false;
         gpu_detail::Footprint source;
         if (tex.csm == 0)
             source.rectangle(tex.cbp, 1, tex.cpsm, 0, 0, 15, 15);
@@ -344,14 +351,19 @@ struct GpuBridge {
             source.rectangle(tex.cbp, std::max(uint32_t(clut.cbw), 1u), tex.cpsm,
                              x, y, x + 255u, y);
         }
+        bool changed = false;
         if (owner.load(std::memory_order_relaxed) == backend &&
             (source.bits & gpu_detail::pendingWriteFootprint.bits).any()) {
             flushPending();
+            changed = true;
         }
+        const auto generationBeforePublish = publishGeneration();
         if (owner.load(std::memory_order_relaxed) == backend)
             publishPages(source.bits);
+        changed = changed || publishGeneration() != generationBeforePublish;
         if (gpu_detail::ownershipProfileEnabled() && profileOwner == backend)
             gpu_detail::ownershipProfile.cpuAccess(source.bits,false);
+        return changed;
     }
     // Host uploads can pass queued commands when they do not overlap pending writes.
     void beforeUpload(const void* backend, uint32_t base, uint32_t bw, uint32_t psm,
@@ -443,6 +455,7 @@ struct GpuBridge {
         flushPending();
         if (auto* device = gpu_detail::gpuDeviceIfCreated())
             device->invalidateStorage();
+        gpuPublishGeneration.fetch_add(1, std::memory_order_relaxed);
         pendingUpload.bits.reset();
         pendingUploadBackend=nullptr;
         gpu_detail::vram=nullptr;
@@ -456,6 +469,7 @@ struct GpuBridge {
             drain("backend_switch");
             gpuDiscard();
             owner.store(nullptr, std::memory_order_release);
+            gpuPublishGeneration.fetch_add(1, std::memory_order_relaxed);
         }
         if (gpu_detail::ownershipProfileEnabled() && profileOwner != backend) {
             // A different backing cannot retain the previous mirror's pages.
@@ -475,6 +489,7 @@ struct GpuBridge {
             if (auto* device = gpu_detail::gpuDeviceIfCreated())
                 device->invalidateStorage();
             gpu_detail::vram=vram;
+            gpuPublishGeneration.fetch_add(1, std::memory_order_relaxed);
         }
         auto* device=gpu_detail::gpuDeviceIfCreated();
         if (!device || !device->storageReady) {
@@ -482,6 +497,8 @@ struct GpuBridge {
         }
         gpuDraw(batch,vram,size,lookup);
         ++submissions;
+        if (owner.load(std::memory_order_relaxed) != backend)
+            gpuPublishGeneration.fetch_add(1, std::memory_order_relaxed);
         owner.store(backend,std::memory_order_release);
     }
 };

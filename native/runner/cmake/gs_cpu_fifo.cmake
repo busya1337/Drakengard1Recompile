@@ -18,6 +18,10 @@ function(drakengard_fifo_declaration variable header)
     std::atomic<uint64_t> m_lastTinyTicket{};
     mutable uint64_t m_confirmedTinyTicket{};
     bool m_tinyExpectingImage{};
+    uint64_t m_vramWriteGeneration{};
+    std::array<uint32_t, 9> m_clutCacheKey{};
+    uint64_t m_clutCacheVramGeneration{}, m_clutCacheGpuGeneration{};
+    bool m_clutCacheValid{};
     drakengard::GsFifoTransferView HistoryAtIssue() const noexcept;
     void PublishTransferAtIssue(uint64_t,drakengard::GsFifoTransferView);
     void ConfirmTinyTransfers() const;

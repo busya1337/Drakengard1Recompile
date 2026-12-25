@@ -186,6 +186,33 @@ function(drakengard_gpu_raster variable)
         string(REPLACE "    drakengard::gpuBridge.barrier(this);\n" "" body "${body}")
         if(method STREQUAL "LoadClutImmediate")
             string(REPLACE "    LoadClutUnlocked(" "    drakengard::gpuBridge.beforeClut(this, tex0, texclut);\n    LoadClutUnlocked(" body "${body}")
+            if(NOT body MATCHES "m_clutCacheVramGeneration")
+                string(REPLACE [=[    drakengard::gpuBridge.beforeClut(this, tex0, texclut);
+    LoadClutUnlocked(tex0, texclut);
+    drakengard::gsSnapshotCache.onClutLoad(this, m_clut);]=] [=[    const bool clutSourceChanged = drakengard::gpuBridge.beforeClut(this, tex0, texclut);
+    const std::array<uint32_t, 9> clutKey{tex0.psm, tex0.cpsm, tex0.csm, tex0.csa, tex0.cbp,
+                                          tex0.cld, texclut.cbw, texclut.cou, texclut.cov};
+    const bool clutCacheEligible = drakengard::useGpuRaster() &&
+        !drakengard::gsFrameReplayCapture.active() && !drakengard::GsTextureSnapshotScope::active &&
+        !drakengard::gsFragmentProbe && !drakengard::caimVifTrace.capturesCurrentGifDraw() &&
+        !drakengard::gsMetricPath();
+    const bool clutCacheHit = clutCacheEligible && !clutSourceChanged && m_clutCacheValid &&
+        m_clutCacheKey == clutKey && m_clutCacheVramGeneration == m_vramWriteGeneration &&
+        m_clutCacheGpuGeneration == drakengard::gpuBridge.publishGeneration();
+    if (!clutCacheHit) {
+        LoadClutUnlocked(tex0, texclut);
+        if (clutCacheEligible) {
+            m_clutCacheKey = clutKey;
+            m_clutCacheVramGeneration = m_vramWriteGeneration;
+            m_clutCacheGpuGeneration = drakengard::gpuBridge.publishGeneration();
+            m_clutCacheValid = true;
+        }
+    }
+    drakengard::gsSnapshotCache.onClutLoad(this, m_clut);]=] body "${body}")
+            endif()
+            if(NOT body MATCHES "m_clutCacheVramGeneration")
+                message(FATAL_ERROR "Pinned GS CLUT cache insertion point changed")
+            endif()
         endif()
         string(SUBSTRING "${src}" 0 ${begin} prefix)
         math(EXPR end "${begin} + ${finish}")
