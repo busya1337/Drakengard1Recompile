@@ -429,6 +429,19 @@ template<class Signature> auto load(const char* name) {
         };
         Pages download;
         download.bits=pages&gpuNewer;
+        static bool noPublish=[] {
+            const char* v=std::getenv("DRAKENGARD_GS_GPU_TEST_MODE");
+            if(!v||!*v) return false;
+            int m=std::atoi(v);
+            return m==3||m==4;
+        }();
+        if(noPublish){
+            gpuNewer&=~download.bits;
+            gpuNewerColor&=~download.bits;
+            gpuNewerDepth&=~download.bits;
+            reportReadbackProfile();
+            return;
+        }
         if(download.bits.none()){
             reportReadbackProfile();
             return;
@@ -614,7 +627,13 @@ template<class Signature> auto load(const char* name) {
         tileIndices.clear();
         tileCounts.clear();
         int testMode=0;
-        if(gpuTestCycleEnabled()){
+        static const int testModeOverride=[] {
+            const char* value=std::getenv("DRAKENGARD_GS_GPU_TEST_MODE");
+            return value&&*value?std::atoi(value):-1;
+        }();
+        if(testModeOverride>=0&&testModeOverride<=4)
+            testMode=testModeOverride;
+        else if(gpuTestCycleEnabled()){
             static const auto firstSubmit=std::chrono::steady_clock::now();
             const auto elapsedMs=uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now()-firstSubmit).count());
@@ -1001,7 +1020,7 @@ template<class Signature> auto load(const char* name) {
             uniform(2,origin);
             uniform(3,seg.tileInfo);
             uniform(4,seg.tableBase);
-            if(testMode!=1)
+            if(testMode!=1&&testMode!=4)
                 dispatch((seg.maxX-seg.minX+8)/8,(seg.maxY-seg.minY+8)/8,1);
             if(submitProfileEnabled)dispatchNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now()-dispatchStarted).count();
