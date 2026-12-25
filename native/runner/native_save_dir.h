@@ -23,7 +23,7 @@
 #endif
 
 namespace drakengard {
-// Native saves keep four flat files in saves/: system.dat and slot01..03.dat.
+// Native saves keep system.dat and numbered slotNN.dat files in saves/.
 // The game still talks to a normal PS2 memory-card directory, so the runner
 // stages BESLES-52322/<files> in a private temporary directory and mirrors the
 // two save files back atomically while the game runs.
@@ -34,7 +34,7 @@ public:
 
     NativeSaveFiles(std::filesystem::path savesDirectory, int slotNumber)
         : saves(std::filesystem::absolute(std::move(savesDirectory))),
-          slot(std::clamp(slotNumber, 1, 3)),
+          slot(slotNumber > 0 ? slotNumber : 1),
           slotFile(saves / slotFileName(slot)),
           systemFile(saves / "system.dat") {
         namespace fs = std::filesystem;
@@ -118,10 +118,10 @@ public:
     int slotNumber() const { return slot; }
 
     static std::string slotFileName(int slotNumber) {
-        const int bounded = std::clamp(slotNumber, 1, 3);
-        char name[16]{};
-        std::snprintf(name, sizeof(name), "slot%02d.dat", bounded);
-        return name;
+        if (slotNumber < 1) slotNumber = 1;
+        auto digits = std::to_string(slotNumber);
+        if (digits.size() < 2) digits.insert(digits.begin(), '0');
+        return "slot" + digits + ".dat";
     }
 
 private:

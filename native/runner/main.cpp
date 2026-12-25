@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cctype>
 #include <vector>
+#include <charconv>
 
 namespace {
 bool samePath(std::filesystem::path left, std::filesystem::path right) {
@@ -149,11 +150,10 @@ int slotFromFileName(const std::filesystem::path& path) {
     if (name.rfind("slot", 0) != 0 || name.size() < 8 || name.substr(name.size() - 4) != ".dat")
         return 0;
     const std::string digits = name.substr(4, name.size() - 8);
-    if (digits.empty() || digits.size() > 2 ||
-        !std::all_of(digits.begin(), digits.end(), [](unsigned char c) { return std::isdigit(c); }))
-        return 0;
-    const int value = std::stoi(digits);
-    return value >= 1 && value <= 3 ? value : 0;
+    int value = 0;
+    const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), value);
+    return !digits.empty() && error == std::errc{} && end == digits.data() + digits.size() &&
+        value > 0 ? value : 0;
 }
 
 void setDefaultEnvironment(bool iniMode) {
@@ -214,14 +214,12 @@ int main(int argc, char** argv) {
     for (const char* key : {"DRAKENGARD_SAVE_SLOT", "DRAKENGARD_NATIVE_SLOT"}) {
         if (auto value = environmentPath(key)) {
             const std::string text = value->string();
-            try {
-                const int slot = std::stoi(text);
-                if (slot >= 1 && slot <= 3) {
-                    nativeSlot = slot;
-                    nativeSlotExplicit = true;
-                    break;
-                }
-            } catch (...) {
+            int slot = 0;
+            const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), slot);
+            if (!text.empty() && error == std::errc{} && end == text.data() + text.size() && slot > 0) {
+                nativeSlot = slot;
+                nativeSlotExplicit = true;
+                break;
             }
         }
     }
@@ -255,11 +253,12 @@ int main(int argc, char** argv) {
         elfPath = base / config.firmware.bootElf;
         isoPath = base / config.firmware.iso;
         volume = config.volume;
+        if (!nativeSlotExplicit && config.activeSlot >= 1)
+            nativeSlot = config.activeSlot;
         if (!legacyRawCard) {
             if (const auto card = drakengard::config::resolveSafeActiveCard(base, config.activeCard)) {
-                if (const int slot = slotFromFileName(*card)) {
+                if (slotFromFileName(*card)) {
                     if (!nativeSaveDir) nativeSaveDir = card->parent_path();
-                    if (!nativeSlotExplicit) nativeSlot = slot;
                 } else if (!nativeSaveDir && !looksLikeRawCard(*card)) {
                     nativeSaveDir = *card;
                 }
