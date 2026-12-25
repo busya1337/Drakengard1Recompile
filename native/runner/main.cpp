@@ -9,6 +9,7 @@
 #include "DrakengardConfig.h"
 #include "runtime/ee_scheduler.h"
 #include "ee_write_watch.h"
+#include "native_save_dir.h"
 #include "reference_trace.h"
 #include <exception>
 #include <iostream>
@@ -16,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <optional>
 #include <array>
 #include <algorithm>
 #include <cstdlib>
@@ -123,6 +125,37 @@ bool extractBootElf(const std::filesystem::path& base, const std::filesystem::pa
     }
 }
 
+bool looksLikeRawCard(const std::filesystem::path& path) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const auto status = fs::symlink_status(path, ec);
+    if (!ec && fs::is_regular_file(status)) return true;
+    std::string extension = path.extension().string();
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return extension == ".ps2" || extension == ".mcd";
+}
+
+std::optional<std::filesystem::path> environmentPath(const char* name) {
+    const char* value = std::getenv(name);
+    if (!value || !*value) return std::nullopt;
+    return std::filesystem::path(value);
+}
+
+int slotFromFileName(const std::filesystem::path& path) {
+    std::string name = path.filename().string();
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (name.rfind("slot", 0) != 0 || name.size() < 8 || name.substr(name.size() - 4) != ".dat")
+        return 0;
+    const std::string digits = name.substr(4, name.size() - 8);
+    if (digits.empty() || digits.size() > 2 ||
+        !std::all_of(digits.begin(), digits.end(), [](unsigned char c) { return std::isdigit(c); }))
+        return 0;
+    const int value = std::stoi(digits);
+    return value >= 1 && value <= 3 ? value : 0;
+}
+
 void setDefaultEnvironment(bool iniMode) {
 #ifdef _WIN32
     if (iniMode) {
@@ -156,6 +189,53 @@ int main(int argc, char** argv) {
     int volume = 0;
     std::filesystem::path elfPath;
     std::filesystem::path isoPath;
+    std::optional<std::filesystem::path> nativeSaveDir;
+    int nativeSlot = 1;
+    bool nativeSlotExplicit = false;
+    bool legacyRawCard = false;
+    for (const char* key : {"DRAKENGARD_NATIVE_SAVE_DIR", "DRAKENGARD_SAVE_DIR",
+                            "DRAKENGARD_SAVES_DIR"}) {
+        if (auto value = environmentPath(key)) {
+            nativeSaveDir = std::move(value);
+            break;
+        }
+    }
+    for (const char* key : {"DRAKENGARD_SAVE_FILE", "DRAKENGARD_SLOT_FILE"}) {
+        if (auto value = environmentPath(key)) {
+            const int slot = slotFromFileName(*value);
+            if (slot != 0) {
+                if (!nativeSaveDir) nativeSaveDir = value->parent_path();
+                nativeSlot = slot;
+                nativeSlotExplicit = true;
+                break;
+            }
+        }
+    }
+    for (const char* key : {"DRAKENGARD_SAVE_SLOT", "DRAKENGARD_NATIVE_SLOT"}) {
+        if (auto value = environmentPath(key)) {
+            const std::string text = value->string();
+            try {
+                const int slot = std::stoi(text);
+                if (slot >= 1 && slot <= 3) {
+                    nativeSlot = slot;
+                    nativeSlotExplicit = true;
+                    break;
+                }
+            } catch (...) {
+            }
+        }
+    }
+    if (!nativeSaveDir) {
+        if (auto card = environmentPath("DRAKENGARD_MEMORY_CARD")) {
+            if (looksLikeRawCard(*card)) legacyRawCard = true;
+            else nativeSaveDir = std::move(card);
+        }
+    }
+    if (!legacyRawCard) {
+        if (auto readOnly = environmentPath("DRAKENGARD_READ_ONLY_MEMORY_CARD");
+            readOnly && looksLikeRawCard(*readOnly))
+            legacyRawCard = true;
+    }
 
     if (iniMode) {
         std::string error;
@@ -175,17 +255,14 @@ int main(int argc, char** argv) {
         elfPath = base / config.firmware.bootElf;
         isoPath = base / config.firmware.iso;
         volume = config.volume;
-        if (!std::getenv("DRAKENGARD_READ_ONLY_MEMORY_CARD") &&
-            !std::getenv("DRAKENGARD_MEMORY_CARD")) {
-            const auto card = drakengard::config::resolveSafeActiveCard(base, config.activeCard);
-            if (card && std::filesystem::is_regular_file(*card)) {
-#ifdef _WIN32
-                _wputenv_s(L"DRAKENGARD_MEMORY_CARD", card->c_str());
-#else
-                setenv("DRAKENGARD_MEMORY_CARD", card->c_str(), 1);
-#endif
-            } else {
-                std::cerr << "Configured memory card is unavailable or managed; leaving DRAKENGARD_MEMORY_CARD unset\n";
+        if (!legacyRawCard) {
+            if (const auto card = drakengard::config::resolveSafeActiveCard(base, config.activeCard)) {
+                if (const int slot = slotFromFileName(*card)) {
+                    if (!nativeSaveDir) nativeSaveDir = card->parent_path();
+                    if (!nativeSlotExplicit) nativeSlot = slot;
+                } else if (!nativeSaveDir && !looksLikeRawCard(*card)) {
+                    nativeSaveDir = *card;
+                }
             }
         }
     } else if (argc == 2 || argc == 3) {
@@ -200,6 +277,8 @@ int main(int argc, char** argv) {
         return 2;
     }
     setDefaultEnvironment(iniMode);
+    if (!nativeSaveDir && !legacyRawCard)
+        nativeSaveDir = iniMode ? (base / "saves") : (std::filesystem::current_path() / "saves");
 
     try {
         if (!verifyEuropeIso(isoPath.string().c_str())) {
@@ -226,6 +305,15 @@ int main(int argc, char** argv) {
 
         PS2Runtime::IoPaths paths = PS2Runtime::getIoPaths();
         paths.cdImage = isoPath;
+        std::unique_ptr<drakengard::NativeSaveFiles> nativeSaves;
+        if (!legacyRawCard) {
+            nativeSaves = std::make_unique<drakengard::NativeSaveFiles>(*nativeSaveDir, nativeSlot);
+            paths.mcRoot = nativeSaves->stagingRoot();
+            std::cerr << "[native-saves] saves=" << nativeSaves->savesDirectory()
+                      << " slot=" << nativeSaves->slotNumber()
+                      << " files=system.dat," << drakengard::NativeSaveFiles::slotFileName(nativeSlot)
+                      << " staging=" << paths.mcRoot << '\n';
+        }
         PS2Runtime::setIoPaths(paths);
         auto runtime = std::make_unique<PS2Runtime>();
         struct Diagnostics {
