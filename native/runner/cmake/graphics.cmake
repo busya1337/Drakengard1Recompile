@@ -635,12 +635,83 @@ target_sources(ps2_runtime PRIVATE "${graphics_file}")
 
 # Observe the original XYZ packets immediately before vertexKick; preserve all decoding.
 include("${CMAKE_CURRENT_LIST_DIR}/pinned_patch.cmake")
+
+function(drakengard_drain_gs_frontend_method source_var method)
+    set(anchor "GS::${method}(")
+    string(FIND "${${source_var}}" "${anchor}" method_begin)
+    if(method_begin LESS 0)
+        message(FATAL_ERROR "Pinned GS frontend method missing: ${method}")
+    endif()
+    string(SUBSTRING "${${source_var}}" ${method_begin} -1 method_tail)
+    string(FIND "${method_tail}" "{" body_offset)
+    if(body_offset LESS 0)
+        message(FATAL_ERROR "Pinned GS frontend body missing: ${method}")
+    endif()
+    math(EXPR body_begin "${method_begin} + ${body_offset} + 1")
+    string(SUBSTRING "${${source_var}}" 0 ${body_begin} method_prefix)
+    string(SUBSTRING "${${source_var}}" ${body_begin} -1 method_suffix)
+    set("${source_var}" "${method_prefix}\n    drakengard::GsGifWorkerSyncScope gifSync(this);\n${method_suffix}" PARENT_SCOPE)
+endfunction()
+
+file(READ "${CMAKE_SOURCE_DIR}/ps2xRuntime/include/runtime/gs/gs_frontend.h" gs_frontend_decl)
+drakengard_replace_pinned(gs_frontend_decl "#include <vector>"
+    "#include <vector>\n#include \"${REPO_ROOT}/native/runner/gs_gif_worker.h\"" "GS GIF worker declaration include")
+drakengard_replace_pinned(gs_frontend_decl "    ~GS() = default;" "    ~GS();" "GS GIF worker destructor declaration")
+drakengard_replace_pinned(gs_frontend_decl
+    "        return m_ctx[(index != 0) ? 1 : 0].frame;"
+    "        drakengard::GsGifWorkerSyncScope gifSync(this);\n        return m_ctx[(index != 0) ? 1 : 0].frame;"
+    "GS context frame drain")
+drakengard_replace_pinned(gs_frontend_decl
+    "    uint64_t nativeImageUploadCount() const { return m_nativeImageUploadCount; }"
+    "    uint64_t nativeImageUploadCount() const { drakengard::GsGifWorkerSyncScope gifSync(this); return m_nativeImageUploadCount; }"
+    "GS image upload count drain")
+drakengard_replace_pinned(gs_frontend_decl
+    "    uint64_t nativePackedGIFPacketCount() const { return m_nativePackedGIFPacketCount; }"
+    "    uint64_t nativePackedGIFPacketCount() const { drakengard::GsGifWorkerSyncScope gifSync(this); return m_nativePackedGIFPacketCount; }"
+    "GS packed GIF count drain")
+set(gs_frontend_header "${gs_backend_include}/runtime/gs/gs_frontend.h")
+file(CONFIGURE OUTPUT "${gs_frontend_header}" CONTENT "${gs_frontend_decl}" @ONLY)
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/private_headers/runtime/gs/gs_frontend.h"
+    CONTENT "#pragma once\n#include \"${gs_frontend_header}\"\n" @ONLY)
+target_include_directories(ps2_runtime BEFORE PRIVATE "${gs_backend_include}")
+
 file(READ "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/gs/gs_frontend.cpp" frontend_source)
 drakengard_replace_pinned(frontend_source "${gs_pinned_decl}" "${gs_owned_decl}" "GS frontend CPU backend include")
+drakengard_replace_pinned(frontend_source
+    "void GS::init(uint8_t *vram, uint32_t vramSize, GSRegisters *privRegs)\n{"
+    [=[GS::~GS()
+{
+    try { drakengard::drainGsGifWorker(this); } catch (...) {}
+    try { drakengard::shutdownGsGifWorker(this); } catch (...) {}
+}
+
+void GS::init(uint8_t *vram, uint32_t vramSize, GSRegisters *privRegs)
+{]=]
+    "GS GIF worker teardown")
 drakengard_replace_pinned(frontend_source
     "void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)\n{\n    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);"
     "void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::ProcessGif);\n    const drakengard::GsCpuPhaseScope cpuProcessGif(drakengard::GsCpuPhase::ProcessGifTotal);\n    std::unique_lock<std::recursive_mutex> lock(m_stateMutex, std::defer_lock);\n    { const drakengard::GsFeTimeScope feLock(drakengard::GsFeCat::ProcessLock); const drakengard::GsCpuPhaseScope cpuLock(drakengard::GsCpuPhase::ProcessLock); lock.lock(); }"
     "GS frontend processGIFPacket timer and lock")
+drakengard_replace_pinned(frontend_source
+    "    const drakengard::GsCpuPhaseScope cpuProcessGif(drakengard::GsCpuPhase::ProcessGifTotal);\n    std::unique_lock<std::recursive_mutex> lock(m_stateMutex, std::defer_lock);"
+    [=[    const drakengard::GsCpuPhaseScope cpuProcessGif(drakengard::GsCpuPhase::ProcessGifTotal);
+    std::optional<drakengard::GsGifWorkerSyncScope> gifSync;
+    if (!drakengard::isGsGifWorkerThread(this)) {
+        if (drakengard::caimVifTrace.capturesCurrentGifDraw() || drakengard::gsFragmentProbe ||
+            drakengard::gsCurrentDmaSource || drakengard::gsGifPacketContext.id ||
+            drakengard::gsPath1CaptureNeedsCopiedIdentity()) {
+            gifSync.emplace(this);
+        } else {
+            drakengard::enqueueGsGifPacket(this, data, sizeBytes);
+            return;
+        }
+    }
+    std::unique_lock<std::recursive_mutex> lock(m_stateMutex, std::defer_lock);]=]
+    "GS GIF packet worker dispatch")
+drakengard_replace_pinned(frontend_source
+    "bool GS::processNativePackedGIFPacket(const uint8_t *data, uint32_t sizeBytes)\n{"
+    "void drakengard::processGsGifPacketOnWorker(GS* gs, const uint8_t* data, uint32_t sizeBytes)\n{\n    gs->processGIFPacket(data, sizeBytes);\n}\n\nbool GS::processNativePackedGIFPacket(const uint8_t *data, uint32_t sizeBytes)\n{"
+    "GS GIF worker callback")
 drakengard_replace_pinned(frontend_source
     "    if (tryProcessNativeImageUploadPacket(data, sizeBytes))\n        return;"
     "    {\n        const drakengard::GsCpuPhaseScope cpuImage(drakengard::GsCpuPhase::ImageUpload);\n        if (tryProcessNativeImageUploadPacket(data, sizeBytes))\n            return;\n    }"
@@ -981,8 +1052,16 @@ endforeach()
 drakengard_fifo_frontend(frontend_source)
 drakengard_profile_frontend(frontend_source)
 set(frontend_source "#include \"gs_field_diagnostic.h\"\n${frontend_source}")
+foreach(gs_drain_method IN ITEMS
+        init setRasterBackend lockDisplaySnapshot getDebugSnapshot getDebugHistory
+        clearDebugHistory isDebugHistoryPaused setDebugHistoryPaused getPreferredDisplaySource
+        latchHostPresentationFrame copyLatchedHostPresentationFrame getLastDisplayBaseBytes
+        refreshDisplaySnapshot processNativePackedGIFPacket uploadImageNative writeRegister
+        clearFramebufferContext clearActiveFramebuffer consumeLocalToHostBytes ReadVram WriteVram)
+    drakengard_drain_gs_frontend_method(frontend_source "${gs_drain_method}")
+endforeach()
 file(CONFIGURE OUTPUT "${frontend_file}"
-    CONTENT "#include \"gs_frontend_profile.h\"\n#include \"gs_cpu_phases.h\"\n#include \"gs_production_metrics.h\"\n#include \"gs_scanout.h\"\n#include \"gs_vblank_capture.h\"\n${frontend_source}" @ONLY)
+    CONTENT "#include \"gs_frontend_profile.h\"\n#include \"gs_cpu_phases.h\"\n#include \"caim_vif_trace.h\"\n#include \"gs_production_metrics.h\"\n#include \"gs_gif_worker.h\"\n#include \"gs_scanout.h\"\n#include \"gs_vblank_capture.h\"\n${frontend_source}" @ONLY)
 set_source_files_properties("${frontend_file}" TARGET_DIRECTORY ps2_runtime PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/gs")
 get_target_property(runtime_sources ps2_runtime SOURCES)
