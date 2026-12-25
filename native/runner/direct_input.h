@@ -9,7 +9,7 @@ inline constexpr uint32_t DirectInputEeRamSize = 0x02000000u;
 struct DirectInputSettings {
     float mouseSensitivity{0.003f};
     bool mouseInvertX{false};
-    bool mouseInvertY{false};
+    bool mouseInvertY{true};
     float mouseCenterRate{0.01f};
 };
 constexpr bool directInputRamRangeValid(uint32_t address, uint32_t size) {

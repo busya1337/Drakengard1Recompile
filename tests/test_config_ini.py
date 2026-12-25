@@ -15,6 +15,7 @@ TEMPLATE = (Path(__file__).resolve().parents[1] / "config/Drakengard.ini").read_
 class IniDuplicateSectionTests(unittest.TestCase):
     def test_mouse_validation_and_old_template_compatibility(self):
         Ini(TEMPLATE).validate()
+        self.assertEqual(Ini(TEMPLATE).get("Mouse", "invert_y"), "1")
         old = TEMPLATE[:TEMPLATE.index("[Mouse]")] + TEMPLATE[TEMPLATE.index("[Audio]"):]
         Ini(old).validate()
         for key, value in (("sensitivity", "0.0001"), ("sensitivity", "1"),

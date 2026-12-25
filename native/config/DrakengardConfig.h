@@ -15,7 +15,7 @@ struct Firmware {
 };
 struct Mouse {
     float sensitivity{0.003f};
-    bool invertX{false}, invertY{false};
+    bool invertX{false}, invertY{true};
     float centerRate{0.01f};
 };
 struct Debug {

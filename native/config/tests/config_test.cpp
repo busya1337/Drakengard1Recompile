@@ -17,7 +17,7 @@ int main() {
     auto c=defaults();
     CHECK(parseText(defaultTemplateText(),&c));
     CHECK(hasValidFirmwareShape(c));
-    CHECK(c.mouse.sensitivity==0.003f&&c.mouse.centerRate==0.01f&&!c.mouse.invertX&&!c.mouse.invertY);
+    CHECK(c.mouse.sensitivity==0.003f&&c.mouse.centerRate==0.01f&&!c.mouse.invertX&&c.mouse.invertY);
     CHECK(!c.debug.testMenu);
     IniFile doc; CHECK(IniFile::parse("; keep\n[Unknown]\nx=one\nx=two\n",&doc));
     CHECK(doc.get("Unknown","x")=="two"); doc.set("Unknown","x","three");
@@ -47,7 +47,7 @@ int main() {
     CHECK(parseText(enabledDebug,&c)&&c.debug.testMenu);
     auto oldTemplate=std::string(defaultTemplateText());
     oldTemplate.erase(oldTemplate.find("[Mouse]"),oldTemplate.find("[Audio]")-oldTemplate.find("[Mouse]"));
-    CHECK(parseText(oldTemplate,&c)&&c.mouse.sensitivity==0.003f&&c.mouse.centerRate==0.01f);
+    CHECK(parseText(oldTemplate,&c)&&c.mouse.sensitivity==0.003f&&c.mouse.centerRate==0.01f&&c.mouse.invertY);
     const auto temp=std::filesystem::temp_directory_path()/"drakengard-config-test";
     std::error_code ec;std::filesystem::remove_all(temp,ec);std::filesystem::create_directories(temp);
     CHECK(ensureConfig(temp));std::string raw;CHECK(loadConfig(temp,&c,&raw));CHECK(hasValidFirmwareShape(c));
