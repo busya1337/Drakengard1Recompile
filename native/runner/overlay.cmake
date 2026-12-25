@@ -34,6 +34,8 @@ function(drakengard_configure_runner)
     include("${REPO_ROOT}/native/runner/cmake/player_probe.cmake")
     include("${REPO_ROOT}/native/runner/cmake/test_menu.cmake")
     drakengard_prepare_test_menu(guest_sources "${REPO_ROOT}")
+    include("${REPO_ROOT}/native/runner/cmake/direct_input.cmake")
+    drakengard_prepare_direct_input(guest_sources)
     # Optional trace probes require the upstream Ghidra boundaries.
     include("${REPO_ROOT}/native/runner/cmake/body_probe.cmake")
 
@@ -59,6 +61,7 @@ function(drakengard_configure_runner)
         "${REPO_ROOT}/native/controls/ControlMapper.cpp"
         "${REPO_ROOT}/native/runner/host_audio_output.cpp"
         "${REPO_ROOT}/native/runner/test_menu.cpp"
+        "${REPO_ROOT}/native/runner/direct_input.cpp"
         "${REPO_ROOT}/native/runner/pad_control_file.cpp"
         "${REPO_ROOT}/native/runner/host_arrow_input.cpp" ${guest_sources})
     # Keep raylib declarations out of the WinAPI input/control unity units.
@@ -67,6 +70,7 @@ function(drakengard_configure_runner)
         "${REPO_ROOT}/native/runner/host_arrow_input.cpp"
         "${REPO_ROOT}/native/runner/pad_control_file.cpp"
         "${REPO_ROOT}/native/runner/test_menu.cpp"
+        "${REPO_ROOT}/native/runner/direct_input.cpp"
         TARGET_DIRECTORY ps2EntryRunner PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
