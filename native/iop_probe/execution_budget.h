@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <stdexcept>
+#include "../runner/reference_trace.h"
 
 // Initial boot, at most one guest reboot, then one post-reboot runtime phase. Counters
 // stay monotonic; an idle loop or device poll cannot renew the deadline.
@@ -37,6 +38,7 @@ public:
         if (rebootStarted || !retired || retired > PhaseLimit)
             throw std::runtime_error("IOP reboot budget cannot be renewed");
         rebootStarted = true;
+        drakengard::trace::setEpoch(3);
         begin = retired - 1;
         end = retired - 1 + PhaseLimit;
         return true;
@@ -46,6 +48,7 @@ public:
         if (!rebootStarted || runtimeStarted || retired <= begin || retired > end)
             throw std::runtime_error("IOP runtime budget requires a single completed guest reboot");
         runtimeStarted = true;
+        drakengard::trace::setEpoch(4);
         end = uint64_t(retired) + runtimeLimit;
     }
 };

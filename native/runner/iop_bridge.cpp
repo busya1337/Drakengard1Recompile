@@ -1,29 +1,56 @@
 #include "iop_bridge.h"
+#include "native_sif_core.h"
+#include "sif1_stream.h"
+#include "ps2_runtime.h"
+#include "runtime/ps2_memory.h"
+#include "sif_transport.h"
+#include "strict_device_error.h"
+#include "ee_intc_status.h"
+#include "ee_ipu_dma.h"
+#include "pad_rpc.h"
+#include <algorithm>
+#include <array>
+#include <cstring>
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
-#include <array>
-#include <cstdlib>
-#include "../iop_probe/sif_registers.h"
-#include "../iop_probe/ee_sif_dma.h"
-#include "../iop_probe/sif0_fifo.h"
-#include "strict_device_error.h"
-#include "../iop_probe/cooperative_clock.h"
-#include "ee_write_watch.h"
-#include "ee_intc_status.h"
-#include "ee_ipu_dma.h"
+#include <utility>
+#include <vector>
 
 namespace drakengard {
+std::recursive_mutex& nativeSifBridgeMutex() {
+    static std::recursive_mutex mutex;
+    return mutex;
+}
+
 namespace {
-// One owner for the verified IOP, its lifecycle and the EE-facing bus state.
-// Public hooks below serialize access; internal calls stay within this owner.
-class CooperativeIopBridge {
-    std::unique_ptr<IopBoot> boot;
-    enum class Phase { Prepared, Reboot, Firmware, FirmwareEntry };
-    Phase phase{Phase::Prepared};
-    bool active() const { return phase != Phase::Prepared; }
-    bool firmwareExperiment() const { return phase == Phase::Firmware || phase == Phase::FirmwareEntry; }
-    EeSifDma firmwareDma;
+class Bridge;
+
+class BridgeSink final : public NativeSifSink {
+public:
+    Bridge* owner{};
+    bool readEe(uint32_t address, uint8_t* data, size_t size) override;
+    bool writeEe(uint32_t address, const uint8_t* data, size_t size) override;
+    bool readIop(uint32_t address, uint8_t* data, size_t size) override;
+    bool writeIop(uint32_t address, const uint8_t* data, size_t size) override;
+    void deliverEeToIopDma(uint32_t iopDst, uint32_t eeSrc, uint32_t size, bool chainSegment) override;
+    void notifySif0ReceiveArmed(bool armed) override;
+};
+
+class Bridge {
+public:
+    struct PadSlot { bool open{}; uint32_t area{}; uint8_t modeIndex{1}; uint8_t lock{}; uint32_t frame{}; std::array<uint8_t,6> actDir{}, actAlign{}; };
+    std::array<std::array<PadSlot,8>,2> pads{};
+    unsigned padLogs{};
+    NativeSifCore core;
+    BridgeSink sink;
+    PS2Runtime* runtime{};
+    std::span<uint8_t> eeRam, eeScratchpad;
+    bool lastSinkArmed{}, lastVideoEvent{};
+    NativeSif1Stream chainStream;
+    VirtualPadInput lastPad{};
+    bool hasPad{};
+    std::function<void(std::array<int32_t,2>)> audioSink;
     EeIntcStatus intcStatus;
     EeIpu ipu;
     EeIpuDma ipuDma;
@@ -33,56 +60,38 @@ class CooperativeIopBridge {
     uint64_t ipuOutputTransfers{};
     uint64_t ipuLargeOutputTransfers{},ipuCscCommands{};
     uint32_t ipuFromStart{},ipuFromQwc{};
-    Sif0Fifo sif0Fifo;
-    unsigned deferredQuanta{};
-    std::span<uint8_t> eeRam;
-    std::span<uint8_t> eeScratchpad;
-    std::function<uint32_t()> dmaControl;
-    unsigned reads{};
-    unsigned idleSlices{};
-    CooperativeClock executionClock;
-    unsigned runningSlices{};
-    bool videoEvents{};
-    std::array<uint32_t, 3> softwareRegisters{};
-    uint32_t busRegister(uint32_t number) {
-        return SifRegisters::kernelAddress(number);
+
+    Bridge() { sink.owner=this; }
+    bool eePhysical(uint32_t address,uint32_t bytes,uint32_t& physical) const {
+        const bool direct=address<0x02000000u || (address>=0x20000000u&&address<0x22000000u) ||
+            (address>=0x80000000u&&address<0x82000000u) ||
+            (address>=0xa0000000u&&address<0xa2000000u);
+        physical=address&0x01ffffffu;
+        return direct && physical<0x02000000u && bytes<=0x02000000u-physical &&
+            eeRam.data()!=nullptr && physical<=eeRam.size() && bytes<=eeRam.size()-physical;
     }
-    bool busAddress(uint32_t address) { return address >= 0x1000f200 && address <= 0x1000f260; }
-    void drainSif0() {
-        sif0Fifo.drain([&](auto quantum) {
-            const auto control = dmaControl();
-            if (!firmwareDma.canReceiveSif0(control)) return false;
-            if (eeWriteWatchSlot!=0xffffffffu && quantum.size()==16 && firmwareDma.read(0x1000c020)) {
-                const auto destination=firmwareDma.read(0x1000c010);
-                if (uint64_t(destination)<uint64_t(eeWriteWatchSlot)+8u &&
-                    uint64_t(destination)+16u>eeWriteWatchSlot) {
-                    uint64_t low{},high{};
-                    std::memcpy(&low,quantum.data(),8);
-                    std::memcpy(&high,quantum.data()+8,8);
-                    traceEeWatchedWrite(eeRam.data(),destination,16u,low,high,"SIF0_DMA",nullptr);
-                }
-            }
-            firmwareDma.feedSif0(eeRam, quantum, control);
-            return true;
-        });
+    VirtualPadInput currentPadInput() const { return hasPad?lastPad:neutralPadInput(); }
+    void writePadSlot(PadSlot& slot,uint32_t index) {
+        const auto data=makePadData(currentPadInput(),slot.frame,slot.modeIndex,slot.lock);
+        std::memcpy(eeRam.data()+slot.area+index*PadDataNewBytes,&data,sizeof(data));
     }
-    void serviceSif0() {
-        if (phase != Phase::FirmwareEntry) return;
-        try { drainSif0(); boot->pumpSif0(); drainSif0(); }
-        catch (const std::exception& error) { throw StrictDeviceError(error.what()); }
-    }
+    void writePadBoth(PadSlot& slot) { slot.frame++; writePadSlot(slot,0); slot.frame++; writePadSlot(slot,1); }
+    void writePadNext(PadSlot& slot) { slot.frame++; writePadSlot(slot,slot.frame&1); }
     void pumpIpu() {
-        const bool enabled=dmaControl && (dmaControl()&1u) && !(firmwareDma.read(0x1000f520u)&0x10000u);
+        uint32_t suspendWord{};
+        const bool enabled = runtime && runtime->memory().read32(0x1000e000u) & 1u &&
+            core.read(0x1000f520u, suspendWord) && !(suspendWord & 0x10000u);
         ipuDma.pump(ipu,eeRam,eeScratchpad,enabled);
     }
-public:
-    void setAudioSink(std::function<void(std::array<int32_t,2>)> sink) {
-        if(!boot) throw StrictDeviceError("SPU audio requires prepared IOP");
-        boot->setAudioSink(std::move(sink));
-    }
     uint32_t readIntcStatus() const { return intcStatus.read(); }
-    void acknowledgeIntcStatus(uint32_t value) { intcStatus.acknowledge(value); }
-    void latchIntcCause(uint32_t cause) { intcStatus.raise(cause); }
+    void acknowledgeIntcStatus(uint32_t value) {
+        intcStatus.acknowledge(value);
+        drakengard::trace::emitCounted(drakengard::trace::Kind::EeIntcAck, value, 0, 0, 0);
+    }
+    void latchIntcCause(uint32_t cause) {
+        intcStatus.raise(cause);
+        drakengard::trace::emitCounted(drakengard::trace::Kind::EeIntcRaise, cause, 0, 0, 0);
+    }
     uint32_t readIpu(uint32_t address) {
         pumpIpu();
         return EeIpuDma::owns(address)?ipuDma.read(address):ipu.read(address);
@@ -175,317 +184,244 @@ public:
         }
         return causes;
     }
-    void videoEvent(bool start) {
-        if (videoEvents && phase==Phase::FirmwareEntry) boot->videoEvent(start);
-    }
-    void publishPadInput(const VirtualPadInput& input) {
-        if (boot) boot->publishPadInput(input);
-    }
-    void advanceFirmwareIopForEeCycles(uint64_t cycles) {
-        if (phase!=Phase::FirmwareEntry) return;
-        if (const auto quantum=executionClock.charge(cycles)) {
-            if (++runningSlices<=4 || runningSlices%256==0)
-                std::cerr << "[firmware-running-iop] slice=" << runningSlices << " ee_cycle=" << cycles
-                          << " instructions=" << quantum << '\n';
-            boot->advance(quantum);
-            serviceSif0();
-        }
-    }
-    bool firmwareGameEntryActive() const { return phase == Phase::FirmwareEntry; }
-    void bindFirmwareEeRam(std::span<uint8_t> ram, std::span<uint8_t> scratchpad,
-                           uint32_t initialEnableWord, std::function<uint32_t()> control) {
-        if (phase != Phase::Prepared || !eeRam.empty() || ram.size() != 32 * 1024 * 1024 ||
-            scratchpad.size() != 0x4000u)
-            throw StrictDeviceError("Firmware EE memory binding requires fresh 32-MiB RDRAM and 16-KiB scratchpad");
-        if (!control) throw StrictDeviceError("EE DMA control reader is required");
-        eeRam = ram; eeScratchpad = scratchpad; dmaControl = std::move(control);
-        firmwareDma.seedEnableWord(initialEnableWord);
-    }
-    bool takeFirmwareDmaCompletion() { return firmwareDma.takeCompletion(); }
-    bool takeFirmwareSif0Completion() { serviceSif0(); return firmwareDma.takeSif0Completion(); }
-    void advanceFirmwareIop() {
-        if (phase != Phase::FirmwareEntry) throw StrictDeviceError("Firmware DMA call requires experimental game entry");
-        boot->advance(4096);
-    }
-    bool advanceFirmwareIopWhileEeIdle() {
-        if (phase != Phase::FirmwareEntry) return false;
-        if (++idleSlices <= 4 || idleSlices % 256 == 0)
-            std::cerr << "[firmware-idle-iop] slice=" << idleSlices << " instructions=4096\n";
-        boot->advance(4096);
-        return true;
-    }
-    bool strictIopActive() const { return active(); }
-    void enterGameAfterFirmware() {
-        if (phase != Phase::Firmware || eeRam.empty() || !(boot->readEe(0x1000f230) & 0x40000u))
-            throw StrictDeviceError("Game entry requires actual completed firmware IOP startup");
-        phase = Phase::FirmwareEntry;
-        if (const auto* enabled=std::getenv("DRAKENGARD_IOP_VIDEO_EVENTS")) {
-            if (std::string_view(enabled)!="1") throw StrictDeviceError("Unsupported IOP video event profile");
-            videoEvents=true;
-            std::cerr << "[iop-video-events] shared EE VBlank start/end enabled; scheduler timing remains approximate\n";
-        }
-        firmwareDma.enableSif1();
-        boot->enableEntryDevices();
-        if (const auto* enabled=std::getenv("DRAKENGARD_VIRTUAL_PAD")) {
-            if (std::string_view(enabled)!="1" || !videoEvents)
-                throw StrictDeviceError("Virtual pad requires shared IOP video events");
-            boot->enableVirtualPad();
-            std::cerr << "[virtual-pad] emulated DualShock2 port1; real SIO2 packets, host input snapshots\n";
-        }
-        boot->bindSif0([this](std::span<const uint8_t> quantum) {
-            drainSif0();
-            if (!sif0Fifo.push(quantum)) return false;
-            drainSif0();
-            if (sif0Fifo.size() && (++deferredQuanta <= 4 || deferredQuanta % 256 == 0))
-                std::cerr << "[strict-sif0-buffered] quanta=" << sif0Fifo.size() << " deferred=" << deferredQuanta << '\n';
-            return true;
-        });
-    }
-    void prepareCooperativeIop(const IopBootInputs& inputs) {
-        if (boot) throw std::runtime_error("Cooperative IOP already configured");
-        boot = std::make_unique<IopBoot>(inputs);
-    }
-    void activateCooperativeIop(std::string_view arguments, uint32_t mode) {
-        if (!boot) throw std::runtime_error("IOP reboot requires configured verified bootstrap inputs");
-        if (active() || mode || arguments != "rom0:UDNL cdrom0:\\MODULES\\IOPRP280.IMG;1")
-            throw std::runtime_error("Unsupported repeated/different IOP reboot request");
-        boot->advance(4096); // Actually execute SYSMEM before accepting this request.
-        phase = Phase::Reboot;
-        std::cerr << "[cooperative-iop] reboot accepted; real CPU active; no BOOTEND injected\n";
-    }
-    void beginFirmwareExperiment() {
-        if (!boot || active()) throw std::runtime_error("Firmware experiment requires a fresh configured strict IOP");
-        boot->enableSif1Receiver();
-        boot->enableHostRtc();
-        boot->advance(4096);
-        phase = Phase::Firmware;
-        std::cerr << "[firmware-experiment] selected IOP boot plan active; bounded functional scheduling, not a full BIOS reset\n";
-    }
-    void finishFirmwareExperiment() {
-        if (!firmwareExperiment()) throw StrictDeviceError("Firmware continuation without an active component experiment");
-        std::cerr << "[post-firmware-iop] continue actual IOP startup; wait for guest-owned BOOTEND\n";
-        for (unsigned slice = 0; slice < 2048; ++slice) {
-            const auto status = boot->readEe(0x1000f230);
-            if (status & 0x40000) {
-                std::cerr << "[post-firmware-iop] actual guest BOOTEND; SMFLAG=0x" << std::hex << status << std::dec << '\n';
-                return;
-            }
-            boot->advance(4096);
-        }
-        throw StrictDeviceError("Post-firmware IOP slice bound exhausted");
-    }
-    std::optional<uint32_t> firmwareDmaRead(uint32_t address) {
-        if (!firmwareExperiment() || !EeSifDma::contains(address)) return std::nullopt;
-        try { return firmwareDma.read(address); }
-        catch (const std::exception& error) { throw StrictDeviceError(error.what()); }
-    }
-    bool firmwareDmaWrite(uint32_t address, uint32_t value) {
-        if (!firmwareExperiment() || !EeSifDma::contains(address)) return false;
-        try {
-            firmwareDma.write(address, value);
-            if (address == 0x1000c000 || address == 0x1000f590) serviceSif0();
-            if (address == 0x1000c400 && (value & 0x100u))
-                firmwareDma.pumpSif1(eeRam, [&](std::span<const uint8_t> quantum) { boot->feedSif1(quantum); });
-        }
-        catch (const std::exception& error) { throw StrictDeviceError(error.what()); }
-        std::cerr << "[firmware-ee-dma] address=0x" << std::hex << address << " value=0x" << value << std::dec << '\n';
-        return true;
-    }
-    std::optional<uint32_t> cooperativeSifRead(uint32_t address) {
-        if (!active() || !busAddress(address)) return std::nullopt;
-        boot->advance(4096);
-        const auto value = boot->readEe(address);
-        if (++reads <= 16 || reads % 256 == 0)
-            std::cerr << "[cooperative-sif-read] address=0x" << std::hex << address << " value=0x" << value << std::dec << '\n';
-        return value;
-    }
-    std::optional<uint32_t> cooperativeSifGetReg(uint32_t number) {
-        if (!active()) return std::nullopt;
-        boot->advance(4096);
-        const auto value = number >= 0x80000000u && number <= 0x80000002u ?
-            softwareRegisters[number - 0x80000000u] : boot->readEe(busRegister(number));
-        if (++reads <= 16 || reads % 256 == 0)
-            std::cerr << "[cooperative-sif-getreg] number=0x" << std::hex << number << " value=0x" << value << std::dec << '\n';
-        return value;
-    }
-    std::optional<uint32_t> cooperativeSifSetReg(uint32_t number, uint32_t value) {
-        if (number >= 0x80000000u && number <= 0x80000002u) {
-            auto& slot = softwareRegisters[number - 0x80000000u];
-            const auto previous = slot; slot = value;
-            if (!active()) return std::nullopt; // Observe real pre-reset writes; original kernel path still runs.
-            std::cerr << "[cooperative-sif-sysreg] number=0x" << std::hex << number << " value=0x" << value << std::dec << '\n';
-            boot->advance(4096);
-            return previous;
-        }
-        if (!active()) {
-            std::cerr << "[observed-ee-sif-setreg] number=0x" << std::hex << number << " value=0x" << value << std::dec << '\n';
-            if (boot && (number == 1 || number == 3 || number == 4)) boot->writeEe(busRegister(number), value);
-            return std::nullopt;
-        }
-        const auto address = busRegister(number), previous = boot->readEe(address);
-        cooperativeSifWrite(address, value);
-        return previous;
-    }
-    bool cooperativeSifWrite(uint32_t address, uint32_t value) {
-        if (!active() || !busAddress(address)) return false;
-        std::cerr << "[cooperative-sif-write] address=0x" << std::hex << address << " value=0x" << value << std::dec << '\n';
-        boot->writeEe(address, value);
-        boot->advance(4096);
-        return true;
-    }
 };
+Bridge bridge;
 
-std::recursive_mutex bridgeMutex;
-CooperativeIopBridge bridge;
+bool BridgeSink::readEe(uint32_t a, uint8_t* data, size_t n) {
+    const bool segment = a < 0x2000000u || (a >= 0x20000000u && a < 0x40000000u) || (a >= 0x80000000u && a < 0xa0000000u);
+    const uint32_t physical = a < 0x2000000u ? a : a & 0x1fffffffu;
+    if (!segment || physical > NativeSifCore::EeRamSize || n > NativeSifCore::EeRamSize - physical) return false;
+    if (!n) return true;
+    if (!owner->eeRam.data()) return false;
+    std::memcpy(data, owner->eeRam.data()+physical, n); return true;
+}
+bool BridgeSink::writeEe(uint32_t a, const uint8_t* data, size_t n) {
+    const bool segment = a < 0x2000000u || (a >= 0x20000000u && a < 0x40000000u) || (a >= 0x80000000u && a < 0xa0000000u);
+    const uint32_t physical = a < 0x2000000u ? a : a & 0x1fffffffu;
+    if (!segment || physical > NativeSifCore::EeRamSize || n > NativeSifCore::EeRamSize - physical) return false;
+    if (!n) return true;
+    if (!owner->eeRam.data()) return false;
+    std::memcpy(owner->eeRam.data()+physical, data, n); return true;
+}
+bool BridgeSink::readIop(uint32_t a, uint8_t* data, size_t n) { return owner->runtime && owner->runtime->readIopMemory(a,data,n); }
+bool BridgeSink::writeIop(uint32_t a, const uint8_t* data, size_t n) { return owner->runtime && owner->runtime->writeIopMemory(a,data,n); }
+void BridgeSink::deliverEeToIopDma(uint32_t dst, uint32_t src, uint32_t size, bool chainSegment) {
+    auto route = [&](uint32_t source, uint32_t destination, uint32_t bytes) {
+        try { processSifTransfer(owner->runtime, owner->eeRam.data(), {ps2x::iop::SifTransferKind::SetDma, ps2x::iop::SifTransferPhase::AfterCopy, source, destination, bytes}); }
+        catch (const StrictDeviceError&) { throw; }
+        catch (const std::exception& e) { throw StrictDeviceError(e.what()); }
+    };
+    if (!chainSegment) { route(src,dst,size); return; }
+    try {
+        std::array<uint8_t,4096> chunk{};
+        const uint32_t physicalSrc = src < 0x2000000u ? src : src & 0x1fffffffu;
+        for (size_t offset=0; offset<size;) {
+            const size_t count=std::min<size_t>(chunk.size(),size-offset);
+            if (!readEe(src+uint32_t(offset),chunk.data(),count)) throw StrictDeviceError("Cannot read SIF stream from EE RAM");
+            owner->chainStream.append(physicalSrc+uint32_t(offset),chunk.data(),count); offset+=count;
+        }
+        while (auto packet=owner->chainStream.next()) {
+            if (!packet->bytes.empty() &&
+                !writeIop(packet->target,packet->bytes.data(),packet->bytes.size()))
+                throw StrictDeviceError("Cannot write SIF1 chain payload to IOP RAM");
+            route(packet->sourceEe,packet->target,static_cast<uint32_t>(packet->bytes.size()));
+        }
+    } catch (const StrictDeviceError&) { owner->chainStream.reset(); throw; }
+    catch (const std::exception& e) { owner->chainStream.reset(); throw StrictDeviceError(e.what()); }
+}
+void BridgeSink::notifySif0ReceiveArmed(bool armed) {
+    owner->lastSinkArmed=armed;
+    nativeSifChannelSetReceiveEnabled(owner->runtime,armed);
+}
 }
 
-std::optional<uint32_t> eeIntcRead(uint32_t address) {
-    if (address != EeIntcStatus::Address) return std::nullopt;
-    std::lock_guard lock(bridgeMutex);
-    return bridge.readIntcStatus();
+void initializeNativeSif(PS2Runtime& runtime) {
+    {
+        std::lock_guard lock(nativeSifBridgeMutex());
+        bridge.runtime=&runtime;
+        bridge.eeRam={runtime.memory().getRDRAM(),PS2_RAM_SIZE};
+        bridge.eeScratchpad={runtime.memory().getScratchpad(),0x4000u};
+        bridge.core.reset(); bridge.chainStream.reset(); bridge.lastSinkArmed=false; bridge.pads={};
+        bridge.core.markCommandReceiverReady();
+        // Native peer is SIFINIT|CMDINIT|BOOTEND (0x70000), not firmware execution.
+        bridge.core.orIopFlags(0x50000u);
+        bridge.core.startSifReceive(bridge.sink);
+    }
+    ensureNativeMcservRoutes(&runtime);
 }
-bool eeIntcWrite(uint32_t address, uint32_t value) {
-    if (address != EeIntcStatus::Address) return false;
-    std::lock_guard lock(bridgeMutex);
-    bridge.acknowledgeIntcStatus(value);
+void resetNativeSifForReboot() {
+    std::lock_guard lock(nativeSifBridgeMutex()); bridge.core.reset(); bridge.core.markCommandReceiverReady(); bridge.core.orIopFlags(0x50000u);
+    bridge.core.startSifReceive(bridge.sink);
+    bridge.chainStream.reset(); bridge.pads={};
+}
+void deliverNativeSif0Reply(uint32_t address,const uint8_t* data,size_t size,bool raiseInterrupt) {
+    std::lock_guard lock(nativeSifBridgeMutex());
+    try {
+        if (!bridge.core.deliverSif0Reply(address,data,size,raiseInterrupt,bridge.sink))
+            throw StrictDeviceError("Native SIF0 reply rejected");
+    } catch (const StrictDeviceError&) { throw; }
+    catch (const std::exception& e) { throw StrictDeviceError(e.what()); }
+}
+void nativeBridgeSetSif0Receive(bool armed) {
+    std::lock_guard lock(nativeSifBridgeMutex());
+    if (armed) bridge.core.startSifReceive(bridge.sink);
+    else bridge.core.stopSif0(bridge.sink);
+}
+bool strictIopActive() { return false; }
+bool invokeNativeSifSyscall(uint8_t*, R5900Context* ctx, PS2Runtime* runtime, uint32_t number) {
+    std::lock_guard lock(nativeSifBridgeMutex());
+    if (runtime) { bridge.runtime=runtime; bridge.eeRam={runtime->memory().getRDRAM(),PS2_RAM_SIZE}; bridge.eeScratchpad={runtime->memory().getScratchpad(),0x4000u}; }
+    if (!ctx || !bridge.runtime) throw StrictDeviceError("Native SIF syscall requires context and runtime");
+    if (number==0x6b) { bridge.core.stopSif0(bridge.sink); return true; }
+    if (number==0x76) { ensureNativeMcservRoutes(bridge.runtime); setReturnS32(ctx,bridge.core.dmaStat(getRegU32(ctx,4))); return true; }
+    if (number==0x77) {
+        ensureNativeMcservRoutes(bridge.runtime);
+        static unsigned logs{};
+        if (logs++<32) {
+            const uint32_t dmat=getRegU32(ctx,4), count=getRegU32(ctx,5);
+            std::array<uint8_t,16> d{};
+            std::cerr << "[native-sif-setdma] dmat=0x" << std::hex << dmat << " count=" << std::dec << count;
+            if (bridge.sink.readEe(dmat,d.data(),d.size())) {
+                auto word=[&](unsigned p){ return uint32_t(d[p])|uint32_t(d[p+1])<<8|uint32_t(d[p+2])<<16|uint32_t(d[p+3])<<24; };
+                std::cerr << " src=0x" << std::hex << word(0) << " dst=0x" << word(4) << " size=0x" << word(8) << " attr=0x" << word(12);
+            }
+            std::cerr << std::dec << '\n';
+        }
+        try { setReturnS32(ctx,static_cast<int32_t>(bridge.core.setDma(getRegU32(ctx,4),getRegU32(ctx,5),bridge.sink))); }
+        catch (const StrictDeviceError&) { throw; } catch (const std::exception& e) { throw StrictDeviceError(e.what()); }
+        return true;
+    }
+    if (number==0x78) { ensureNativeMcservRoutes(bridge.runtime); try { setReturnS32(ctx,static_cast<int32_t>(bridge.core.setDChain(bridge.sink))); }
+        catch (const StrictDeviceError&) { throw; } catch (const std::exception& e) { throw StrictDeviceError(e.what()); } return true; }
+    return false;
+}
+bool getLastVirtualPadInput(VirtualPadInput& out) { std::lock_guard lock(nativeSifBridgeMutex()); if(!bridge.hasPad) return false; out=bridge.lastPad; return true; }
+void setCooperativeAudioSink(std::function<void(std::array<int32_t,2>)> sink) { std::lock_guard lock(nativeSifBridgeMutex()); bridge.audioSink=std::move(sink); /* Native audio producer is not wired yet. */ }
+bool advanceFirmwareIopWhileEeIdle() { return false; }
+void advanceFirmwareIopForEeCycles(uint64_t) {}
+void firmwareIopVideoEvent(bool start) {
+    std::lock_guard lock(nativeSifBridgeMutex()); bridge.lastVideoEvent=start;
+    if(start) for(auto& port:bridge.pads) for(auto& slot:port) if(slot.open) bridge.writePadNext(slot);
+}
+void publishVirtualPadInput(const VirtualPadInput& input) { std::lock_guard lock(nativeSifBridgeMutex()); bridge.lastPad=input; bridge.hasPad=true; }
+bool nativePadRpc(uint32_t sid,std::span<const uint8_t> request,std::span<uint8_t> response) {
+    std::lock_guard lock(nativeSifBridgeMutex());
+    if(sid==PadExtSid) {
+        std::fill(response.begin(),response.end(),0);
+        std::copy_n(request.begin(),std::min(request.size(),response.size()),response.begin());
+        static unsigned logs{}; if(logs++==0) std::cerr << "[native-pad] ext sid\n";
+        return true;
+    }
+    if(sid!=PadMainSid) return false;
+    if(request.size()<PadDataNewBytes || response.size()<PadDataNewBytes)
+        throw std::runtime_error("Unsupported padman RPC buffer size");
+    if(!bridge.eeRam.data()) throw std::runtime_error("Padman RPC without EE RAM");
+    std::fill(response.begin(),response.end(),0);
+    std::copy_n(request.begin(),PadDataNewBytes,response.begin());
+    const auto req=std::span<const uint8_t>(request);
+    const auto out=std::span<uint8_t>(response);
+    const uint32_t command=readPadWord(req,0);
+    if(bridge.padLogs++<64) std::cerr << "[native-pad] cmd=0x" << std::hex << command << std::dec << '\n';
+    const uint32_t port=readPadWord(req,1), slotNo=readPadWord(req,2);
+    auto valid=[&]() { return port<2 && slotNo<8; };
+    auto open=[&]() { return valid() && bridge.pads[port][slotNo].open; };
+    switch(command) {
+    case PadCmdInit: bridge.pads={}; writePadWord(out,3,1); break;
+    case PadCmdEnd: for(auto& p:bridge.pads) for(auto& s:p) s.open=false; writePadWord(out,3,1); break;
+    case PadCmdGetModVer: writePadWord(out,3,PadModVersion); break;
+    case PadCmdOpen: {
+        const uint32_t area=readPadWord(req,4);
+        uint32_t physical{};
+        if(valid() && bridge.eePhysical(area,PadEeAreaBytes,physical)) {
+            auto& target=bridge.pads[port][slotNo]; target={}; target.open=true; target.area=physical; target.modeIndex=1;
+            bridge.writePadBoth(target); writePadWord(out,3,1); writePadWord(out,5,area);
+            if(bridge.padLogs<64) std::cerr << "[native-pad] open port=" << port << " slot=" << slotNo << " area=0x" << std::hex << area << std::dec << '\n';
+        } else writePadWord(out,3,0);
+        break;
+    }
+    case PadCmdClose:
+        if(open()) { bridge.pads[port][slotNo].open=false; writePadWord(out,3,1); } else writePadWord(out,3,0);
+        break;
+    case PadCmdSetMainMode: {
+        const uint32_t mode=readPadWord(req,3), value=readPadWord(req,4);
+        if(open() && mode<2) { auto& p=bridge.pads[port][slotNo]; p.modeIndex=uint8_t(mode); p.lock=uint8_t(value); bridge.writePadBoth(p); writePadWord(out,5,1); }
+        else writePadWord(out,5,0);
+        break;
+    }
+    case PadCmdInfoMode: {
+        uint32_t result=0;
+        if(open()) {
+            auto& p=bridge.pads[port][slotNo]; const auto term=readPadWord(req,3), offs=readPadWord(req,4);
+            switch(term) {
+            case 1: case 2: result=p.modeIndex?7:4; break;
+            case 3: result=p.modeIndex; break;
+            case 4: result=offs==0xffffffffu?2:offs==0?4:offs==1?7:0; break;
+            default: result=uint32_t(-1); break;
+            }
+        }
+        writePadWord(out,5,result); break;
+    }
+    case PadCmdInfoAct: {
+        uint32_t result=0;
+        if(open()) { const auto act=readPadWord(req,3), val=readPadWord(req,4);
+            if(act==0xffffffffu) result=2;
+            else if(act<2 && val>=1 && val<=4) result=act==0?std::array<uint8_t,4>{1,0,0x2c,0}[val-1]:std::array<uint8_t,4>{1,0,0x3c,0}[val-1];
+            else result=uint32_t(-1);
+        }
+        writePadWord(out,5,result); break;
+    }
+    case PadCmdInfoComb:
+        writePadWord(out,5,open()?(readPadWord(req,3)==0xffffffffu?0u:uint32_t(-1)):0u); break;
+    case PadCmdSetActDir: case PadCmdSetActAlign:
+        if(open()) { auto& dst=command==PadCmdSetActDir?bridge.pads[port][slotNo].actDir:bridge.pads[port][slotNo].actAlign; std::copy_n(request.begin()+12,6,dst.begin()); }
+        writePadWord(out,5,open()?1:0); break;
+    case PadCmdGetBtnMask: writePadWord(out,3,open()?0xffffu:0u); break;
+    case PadCmdSetBtnInfo: writePadWord(out,4,open()?1:0); break;
+    case PadCmdSetVref: writePadWord(out,7,open()?1:0); break;
+    case PadCmdGetPortMax: writePadWord(out,3,2); break;
+    case PadCmdGetSlotMax: writePadWord(out,3,1); break;
+    case PadCmd14: writePadWord(out,2,1); break;
+    default:
+        if(bridge.padLogs<96) std::cerr << "[native-pad] unsupported cmd=0x" << std::hex << command << std::dec << '\n';
+        return false;
+    }
     return true;
 }
-void latchEeIntcCause(uint32_t cause) {
-    std::lock_guard lock(bridgeMutex);
-    bridge.latchIntcCause(cause);
-}
-
-std::optional<uint32_t> eeIpuRead(uint32_t address) {
-    if (!EeIpu::ownsRegisters(address) && !EeIpuDma::owns(address)) return std::nullopt;
-    std::lock_guard lock(bridgeMutex);
-    try { return bridge.readIpu(address); }
-    catch (const std::exception& error) { throw StrictDeviceError(error.what()); }
-}
-std::optional<uint64_t> eeIpuRead64(uint32_t address) {
-    if (!EeIpu::ownsRegisters(address)) return std::nullopt;
-    std::lock_guard lock(bridgeMutex);
-    try { return bridge.readIpu64(address); }
-    catch (const std::exception& error) { throw StrictDeviceError(error.what()); }
-}
-bool eeIpuWrite(uint32_t address,uint32_t value) {
-    if (!EeIpu::ownsRegisters(address) && !EeIpuDma::owns(address)) return false;
-    std::lock_guard lock(bridgeMutex);
-    try { bridge.writeIpu(address,value); return true; }
-    catch (const std::exception& error) { throw StrictDeviceError(error.what()); }
-}
-bool eeIpuWrite64(uint32_t address,uint64_t value) {
-    if (!EeIpu::ownsRegisters(address)) return false;
-    if (address!=EeIpu::Command) throw StrictDeviceError("Unsupported IPU 64-bit register write");
-    return eeIpuWrite(address,static_cast<uint32_t>(value));
-}
-void writeEeIpuInput(std::span<const uint8_t,16> bytes) {
-    std::lock_guard lock(bridgeMutex);
-    try { bridge.writeIpuInput(bytes); }
-    catch (const std::exception& error) { throw StrictDeviceError(error.what()); }
-}
-void readEeIpuOutput(std::span<uint8_t,16> bytes) {
-    std::lock_guard lock(bridgeMutex);
-    try { bridge.readIpuOutput(bytes); }
-    catch (const std::exception& error) { throw StrictDeviceError(error.what()); }
-}
-bool takeEeIpuInterrupt() {
-    std::lock_guard lock(bridgeMutex);
-    try { return bridge.takeIpuInterrupt(); }
-    catch (const std::exception& error) { throw StrictDeviceError(error.what()); }
-}
-uint32_t takeEeIpuDmaCompletions() {
-    std::lock_guard lock(bridgeMutex);
-    try { return bridge.takeIpuDmaCompletions(); }
-    catch (const std::exception& error) { throw StrictDeviceError(error.what()); }
-}
-
-void prepareCooperativeIop(const IopBootInputs& inputs) {
-    std::lock_guard lock(bridgeMutex);
-    return bridge.prepareCooperativeIop(inputs);
-}
-void setCooperativeAudioSink(std::function<void(std::array<int32_t,2>)> sink) {
-    std::lock_guard lock(bridgeMutex);
-    bridge.setAudioSink(std::move(sink));
-}
-void activateCooperativeIop(std::string_view arguments, uint32_t mode) {
-    std::lock_guard lock(bridgeMutex);
-    return bridge.activateCooperativeIop(arguments, mode);
-}
-void beginFirmwareExperiment() {
-    std::lock_guard lock(bridgeMutex);
-    return bridge.beginFirmwareExperiment();
-}
-void finishFirmwareExperiment() {
-    std::lock_guard lock(bridgeMutex);
-    return bridge.finishFirmwareExperiment();
-}
-void enterGameAfterFirmware() {
-    std::lock_guard lock(bridgeMutex);
-    return bridge.enterGameAfterFirmware();
-}
-bool strictIopActive() {
-    std::lock_guard lock(bridgeMutex);
-    return bridge.strictIopActive();
-}
-bool firmwareGameEntryActive() {
-    std::lock_guard lock(bridgeMutex);
-    return bridge.firmwareGameEntryActive();
-}
-void bindFirmwareEeRam(std::span<uint8_t> ram, std::span<uint8_t> scratchpad,
-                       uint32_t initialEnableWord, std::function<uint32_t()> dmaControl) {
-    std::lock_guard lock(bridgeMutex);
-    return bridge.bindFirmwareEeRam(ram, scratchpad, initialEnableWord, std::move(dmaControl));
-}
-void advanceFirmwareIop() {
-    std::lock_guard lock(bridgeMutex);
-    return bridge.advanceFirmwareIop();
-}
-bool advanceFirmwareIopWhileEeIdle() {
-    std::lock_guard lock(bridgeMutex);
-    return bridge.advanceFirmwareIopWhileEeIdle();
-}
-void advanceFirmwareIopForEeCycles(uint64_t cycles) {
-    std::lock_guard lock(bridgeMutex);
-    bridge.advanceFirmwareIopForEeCycles(cycles);
-}
-void firmwareIopVideoEvent(bool start) {
-    std::lock_guard lock(bridgeMutex);
-    bridge.videoEvent(start);
-}
-void publishVirtualPadInput(const VirtualPadInput& input) {
-    std::lock_guard lock(bridgeMutex);
-    bridge.publishPadInput(input);
-}
-bool takeFirmwareDmaCompletion() {
-    std::lock_guard lock(bridgeMutex);
-    return bridge.takeFirmwareDmaCompletion();
-}
-bool takeFirmwareSif0Completion() {
-    std::lock_guard lock(bridgeMutex);
-    return bridge.takeFirmwareSif0Completion();
-}
+bool takeFirmwareDmaCompletion() { std::lock_guard lock(nativeSifBridgeMutex()); return bridge.core.takeSif1Completion(); }
+bool takeFirmwareSif0Completion() { std::lock_guard lock(nativeSifBridgeMutex()); return bridge.core.takeSif0Completion(); }
 std::optional<uint32_t> firmwareDmaRead(uint32_t address) {
-    std::lock_guard lock(bridgeMutex);
-    return bridge.firmwareDmaRead(address);
+    std::lock_guard lock(nativeSifBridgeMutex()); if(!bridge.core.contains(address)) return std::nullopt;
+    uint32_t value{}; if(!bridge.core.read(address,value)) throw StrictDeviceError("Rejected native SIF MMIO read"); return value;
 }
-bool firmwareDmaWrite(uint32_t address, uint32_t value) {
-    std::lock_guard lock(bridgeMutex);
-    return bridge.firmwareDmaWrite(address, value);
+bool firmwareDmaWrite(uint32_t address,uint32_t value) {
+    std::lock_guard lock(nativeSifBridgeMutex()); if(!bridge.core.contains(address)) return false;
+    ensureNativeMcservRoutes(bridge.runtime);
+    uint32_t chcr{};
+    const bool chainStart = address==0x1000c400u && (value&0x100u);
+    const bool resume = (address==0x1000f520u || address==0x1000f590u) &&
+        !(value&0x10000u) && bridge.core.read(0x1000c400u,chcr) && (chcr&0x100u);
+    if ((chainStart || resume) && bridge.runtime &&
+        !(bridge.runtime->memory().read32(0x1000e000u)&1u))
+        throw StrictDeviceError("Native SIF1 DMA requires guest DMAE enable (D_CTRL bit 0)");
+    try { if(!bridge.core.write(address,value,bridge.sink)) throw StrictDeviceError(bridge.core.lastError().empty()?"Rejected native SIF MMIO write":bridge.core.lastError()); }
+    catch(const StrictDeviceError&) { throw; } catch(const std::exception& e) { throw StrictDeviceError(e.what()); }
+    if (address == 0x1000f590u)
+        drakengard::trace::emitCounted(drakengard::trace::Kind::EeDmaControl, address, value, 0, 0);
+    return true;
 }
-std::optional<uint32_t> cooperativeSifRead(uint32_t address) {
-    std::lock_guard lock(bridgeMutex);
-    return bridge.cooperativeSifRead(address);
-}
-std::optional<uint32_t> cooperativeSifGetReg(uint32_t number) {
-    std::lock_guard lock(bridgeMutex);
-    return bridge.cooperativeSifGetReg(number);
-}
-std::optional<uint32_t> cooperativeSifSetReg(uint32_t number, uint32_t value) {
-    std::lock_guard lock(bridgeMutex);
-    return bridge.cooperativeSifSetReg(number, value);
-}
-bool cooperativeSifWrite(uint32_t address, uint32_t value) {
-    std::lock_guard lock(bridgeMutex);
-    return bridge.cooperativeSifWrite(address, value);
-}
+std::optional<uint32_t> cooperativeSifRead(uint32_t address) { return firmwareDmaRead(address); }
+bool cooperativeSifWrite(uint32_t address,uint32_t value) { return firmwareDmaWrite(address,value); }
+std::optional<uint32_t> cooperativeSifGetReg(uint32_t number) { std::lock_guard lock(nativeSifBridgeMutex()); uint32_t value{}; return bridge.core.getReg(number,value)?std::optional<uint32_t>(value):std::nullopt; }
+std::optional<uint32_t> cooperativeSifSetReg(uint32_t number,uint32_t value) { std::lock_guard lock(nativeSifBridgeMutex()); uint32_t previous{}; return bridge.core.setReg(number,value,previous)?std::optional<uint32_t>(previous):std::nullopt; }
+std::optional<uint32_t> eeIntcRead(uint32_t address) { if(address!=EeIntcStatus::Address) return std::nullopt; std::lock_guard lock(nativeSifBridgeMutex()); return bridge.readIntcStatus(); }
+bool eeIntcWrite(uint32_t address,uint32_t value) { if(address!=EeIntcStatus::Address) return false; std::lock_guard lock(nativeSifBridgeMutex()); bridge.acknowledgeIntcStatus(value); return true; }
+void latchEeIntcCause(uint32_t cause) { std::lock_guard lock(nativeSifBridgeMutex()); bridge.latchIntcCause(cause); }
+std::optional<uint32_t> eeIpuRead(uint32_t address) { if(!EeIpu::ownsRegisters(address)&&!EeIpuDma::owns(address)) return std::nullopt; std::lock_guard lock(nativeSifBridgeMutex()); try{return bridge.readIpu(address);}catch(const std::exception& e){throw StrictDeviceError(e.what());} }
+std::optional<uint64_t> eeIpuRead64(uint32_t address) { if(!EeIpu::ownsRegisters(address)) return std::nullopt; std::lock_guard lock(nativeSifBridgeMutex()); try{return bridge.readIpu64(address);}catch(const std::exception& e){throw StrictDeviceError(e.what());} }
+bool eeIpuWrite(uint32_t address,uint32_t value) { if(!EeIpu::ownsRegisters(address)&&!EeIpuDma::owns(address)) return false; std::lock_guard lock(nativeSifBridgeMutex()); try{bridge.writeIpu(address,value);return true;}catch(const std::exception& e){throw StrictDeviceError(e.what());} }
+bool eeIpuWrite64(uint32_t address,uint64_t value) { if(!EeIpu::ownsRegisters(address)) return false; if(address!=EeIpu::Command) throw StrictDeviceError("Unsupported IPU 64-bit register write"); return eeIpuWrite(address,static_cast<uint32_t>(value)); }
+void writeEeIpuInput(std::span<const uint8_t,16> bytes) { std::lock_guard lock(nativeSifBridgeMutex()); try{bridge.writeIpuInput(bytes);}catch(const std::exception& e){throw StrictDeviceError(e.what());} }
+void readEeIpuOutput(std::span<uint8_t,16> bytes) { std::lock_guard lock(nativeSifBridgeMutex()); try{bridge.readIpuOutput(bytes);}catch(const std::exception& e){throw StrictDeviceError(e.what());} }
+bool takeEeIpuInterrupt() { std::lock_guard lock(nativeSifBridgeMutex()); try{return bridge.takeIpuInterrupt();}catch(const std::exception& e){throw StrictDeviceError(e.what());} }
+uint32_t takeEeIpuDmaCompletions() { std::lock_guard lock(nativeSifBridgeMutex()); try{return bridge.takeIpuDmaCompletions();}catch(const std::exception& e){throw StrictDeviceError(e.what());} }
 }

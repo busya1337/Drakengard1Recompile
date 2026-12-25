@@ -62,74 +62,41 @@ class OfflineDependencyTests(unittest.TestCase):
                 patch_offline_ffmpeg(root)
 
     def test_offline_requires_dependency_directory_and_packaged_tool(self):
-        with patch.object(sys, "argv", ["build_pal.py", "iso", "bios", "--offline"]):
+        with patch.object(sys, "argv", ["build_pal.py", "iso", "--offline"]):
             with self.assertRaises(SystemExit) as error:
                 build_pal.main()
             self.assertEqual(error.exception.code, 2)
 
-    def test_package_rejects_mismatched_copied_work_file(self):
+    def test_package_rejects_wrong_iso_before_output_creation(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "work/iop-boot-plan-001").mkdir(parents=True)
-            (root / "work/iop-hardware-002").mkdir(parents=True)
-            (root / "work/pcsx2-reference/bios").mkdir(parents=True)
-            names = [
-                "iop-boot-plan-001/boot-plan.bin",
-                "iop-hardware-002/hardware-state.bin",
-                "pcsx2-reference/bios/Europe.bin",
-                "pcsx2-reference/bios/Europe.mec",
-            ]
-            for name in names:
-                (root / "work" / name).write_bytes(name.encode())
             iso = root / "game.iso"
             iso.write_bytes(b"iso")
-            runner = root / "runner"
-            runner.write_bytes(b"runner")
-            expected_hashes = {key: fingerprint(root / "work" / name)["sha256"]
-                               for key, name in zip(
-                                   ["boot_plan", "hardware_state", "bios", "mec"], names)}
-            expected_hashes["iso"] = fingerprint(iso)["sha256"]
-            expected_hashes["hardware_state"] = "0" * 64
             with patch.object(package_pal, "ROOT", root), \
-                    patch.object(package_pal, "runner_executable", return_value=runner), \
-                    patch.object(package_pal, "expected", side_effect=expected_hashes.__getitem__), \
+                    patch.object(package_pal, "fingerprint", return_value={"sha256": "bad"}), \
+                    patch.object(package_pal, "expected", return_value="expected"), \
                     patch.object(sys, "argv", ["package_pal.py", str(iso), "--out", str(root / "out")]):
                 with self.assertRaises(SystemExit) as error:
                     package_pal.main()
             self.assertEqual(error.exception.code, 2)
-            self.assertEqual((root / "out/data/hardware-state.bin").read_bytes(),
-                             b"iop-hardware-002/hardware-state.bin")
-            self.assertFalse((root / "out/data/boot.elf").exists())
+            self.assertFalse((root / "out").exists())
 
     def test_package_refuses_symlinked_data_destination(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            names = [
-                "iop-boot-plan-001/boot-plan.bin",
-                "iop-hardware-002/hardware-state.bin",
-                "pcsx2-reference/bios/Europe.bin",
-                "pcsx2-reference/bios/Europe.mec",
-            ]
-            for name in names:
-                path = root / "work" / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(name.encode())
             iso = root / "game.iso"
             iso.write_bytes(b"iso")
             runner = root / "runner"
             runner.write_bytes(b"runner")
             output = root / "out"
-            (output / "data").mkdir(parents=True)
+            output.mkdir()
             victim = root / "victim"
             victim.write_bytes(b"keep")
-            (output / "data/boot-plan.bin").symlink_to(victim)
-            hashes = {key: fingerprint(root / "work" / name)["sha256"]
-                      for key, name in zip(
-                          ["boot_plan", "hardware_state", "bios", "mec"], names)}
-            hashes["iso"] = fingerprint(iso)["sha256"]
+            (output / "data").symlink_to(victim)
             with patch.object(package_pal, "ROOT", root), \
                     patch.object(package_pal, "runner_executable", return_value=runner), \
-                    patch.object(package_pal, "expected", side_effect=hashes.__getitem__), \
+                    patch.object(package_pal, "fingerprint", return_value=fingerprint(iso)), \
+                    patch.object(package_pal, "expected", return_value=fingerprint(iso)["sha256"]), \
                     patch.object(sys, "argv", ["package_pal.py", str(iso), "--out", str(output)]):
                 with self.assertRaises(SystemExit) as error:
                     package_pal.main()

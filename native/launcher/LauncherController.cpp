@@ -189,10 +189,8 @@ LauncherController::LauncherController(QString gameDir, ExpectedHashes hashes, Q
         lastNonZeroVolume = gameVolume;
     }
     if (validConfig) {
-        iso=GameConfig::resolvePath(dir,config.iso()); bios=GameConfig::resolvePath(dir,config.bios()); mec=GameConfig::resolvePath(dir,config.mec());
-        savedIso=iso; savedBios=bios; savedMec=mec;
-        hashRepairNeeded=config.biosHash()!=expected.bios || config.mecHash()!=expected.mec;
-        isDirty=hashRepairNeeded;
+        iso=GameConfig::resolvePath(dir,config.iso()); bootElf=GameConfig::resolvePath(dir,config.bootElf());
+        savedIso=iso; isDirty=false;
         verifyAsync();
     } else { verified.ready=false; emit configChanged(); }
 }
@@ -251,8 +249,7 @@ void LauncherController::startKitBuild() {
     kitBuild.setProcessEnvironment(environment);
     kitBuild.setProcessChannelMode(QProcess::MergedChannels);
     kitBuild.setWorkingDirectory(kitRoot);
-    kitBuild.start(python, {setup, "--kit", kitRoot, "--iso", iso, "--bios", bios,
-                            "--install-dir", kitInstallDir});
+    kitBuild.start(python, {setup, "--kit", kitRoot, "--iso", iso, "--install-dir", kitInstallDir});
     logEvent("Kit build started: " + kitRoot);
 }
 void LauncherController::failKitBuild(const QString& reason) {
@@ -297,78 +294,38 @@ void LauncherController::handleKitBuildOutput(const QByteArray& output) {
 }
 void LauncherController::showCheckingRows() {
     verificationMessageText.clear();
-    const QStringList names{"Образ игры (ISO)", "BIOS"};
-    const QStringList paths{iso,bios};
+    const QStringList names{"Образ игры (ISO)", "boot.elf"};
+    const QStringList paths{iso,bootElf};
     fileRows.clear();
     for (int i=0;i<names.size();++i)
         fileRows.push_back(QVariantMap{{"name",names[i]},{"path",paths[i]},{"state","checking"},{"message","Проверка…"}});
 }
 void LauncherController::applyVerification(const VerificationResult& result) {
-    const bool primaryOk = result.files.size() > 1 &&
-        result.files[0].state == FileState::Ok && result.files[1].state == FileState::Ok;
-    if (result.files.size() > 0 && result.files[0].state == FileState::Ok) {
+    if (!result.files.isEmpty() && result.files[0].state == FileState::Ok) {
         const QFileInfo info(iso);
-        cachedIsoPath = QDir::cleanPath(info.absoluteFilePath());
-        cachedIsoSize = info.size();
-        cachedIsoMtime = info.lastModified().toMSecsSinceEpoch();
-        cachedIsoHash = expected.iso;
-    } else {
-        cachedIsoPath.clear();
-        cachedIsoHash.clear();
-        cachedIsoSize = -1;
-        cachedIsoMtime = -1;
-    }
-    if (result.ready) logEvent("Verification complete: ready");
-    else {
-        QStringList failures;
-        for (const int index : {0, 1, 8}) {
-            if (index < result.files.size() && result.files[index].state != FileState::Ok) {
-                const auto& file = result.files[index];
-                failures << QString("%1 (%2): %3").arg(file.name, file.path, file.message);
-            }
-        }
-        if (primaryOk) {
-            for (const int index : {2, 3, 4, 5, 6, 7, 9}) {
-                if (index < result.files.size() && result.files[index].state != FileState::Ok) {
-                    const auto& file = result.files[index];
-                    failures << QString("%1 (%2): %3").arg(file.name, file.path, file.message);
-                }
-            }
-        }
-        logEvent("Verification complete: " + failures.join("; "));
-    }
+        cachedIsoPath = QDir::cleanPath(info.absoluteFilePath()); cachedIsoSize = info.size();
+        cachedIsoMtime = info.lastModified().toMSecsSinceEpoch(); cachedIsoHash = expected.iso;
+    } else { cachedIsoPath.clear(); cachedIsoHash.clear(); cachedIsoSize = cachedIsoMtime = -1; }
     verified = result;
     if (!result.ready) isDirty = true;
-    verificationMessageText.clear();
-    if (!result.ready && primaryOk) {
-        QStringList details;
-        for (const int index : {2, 3, 4, 5, 6, 7, 9}) {
-            if (index >= result.files.size() || result.files[index].state == FileState::Ok) continue;
-            const auto& failure = result.files[index];
-            QString detail = failure.name;
-            if (!failure.path.isEmpty())
-                detail += " (" + QDir::fromNativeSeparators(QDir(dir).relativeFilePath(failure.path)) + ")";
-            detail += ": " + failure.message;
-            details.push_back(detail);
-        }
-        verificationMessageText = details.join('\n');
-    }
-    const QStringList names{"Образ игры (ISO)", "BIOS"};
-    const QStringList paths{iso,bios};
+    QStringList details;
     fileRows.clear();
-    for (int i=0; i<2; ++i) {
-        const int resultIndex = i;
-        FileResult f = resultIndex < result.files.size() ? result.files[resultIndex] : FileResult{};
-        if (i == 1) {
-            for (const auto& core : result.files)
-                if (core.name.startsWith("BIOS") && core.state != FileState::Ok) f = core;
+    const QStringList names{"Образ игры (ISO)", "boot.elf"};
+    const QStringList paths{iso, bootElf};
+    for (int i = 0; i < 2; ++i) {
+        const FileResult f = i < result.files.size() ? result.files[i] : FileResult{};
+        if (f.state != FileState::Ok) {
+            logEvent(QString("Verification failure: %1 (%2): %3").arg(f.name, f.path, f.message));
+            details << QString("%1 (%2): %3").arg(f.name, f.path, f.message);
         }
-        QString stateName;
-        switch (f.state) { case FileState::Ok: stateName="ok"; break; case FileState::Missing: stateName="missing"; break; case FileState::Mismatch: stateName="mismatch"; break; case FileState::UnsupportedProfile: stateName="unsupported"; break; }
-        fileRows.push_back(QVariantMap{{"name",names[i]},{"path",paths[i]},{"state",stateName},{"message",f.message}});
+        const char* state = f.state == FileState::Ok ? "ok" : f.state == FileState::Missing ? "missing" :
+            f.state == FileState::Mismatch ? "mismatch" : "unsupported";
+        fileRows.push_back(QVariantMap{{"name", names[i]}, {"path", paths[i]}, {"state", state}, {"message", f.message}});
     }
+    verificationMessageText = details.join('\n');
     if (result.ready && !isDirty) maybeStartKitBuild();
 }
+
 void LauncherController::verifyAsync() {
     if (!validConfig) return;
     ++generation;
@@ -381,37 +338,25 @@ void LauncherController::verifyAsync() {
 void LauncherController::startVerification() {
     if (!validConfig || watcher.isRunning()) { pending=true; return; }
     runningGeneration=generation;
-    const auto c=config; const auto e=expected; const auto d=dir; const auto i=iso, b=bios, m=mec;
-    const bool saved = i==savedIso && b==savedBios && m==savedMec && !hashRepairNeeded;
-    VerificationInputs inputs = saved ? configVerificationInputs(c,d) : wizardVerificationInputs(c,d,i,b);
+    const auto c=config; const auto e=expected; const auto d=dir; const auto i=iso;
+    VerificationInputs inputs = i==savedIso ? configVerificationInputs(c,d) : wizardVerificationInputs(c,d,i);
     if (!launchAfter) {
-        inputs.cachedIsoPath = cachedIsoPath;
-        inputs.cachedIsoSize = cachedIsoSize;
-        inputs.cachedIsoMtime = cachedIsoMtime;
-        inputs.cachedIsoHash = cachedIsoHash;
+        inputs.cachedIsoPath = cachedIsoPath; inputs.cachedIsoSize = cachedIsoSize;
+        inputs.cachedIsoMtime = cachedIsoMtime; inputs.cachedIsoHash = cachedIsoHash;
     }
-    watcher.setFuture(QtConcurrent::run([e,inputs] {
-        return verifyAndExtract(e, inputs);
-    }));
+    watcher.setFuture(QtConcurrent::run([e,inputs] { return verifyAndExtract(e, inputs); }));
 }
 void LauncherController::setSelection(QString* target,const QString& path) {
     if (gameActive()) { launchErr="Пути нельзя менять во время игры."; emit statusChanged(); return; }
     if (path.isEmpty() || path.contains('\n') || path.contains('\r') || path.contains(QChar(0))) { launchErr="Путь не должен быть пустым или содержать перевод строки."; emit statusChanged(); return; }
     const QString selected=GameConfig::resolvePath(dir,path);
     if (*target == selected) return;
-    cancelLaunchIntent();
-    *target=selected; logEvent(QString("Path selected: %1").arg(target == &iso ? "ISO=" : "BIOS=") + selected); isDirty=(iso!=savedIso || bios!=savedBios || mec!=savedMec || hashRepairNeeded); launchErr.clear(); emit selectionChanged(); emit statusChanged(); verifyAsync();
+    cancelLaunchIntent(); *target=selected;
+    logEvent("Path selected: ISO=" + selected); isDirty=(iso!=savedIso); launchErr.clear();
+    emit selectionChanged(); emit statusChanged(); verifyAsync();
 }
 void LauncherController::setIsoPath(const QString& p) { setSelection(&iso,p); }
-void LauncherController::setBiosPath(const QString& p) {
-    if (gameActive()) { launchErr="Пути нельзя менять во время игры."; emit statusChanged(); return; }
-    if (p.isEmpty() || p.contains('\n') || p.contains('\r') || p.contains(QChar(0))) { launchErr="Путь не должен быть пустым или содержать перевод строки."; emit statusChanged(); return; }
-    const QString selected=GameConfig::resolvePath(dir,p);
-    if (selected==bios) return;
-    cancelLaunchIntent();
-    bios=selected; logEvent("Path selected: BIOS=" + selected); isDirty=(iso!=savedIso || bios!=savedBios || mec!=savedMec || hashRepairNeeded);
-    launchErr.clear(); emit selectionChanged(); emit statusChanged(); verifyAsync();
-}
+
 void LauncherController::verifyNow() {
     if (gameActive()) { launchErr="Проверку нельзя запускать во время игры."; emit statusChanged(); return; }
     if (!verifying && !watcher.isRunning()) verifyAsync();
@@ -423,11 +368,11 @@ bool LauncherController::saveConfig() {
 bool LauncherController::writeConfigNow() {
     if (!expected.complete() || !ready() || !isDirty) { logEvent("saveConfig failed: profile not ready or unchanged"); return false; }
     QString error;
-    if (!config.writeVerified(configFile,iso,bios,expected.bios,mec,expected.mec,&error)) { logEvent("saveConfig failed: " + error); launchErr=error; emit statusChanged(); return false; }
+    if (!config.writeVerified(configFile,iso,&error)) { logEvent("saveConfig failed: " + error); launchErr=error; emit statusChanged(); return false; }
     if (!GameConfig::read(configFile,&config,&error)) { logEvent("saveConfig failed: " + error); launchErr=error; emit statusChanged(); return false; }
     configOriginalBytes = config.rawBytes();
-    iso=GameConfig::resolvePath(dir,config.iso()); bios=GameConfig::resolvePath(dir,config.bios()); mec=GameConfig::resolvePath(dir,config.mec());
-    savedIso=iso; savedBios=bios; savedMec=mec; isDirty=false; hashRepairNeeded=false;
+    iso=GameConfig::resolvePath(dir,config.iso()); bootElf=GameConfig::resolvePath(dir,config.bootElf());
+    savedIso=iso; isDirty=false;
     verifying=false; pending=false; ++generation;
     applyVerification(verified);
     status="Профиль сохранён."; launchErr.clear();
@@ -492,11 +437,8 @@ void LauncherController::launchGame() {
     validConfig=true;
     errorConfig.clear();
     iso=GameConfig::resolvePath(dir,config.iso());
-    bios=GameConfig::resolvePath(dir,config.bios());
-    mec=GameConfig::resolvePath(dir,config.mec());
-    savedIso=iso; savedBios=bios; savedMec=mec;
-    hashRepairNeeded=config.biosHash()!=expected.bios || config.mecHash()!=expected.mec;
-    isDirty=hashRepairNeeded;
+    bootElf=GameConfig::resolvePath(dir,config.bootElf());
+    savedIso=iso; isDirty=false;
     refreshSaves();
     if (SavesManager::isCardInUse(activeCard)) {
         finishLaunchError("Карта памяти используется другим процессом.");
@@ -614,18 +556,18 @@ void LauncherController::cancelLaunchIntent() {
 }
 void LauncherController::openBrowser(const QString& mode, const QString& start) {
     if (gameActive()) { launchErr="Выбор файлов недоступен во время игры."; emit statusChanged(); return; }
-    if (mode!="iso"&&mode!="bios"&&mode!="card"&&mode!="cardImportFile"&&mode!="cardImportFolder"&&mode!="cardExportFolder") return;
+    if (mode!="iso"&&mode!="card"&&mode!="cardImportFile"&&mode!="cardImportFolder"&&mode!="cardExportFolder") return;
     if (pickerOpen) return;
     pickerMode = mode;
     pickerOpen = true;
     QString selected = start;
-    if (selected.isEmpty()) selected = mode=="iso" ? iso : mode=="bios" ? bios : QString();
+    if (selected.isEmpty()) selected = mode=="iso" ? iso : QString();
     QFileInfo fi(selected);
     QString folder = fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
     if (folder.isEmpty() || !QFileInfo(folder).isDir()) folder = QDir::homePath();
     if (folder.isEmpty() || !QFileInfo(folder).isDir()) folder = QDir::rootPath();
-    const QString title = mode=="iso" ? "Выбор ISO" : mode=="bios" ? "Выбор BIOS" : mode=="card" ? "Выбор карты памяти" : mode=="cardImportFile" ? "Импорт карты памяти" : mode=="cardImportFolder" ? "Импорт карты из папки" : "Экспорт карты в папку";
-    const QString filter = mode=="iso" ? "*.iso *.ISO" : mode=="bios" ? "*.bin *.BIN" : "*.ps2 *.PS2";
+    const QString title = mode=="iso" ? "Выбор ISO" : mode=="card" ? "Выбор карты памяти" : mode=="cardImportFile" ? "Импорт карты памяти" : mode=="cardImportFolder" ? "Импорт карты из папки" : "Экспорт карты в папку";
+    const QString filter = mode=="iso" ? "*.iso *.ISO" : "*.ps2 *.PS2";
     emit pickerRequested(mode, QUrl::fromLocalFile(folder), title, (mode=="cardImportFolder"||mode=="cardExportFolder") ? QStringList() : QStringList{filter}, mode=="cardImportFolder"||mode=="cardExportFolder");
     emit browserChanged();
 }
@@ -634,7 +576,6 @@ void LauncherController::applyPickedPath(const QString& mode, const QUrl& url) {
     if (url.isLocalFile()) {
         const QString path = url.toLocalFile();
         if (mode=="iso") setIsoPath(path);
-        else if (mode=="bios") setBiosPath(path);
         else if (mode=="card") setActiveCard(path);
         else if (mode=="cardImportFile" || mode=="cardImportFolder") importCardFromPath(path);
         else if (mode=="cardExportFolder") exportCardToFolder(path);

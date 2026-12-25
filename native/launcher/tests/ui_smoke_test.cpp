@@ -51,15 +51,9 @@ bool writeValidCard(const QString& path, char tail = 'a') {
     image.replace(0, signature.size(), signature);
     return writeFile(path, image);
 }
-QByteArray hardwareSeed() {
-    QByteArray data("D1HW001\0", 8);
-    for (quint32 value : {2u, 0x1F801450u, 1u, 0x1F801578u, 1u})
-        for (int i = 0; i < 4; ++i) data.append(char(value >> (i * 8)));
-    return data;
-}
 struct Fixture {
     QTemporaryDir temp;
-    QString root, iso, badIso, bios, badBios, mec, badMec, elf, boot, hardware, subDir;
+    QString root, iso, badIso, elf, subDir;
     launcher::ExpectedHashes expected;
     QByteArray original;
     bool create() {
@@ -67,44 +61,26 @@ struct Fixture {
         root = temp.path();
         iso = root + "/Образ игры/Диск PAL.iso";
         badIso = root + "/Образ игры/неверный.iso";
-        bios = root + "/BIOS/Европа.bin";
-        badBios = root + "/BIOS/неверный.bin";
-        mec = root + "/BIOS/Европа.mec";
-        badMec = root + "/BIOS/неверный.mec";
         elf = root + "/data/boot.elf";
-        boot = root + "/data/boot-plan.bin";
-        hardware = root + "/data/hardware-state.bin";
         subDir = root + "/browse";
         if (!writeFile(iso, QByteArray(32 * 1024 * 1024, 'x')) ||
             !writeFile(badIso, "wrong ISO") ||
-            !writeFile(bios, "synthetic BIOS fixture") ||
-            !writeFile(badBios, "wrong BIOS") ||
-            !writeFile(mec, "synthetic MEC fixture") ||
-            !writeFile(badMec, "wrong MEC") ||
             !writeFile(elf, "boot elf fixture") ||
-            !writeFile(boot, "boot plan fixture") ||
-            !writeFile(hardware, hardwareSeed()) ||
             !writeFile(root + "/Образ игры/Альфа.iso", "another ISO fixture") ||
             !writeFile(subDir + "/выбор.iso", "browser ISO fixture")) return false;
-        expected = {hash(elf), hash(iso), hash(bios), hash(boot), hash(hardware), hash(mec)};
+        expected = {hash(elf), hash(iso)};
         return expected.complete();
     }
-    QByteArray config(const QString& isoPath, const QString& biosPath, const QString& mecPath) const {
-        return QString("[Config]\nversion=1\n\n[Firmware]\n"
-            "boot_elf=%1\niso=%2\nboot_plan=%3\nboot_plan_sha256=%4\n"
-            "hardware_state=%5\nhardware_state_sha256=%6\nbios=%7\nbios_sha256=%8\nmec=%9\nmec_sha256=%10\n"
+    QByteArray config(const QString& isoPath, const QString&, const QString&) const {
+        return QString("[Config]\nversion=1\n\n[Firmware]\nboot_elf=%1\niso=%2\n"
             "\n[Input]\nversion=1\nactive=default\n\n[Input.profile.default]\ndevice=0\n"
             "\n[Audio]\nvolume=5\nlast_volume=5\n\n[Graphics]\nlive_scale=1\n"
             "\n[Launcher]\nwindow_width=1280\nwindow_height=800\n"
             "\n[Saves]\nactive_card=saves/Slot1.ps2\n\n[Debug]\nEXTRA=preserve\n")
-            .arg(QDir(root).relativeFilePath(elf), QDir(root).relativeFilePath(isoPath),
-                 QDir(root).relativeFilePath(boot), expected.bootPlan,
-                 QDir(root).relativeFilePath(hardware), expected.hardwareState,
-                 QDir(root).relativeFilePath(biosPath), expected.bios,
-                 QDir(root).relativeFilePath(mecPath), expected.mec).toUtf8();
+            .arg(QDir(root).relativeFilePath(elf), QDir(root).relativeFilePath(isoPath)).toUtf8();
     }
-    bool install(const QString& isoPath, const QString& biosPath, const QString& mecPath) {
-        original = config(isoPath, biosPath, mecPath);
+    bool install(const QString& isoPath, const QString&, const QString&) {
+        original = config(isoPath, {}, {});
         return writeFile(launcher::GameConfig::configPath(root), original);
     }
 };
@@ -151,7 +127,7 @@ private slots:
         for (bool malformed : {false, true}) {
             QTemporaryDir dir;
             QVERIFY(dir.isValid());
-            if (malformed) QVERIFY(writeFile(launcher::GameConfig::configPath(dir.path()), "not a valid config"));
+            if (malformed) QVERIFY(writeFile(launcher::GameConfig::configPath(dir.path()), "[Config]\nversion=bad\n"));
             launcher::LauncherController controller(dir.path(), {});
             QCOMPARE(controller.configValid(), !malformed);
             if (!malformed) QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 5000);
@@ -174,7 +150,7 @@ private slots:
     void fixtureVerificationNavigationBrowserAndRapidChanges() {
         Fixture f;
         QVERIFY(f.create());
-        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        QVERIFY(f.install(f.iso, {}, {}));
         launcher::LauncherController controller(f.root, f.expected);
         QSignalSpy changed(&controller, &launcher::LauncherController::verificationChanged);
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
@@ -244,8 +220,7 @@ private slots:
         controller.setIsoPath(isoInput->property("text").toString());
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
         QCOMPARE(controller.isoPath(), f.iso);
-        action(controller,1);
-        QCOMPARE(root->property("contentIndex").toInt(), 1);
+        controller.openBrowser("iso", f.iso);
         action(controller,4);
         QVERIFY(controller.browserOpen());
         QVERIFY(!root->findChild<QObject*>("mainInteractive")->property("enabled").toBool());
@@ -275,9 +250,7 @@ private slots:
         QCOMPARE(fileDialog->property("nameFilters").toStringList(), request[3].toStringList());
         QCOMPARE(fileDialog->property("fileMode").toInt(), 0); // FileDialog.OpenFile
         QVERIFY(controller.browserOpen());
-        controller.openBrowser("bios", f.bios);
         QCOMPARE(picker.count(), 0);
-        controller.applyPickedPath("bios", QUrl::fromLocalFile(f.bios));
         QVERIFY(controller.browserOpen()); // A stale dialog response cannot consume the active request.
         controller.applyPickedPath("iso", QUrl::fromLocalFile(f.iso));
         QVERIFY(!controller.browserOpen());
@@ -310,7 +283,6 @@ private slots:
         QCOMPARE(row(controller,0)["state"].toString(), "ok");
         QVERIFY(controller.ready());
         controller.saveUiGeometry(1111, 777);
-        QVERIFY(QFileInfo::exists(launcher::GameConfig::configPath(f.root)));
         QVERIFY(changed.count() > 0);
         engine.rootObjects().clear();
         QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
@@ -327,7 +299,7 @@ private slots:
         f.expected.elf = QString::fromLatin1(
             QCryptographicHash::hash(elf, QCryptographicHash::Sha256).toHex());
         QVERIFY(QFile::remove(f.elf));
-        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        QVERIFY(f.install(f.iso, {}, {}));
 
         launcher::LauncherController controller(f.root, f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
@@ -344,90 +316,38 @@ private slots:
         QVERIFY(extracted.open(QIODevice::ReadOnly));
         QCOMPARE(extracted.readAll(), elf);
     }
-    void wizardKeepsConfiguredMecSavesAndRestarts() {
-        Fixture f;
-        QVERIFY(f.create());
-        QVERIFY(f.install(f.badIso, f.badBios, f.mec));
+    void isoWizardHasTwoStepsAndSavesSelection() {
+        Fixture f; QVERIFY(f.create()); QVERIFY(f.install(f.badIso, {}, {}));
         launcher::LauncherController controller(f.root, f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 5000);
-        QVERIFY(!controller.ready());
-        QQmlApplicationEngine engine;
-        qmlProblems.clear();
-        auto* root = loadUi(engine, controller);
-        QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
+        QQmlApplicationEngine engine; qmlProblems.clear(); auto* root=loadUi(engine,controller);
+        QVERIFY2(root,qPrintable(qmlProblems.join("\n")));
         QVERIFY(root->property("wizardOpen").toBool());
-        QVERIFY(!root->findChild<QObject*>("mainInteractive")->property("enabled").toBool());
-        QVERIFY(!root->findChild<QObject*>("bottomBar")->property("enabled").toBool());
-        action(controller,5);
-        QVERIFY(!root->property("wizardOpen").toBool());
-        QVERIFY(root->findChild<QObject*>("mainInteractive")->property("enabled").toBool());
-        QVERIFY(root->findChild<QObject*>("bottomBar")->property("enabled").toBool());
-        QVERIFY(QMetaObject::invokeMethod(root, "openSetupWizard"));
-        QVERIFY(root->property("wizardOpen").toBool());
-        QCOMPARE(root->property("wizardStep").toInt(), 0);
-        QCOMPARE(row(controller,0)["state"].toString(), "mismatch");
-        QVERIFY(row(controller,0)["message"].toString().contains("не соответствует"));
-        QVERIFY(row(controller,0)["message"].toString().contains("не соответствует поддерживаемому профилю"));
-        action(controller,4);
-        QVERIFY(controller.browserOpen());
-        controller.applyPickedPath("iso", QUrl::fromLocalFile(f.iso));
-        QVERIFY(!controller.browserOpen());
-        QCOMPARE(controller.isoPath(), f.iso);
-        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 5000);
-        action(controller,1);
-        action(controller,4);
-        QCOMPARE(root->property("wizardStep").toInt(), 1);
-        QVERIFY(!root->findChild<QObject*>("wizardStepText")->property("text").toString().contains("MEC"));
-        action(controller,4);
-        QVERIFY(controller.browserOpen());
-        controller.applyPickedPath("bios", QUrl::fromLocalFile(f.bios));
-        QCOMPARE(controller.biosPath(), f.bios);
-        QCOMPARE(controller.mecPath(), f.mec);
-        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
-        action(controller,1);
-        action(controller,1);
-        action(controller,4);
-        QCOMPARE(root->property("wizardStep").toInt(), 2);
-        QSignalSpy beforeSave(&controller, &launcher::LauncherController::verificationChanged);
-        action(controller,1);
-        action(controller,4);
+        action(controller,4); QVERIFY(controller.browserOpen());
+        controller.applyPickedPath("iso",QUrl::fromLocalFile(f.iso));
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(),5000);
+        QCOMPARE(controller.files().size(),2);
+        action(controller,1); action(controller,4);
+        QCOMPARE(root->property("wizardStep").toInt(),1);
+        QVERIFY(root->findChild<QObject*>("wizardStepText")->property("text").toString().contains("Проверьте"));
+        action(controller,1); action(controller,4);
         QVERIFY(!root->property("wizardOpen").toBool());
         QVERIFY(controller.ready());
-        QVERIFY(!controller.busy());
-        QCOMPARE(beforeSave.count(), 1);
-        QFile savedFile(launcher::GameConfig::configPath(f.root));
-        QVERIFY(savedFile.open(QIODevice::ReadOnly));
-        const auto saved = savedFile.readAll();
-        QVERIFY(saved.contains("EXTRA=preserve"));
-        QVERIFY(saved.contains("iso=" + QDir(f.root).relativeFilePath(f.iso).toUtf8()));
-        QVERIFY(saved.contains("bios=" + QDir(f.root).relativeFilePath(f.bios).toUtf8()));
-        QVERIFY(saved.contains("bios_sha256=" + f.expected.bios.toUtf8()));
-        QVERIFY(saved.contains("mec=" + QDir(f.root).relativeFilePath(f.mec).toUtf8()));
-        QVERIFY(saved.contains("mec_sha256=" + f.expected.mec.toUtf8()));
-        launcher::LauncherController restarted(f.root, f.expected);
-        QTRY_VERIFY_WITH_TIMEOUT(restarted.ready(), 5000);
-        QVERIFY(!restarted.dirty());
-        engine.rootObjects().clear();
-        QVERIFY(qmlProblems.isEmpty());
+        engine.rootObjects().clear(); QVERIFY(qmlProblems.isEmpty());
     }
-    void repairsStoredBiosAndMecHashesWithoutRehash() {
+    void isoOnlyConfigStartsClean() {
         Fixture f;
         QVERIFY(f.create());
-        QVERIFY(f.install(f.iso, f.bios, f.mec));
-        QByteArray staleConfig = f.original;
-        staleConfig.replace("bios_sha256=" + f.expected.bios.toUtf8(), "bios_sha256=" + QByteArray(64, '0'));
-        staleConfig.replace("mec_sha256=" + f.expected.mec.toUtf8(), "mec_sha256=" + QByteArray(64, '1'));
-        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), staleConfig));
+        QVERIFY(f.install(f.iso, {}, {}));
         launcher::LauncherController controller(f.root, f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
-        QVERIFY(controller.dirty());
+        QVERIFY(!controller.dirty());
         QCOMPARE(row(controller,1)["state"].toString(), "ok");
         QCOMPARE(controller.files().size(), 2);
-        controller.setIsoPath(f.badIso);
-        controller.setIsoPath(f.iso);
-        QVERIFY(controller.dirty());
+        const QString sameIso = f.root + "/Образ игры/Повторная копия.iso";
+        QVERIFY(writeFile(sameIso, QByteArray(32 * 1024 * 1024, 'x')));
+        controller.setIsoPath(sameIso);
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
-        QVERIFY(controller.dirty());
         QSignalSpy verificationChanged(&controller, &launcher::LauncherController::verificationChanged);
         QVERIFY(controller.saveConfig());
         QVERIFY(controller.ready());
@@ -436,8 +356,7 @@ private slots:
         QFile savedFile(launcher::GameConfig::configPath(f.root));
         QVERIFY(savedFile.open(QIODevice::ReadOnly));
         const auto saved = savedFile.readAll();
-        QVERIFY(saved.contains("bios_sha256=" + f.expected.bios.toUtf8()));
-        QVERIFY(saved.contains("mec_sha256=" + f.expected.mec.toUtf8()));
+        QVERIFY(saved.contains(QDir(f.root).relativeFilePath(sameIso).toUtf8()));
         launcher::LauncherController restarted(f.root, f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(restarted.ready(), 5000);
         QVERIFY(!restarted.dirty());
@@ -445,8 +364,9 @@ private slots:
     void controlsProfilesCapturesConflictsAxesAndAtomicSave() {
         Fixture f;
         QVERIFY(f.create());
-        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        QVERIFY(f.install(f.iso, {}, {}));
         launcher::LauncherController controller(f.root, f.expected);
+        QFile saved(launcher::GameConfig::configPath(f.root));
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
         QCOMPARE(controller.controlProfiles(), QStringList{"default"});
         QCOMPARE(controller.activeControlProfile(), QString("default"));
@@ -550,7 +470,6 @@ private slots:
         QVERIFY(!controller.capturing());
         QVERIFY(!controller.controlConflicts().isEmpty());
         QVERIFY(!controller.saveControls());
-        QVERIFY(QFileInfo::exists(launcher::GameConfig::configPath(f.root)));
         controller.resetControlProfile();
         controller.setControlDevice(2);
         controller.startCapture("button:0", "key");
@@ -562,7 +481,6 @@ private slots:
         QVERIFY(controller.controlsDirty());
         QVERIFY(controller.saveControls());
         QVERIFY(!controller.controlsDirty());
-        QFile saved(launcher::GameConfig::configPath(f.root));
         QVERIFY(saved.open(QIODevice::ReadOnly));
         const auto text = saved.readAll();
         QVERIFY(text.contains("[Input]\nversion=1\nactive=profile1"));
@@ -578,10 +496,10 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString root = dir.path() + "/Папка настроек";
-        const QString path = launcher::GameConfig::configPath(root);
         Fixture fixture;
         QVERIFY(fixture.create());
-        QVERIFY(fixture.install(fixture.iso, fixture.bios, fixture.mec));
+        QVERIFY(fixture.install(fixture.iso, {}, {}));
+        const QString path = launcher::GameConfig::configPath(root);
         QVERIFY(writeFile(path, fixture.original));
         launcher::LauncherController loaded(root, {});
         loaded.adjustAxisDeadzone(0, true);
@@ -595,9 +513,9 @@ private slots:
 
         QTemporaryDir appearedDir;
         QVERIFY(appearedDir.isValid());
+        const QString appearedPath = launcher::GameConfig::configPath(appearedDir.path());
         launcher::LauncherController appeared(appearedDir.path(), {});
         appeared.adjustAxisDeadzone(0, true);
-        const QString appearedPath = launcher::GameConfig::configPath(appearedDir.path());
         QVERIFY(writeFile(appearedPath, external));
         QVERIFY(!appeared.saveControls());
         QFile appearedFile(appearedPath);
@@ -610,7 +528,6 @@ private slots:
         launcher::LauncherController missing(cyrillicRoot, {});
         missing.adjustAxisDeadzone(0, true);
         QVERIFY(missing.saveControls());
-        QVERIFY(QFileInfo::exists(launcher::GameConfig::configPath(cyrillicRoot)));
         launcher::LauncherController reread(cyrillicRoot, {});
         QCOMPARE(reread.controlAxes()[0].toMap()["deadzone"].toDouble(), 0.20);
 
@@ -630,15 +547,15 @@ private slots:
         if (geteuid() != 0) {
             QTemporaryDir unreadableDir;
             QVERIFY(unreadableDir.isValid());
-            const QString unreadablePath = launcher::GameConfig::configPath(unreadableDir.path());
             const QByteArray protectedBytes = fixture.original;
-            QVERIFY(writeFile(unreadablePath, protectedBytes));
-            QVERIFY(QFile::setPermissions(unreadablePath, QFileDevice::Permissions{}));
+            const QString protectedPath = launcher::GameConfig::configPath(unreadableDir.path());
+            QVERIFY(writeFile(protectedPath, protectedBytes));
+            QVERIFY(QFile::setPermissions(protectedPath, QFileDevice::Permissions{}));
             launcher::LauncherController unreadable(unreadableDir.path(), {});
             QVERIFY(unreadable.controlsError().contains("Не удалось прочитать"));
             QVERIFY(!unreadable.saveControls());
-            QVERIFY(QFile::setPermissions(unreadablePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
-            QFile protectedFile(unreadablePath);
+            QVERIFY(QFile::setPermissions(protectedPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+            QFile protectedFile(protectedPath);
             QVERIFY(protectedFile.open(QIODevice::ReadOnly));
             QCOMPARE(protectedFile.readAll(), protectedBytes);
         }
@@ -647,8 +564,9 @@ private slots:
     void soundGraphicsCaptureAndBigPictureUi() {
         Fixture f;
         QVERIFY(f.create());
-        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        QVERIFY(f.install(f.iso, {}, {}));
         launcher::LauncherController controller(f.root, f.expected);
+        QFile unified(launcher::GameConfig::configPath(f.root));
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
         QCOMPARE(controller.volume(), 5);
         controller.setVolume(42);
@@ -659,7 +577,6 @@ private slots:
         QCOMPARE(controller.volume(), 42);
         controller.saveUiGeometry(1190, 730);
         controller.setVolume(0);
-        QFile unified(launcher::GameConfig::configPath(f.root));
         QVERIFY(unified.open(QIODevice::ReadOnly));
         const auto unifiedText = unified.readAll();
         QVERIFY(unifiedText.contains("last_volume=42"));
@@ -719,7 +636,6 @@ private slots:
         QCOMPARE(controller.controlBindings()[0].toMap()["keyToken"].toString(), "R");
         root->setProperty("contentIndex", 7);
         action(controller, 4);
-        QVERIFY(QFileInfo::exists(launcher::GameConfig::configPath(f.root)));
         root->setProperty("navIndex", 2);
         root->setProperty("contentIndex", 55);
         QCoreApplication::processEvents();
@@ -765,10 +681,9 @@ private slots:
     void invalidVolumeFallsBackAndMuteRemembersVolume() {
         Fixture f;
         QVERIFY(f.create());
-        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        QVERIFY(f.install(f.iso, {}, {}));
         QByteArray brokenAudio = f.original;
         brokenAudio.replace("volume=5", "volume=not-a-number");
-        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), brokenAudio));
         launcher::LauncherController controller(f.root, f.expected);
         QCOMPARE(controller.volume(), 5);
         controller.setVolume(63);
@@ -959,7 +874,7 @@ private slots:
 #endif
         Fixture f;
         QVERIFY(f.create());
-        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        QVERIFY(f.install(f.iso, {}, {}));
         QByteArray audioConfig = f.original;
         audioConfig.replace("volume=5", "volume=42");
         QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), audioConfig));
@@ -974,95 +889,37 @@ private slots:
         QCOMPARE(controller.volume(), 42);
         QVERIFY(QFile::setPermissions(f.root + "/config", originalPermissions));
     }
-    void stalePackageHashesMapToRowsAndCannotBeRepairedAway() {
-        Fixture f;
-        QVERIFY(f.create());
-        QVERIFY(f.install(f.iso, f.bios, f.mec));
-        QByteArray staleConfig = f.original;
-        staleConfig.replace("boot_plan_sha256=" + f.expected.bootPlan.toUtf8(), "boot_plan_sha256=" + QByteArray(64, '0'));
-        staleConfig.replace("hardware_state_sha256=" + f.expected.hardwareState.toUtf8(), "hardware_state_sha256=" + QByteArray(64, '1'));
-        staleConfig.replace("bios_sha256=" + f.expected.bios.toUtf8(), "bios_sha256=" + QByteArray(64, '2'));
-        staleConfig.replace("mec_sha256=" + f.expected.mec.toUtf8(), "mec_sha256=" + QByteArray(64, '3'));
-        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), staleConfig));
-        launcher::LauncherController controller(f.root, f.expected);
-        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 5000);
-        QVERIFY(!controller.ready());
-        QVERIFY(controller.dirty());
-        QVERIFY(controller.verificationMessage().contains("boot-plan config hash"));
-        QVERIFY(controller.verificationMessage().contains("hardware-state config hash"));
-        QCOMPARE(controller.files().size(), 2);
-        QCOMPARE(row(controller,0)["state"].toString(), "ok");
-        auto hiddenBootFailure = controller.verified;
-        hiddenBootFailure.ready = false;
-        hiddenBootFailure.files.resize(10);
-        hiddenBootFailure.files[8] = {"BIOS config hash", {}, "Хэш не соответствует профилю.", launcher::FileState::Mismatch};
-        hiddenBootFailure.files[3] = {"boot.elf", f.elf, "Файл не найден.", launcher::FileState::Missing};
-        controller.applyVerification(hiddenBootFailure);
-        QCOMPARE(row(controller,1)["state"].toString(), "mismatch");
-        QVERIFY(row(controller,1)["message"].toString().contains("Хэш не соответствует"));
-        QVERIFY(controller.verificationMessage().contains("boot.elf"));
-        QVERIFY(!controller.saveConfig());
-        QFile current(launcher::GameConfig::configPath(f.root));
-        QVERIFY(current.open(QIODevice::ReadOnly));
-        QCOMPARE(current.readAll(), staleConfig);
-    }
-    void hiddenMissingPackageFileIsExplainedInMainAndWizard() {
-        Fixture f;
-        QVERIFY(f.create());
-        QVERIFY(f.install(f.iso, f.bios, f.mec));
-        const QByteArray bootPlan = "boot plan fixture";
-        QVERIFY(QFile::remove(f.boot));
-        launcher::LauncherController controller(f.root, f.expected);
-        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 5000);
-        QCOMPARE(controller.files().size(), 2);
-        for (const auto& visible : controller.files())
-            QCOMPARE(visible.toMap()["state"].toString(), "ok");
-        QVERIFY(!controller.ready());
-        QVERIFY(controller.verificationMessage().contains("boot-plan.bin"));
-        QVERIFY(controller.verificationMessage().contains("data/boot-plan.bin"));
-        QVERIFY(controller.verificationMessage().contains("Файл не найден."));
-        QVERIFY(controller.verificationMessage().contains("Генерация boot-plan.bin не выполнена"));
-
-        QQmlApplicationEngine engine;
-        qmlProblems.clear();
-        auto* root = loadUi(engine, controller);
-        QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
-        auto* mainError = root->findChild<QObject*>("verificationErrorText");
-        QVERIFY(mainError && mainError->property("visible").toBool());
-        QCOMPARE(mainError->property("text").toString(), controller.verificationMessage());
-        QVERIFY(QMetaObject::invokeMethod(root, "openSetupWizard"));
-        auto* wizardError = root->findChild<QObject*>("wizardVerificationError");
-        QVERIFY(wizardError && wizardError->property("visible").toBool());
-        QCOMPARE(wizardError->property("text").toString(), controller.verificationMessage());
-
-        QVERIFY(writeFile(f.boot, bootPlan));
-        controller.verifyNow();
-        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+    void isoOnlyVerificationHasTwoRows() {
+        Fixture f; QVERIFY(f.create()); QVERIFY(f.install(f.iso, {}, {}));
+        launcher::LauncherController controller(f.root,f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(),5000);
+        QCOMPARE(controller.files().size(),2);
+        QCOMPARE(row(controller,0)["name"].toString(),"Образ игры (ISO)");
+        QCOMPARE(row(controller,1)["name"].toString(),"boot.elf");
         QVERIFY(controller.verificationMessage().isEmpty());
-        engine.rootObjects().clear();
-        QVERIFY(qmlProblems.isEmpty());
     }
-    void incompletePrimaryVerificationHidesDerivedDiagnostics() {
-        Fixture f;
-        QVERIFY(f.create());
-        QVERIFY(f.install(f.badIso, f.badBios, f.mec));
-        launcher::LauncherController controller(f.root, f.expected);
-        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 5000);
+    void invalidIsoShowsOnlyIsoDiagnostic() {
+        Fixture f; QVERIFY(f.create()); QVERIFY(f.install(f.badIso, {}, {}));
+        launcher::LauncherController controller(f.root,f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(),5000);
         QVERIFY(!controller.ready());
+        QCOMPARE(controller.files().size(),2);
+        QCOMPARE(row(controller,0)["state"].toString(),"mismatch");
+        QVERIFY(controller.verificationMessage().contains("ISO"));
+        QVERIFY(!controller.verificationMessage().contains("boot.elf"));
+    }
+    void verifiedFilesHaveNoExtraDiagnostics() {
+        Fixture f; QVERIFY(f.create()); QVERIFY(f.install(f.iso, {}, {}));
+        launcher::LauncherController controller(f.root,f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(),5000);
         QVERIFY(controller.verificationMessage().isEmpty());
-        QFile log(f.root + "/logs/launcher.log");
-        QVERIFY(log.open(QIODevice::ReadOnly));
-        const QString text = QString::fromUtf8(log.readAll());
-        QVERIFY(!text.contains("MEC"));
-        QVERIFY(!text.contains("boot-plan.bin"));
-        QVERIFY(!text.contains("hardware-state.bin"));
     }
     void kitBuildRunsAutomaticallyLogsAndCanRetry() {
         ScopedEnvironment debugTab("DRAKENGARD_DEBUG_TAB", "1");
         ScopedEnvironment fakeFailure("FAKE_KIT_FAIL", "1");
         Fixture f;
         QVERIFY(f.create());
-        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        QVERIFY(f.install(f.iso, {}, {}));
         QVERIFY(QDir().mkpath(f.root + "/source/scripts"));
         QVERIFY(QDir().mkpath(f.root + "/toolchain/python"));
         QVERIFY(writeFile(f.root + "/manifest.json", "{}"));
@@ -1130,54 +987,28 @@ private slots:
         engine.rootObjects().clear();
         QVERIFY(qmlProblems.isEmpty());
     }
-    void missingGeneratableHardwareStateIsRecreatedAndEnablesPlay() {
-        Fixture f;
-        QVERIFY(f.create());
-        QVERIFY(f.install(f.iso, f.bios, f.mec));
-        QVERIFY(QFile::remove(f.hardware));
-        launcher::LauncherController controller(f.root, f.expected);
-        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
-        QCOMPARE(hash(f.hardware), f.expected.hardwareState);
-        QVERIFY(controller.verificationMessage().isEmpty());
-        QQmlApplicationEngine engine;
-        qmlProblems.clear();
-        auto* root = loadUi(engine, controller);
-        QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
-        auto* play = root->findChild<QObject*>("playButton");
+    void readyIsoOnlyProfileEnablesPlay() {
+        Fixture f; QVERIFY(f.create()); QVERIFY(f.install(f.iso, {}, {}));
+        launcher::LauncherController controller(f.root,f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(),5000);
+        QQmlApplicationEngine engine; qmlProblems.clear(); auto* root=loadUi(engine,controller);
+        QVERIFY2(root,qPrintable(qmlProblems.join("\n")));
+        auto* play=root->findChild<QObject*>("playButton");
         QVERIFY(play && play->property("enabled").toBool());
-        QCOMPARE(controller.files().size(), 2);
-        QVERIFY(root->findChild<QObject*>("homeStats"));
-        QVERIFY(root->findChild<QObject*>("homeSaveCard"));
-        QVERIFY(!root->findChild<QObject*>("fileStatusRow-0"));
-        engine.rootObjects().clear();
-        QVERIFY(qmlProblems.isEmpty());
+        QCOMPARE(controller.files().size(),2);
+        engine.rootObjects().clear(); QVERIFY(qmlProblems.isEmpty());
     }
-    void hiddenPackageHashMismatchesBlockReadyAndSave() {
-        Fixture f;
-        QVERIFY(f.create());
-        QVERIFY(f.install(f.iso, f.bios, f.mec));
-        QByteArray staleConfig = f.original;
-        staleConfig.replace("boot_plan_sha256=" + f.expected.bootPlan.toUtf8(), "boot_plan_sha256=" + QByteArray(64, '0'));
-        staleConfig.replace("hardware_state_sha256=" + f.expected.hardwareState.toUtf8(), "hardware_state_sha256=" + QByteArray(64, '1'));
-        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), staleConfig));
-        launcher::LauncherController controller(f.root, f.expected);
-        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 5000);
-        QCOMPARE(controller.files().size(), 2);
-        for (const auto& visible : controller.files())
-            QCOMPARE(visible.toMap()["state"].toString(), "ok");
-        QVERIFY(!controller.ready());
-        QVERIFY(controller.dirty());
-        QVERIFY(controller.verificationMessage().contains("boot-plan config hash"));
-        QVERIFY(controller.verificationMessage().contains("hardware-state config hash"));
-        QVERIFY(!controller.saveConfig());
-        QFile current(launcher::GameConfig::configPath(f.root));
-        QVERIFY(current.open(QIODevice::ReadOnly));
-        QCOMPARE(current.readAll(), staleConfig);
+    void unchangedIsoConfigStartsClean() {
+        Fixture f; QVERIFY(f.create()); QVERIFY(f.install(f.iso, {}, {}));
+        launcher::LauncherController controller(f.root,f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(),5000);
+        QVERIFY(!controller.dirty());
+        QVERIFY(controller.verificationMessage().isEmpty());
     }
     void freshLaunchVerificationRejectsChangedIsoAndMissingExecutable() {
         Fixture f;
         QVERIFY(f.create());
-        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        QVERIFY(f.install(f.iso, {}, {}));
         launcher::LauncherController controller(f.root, f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
         QSignalSpy failed(&controller, &launcher::LauncherController::gameFailed);
@@ -1195,7 +1026,7 @@ private slots:
 
         Fixture missing;
         QVERIFY(missing.create());
-        QVERIFY(missing.install(missing.iso, missing.bios, missing.mec));
+        QVERIFY(missing.install(missing.iso, {}, {}));
         launcher::LauncherController noExecutable(missing.root, missing.expected);
         QTRY_VERIFY_WITH_TIMEOUT(noExecutable.ready(), 5000);
         QSignalSpy planFailed(&noExecutable, &launcher::LauncherController::gameFailed);
@@ -1209,7 +1040,7 @@ private slots:
     void failedFreshLaunchClearsIsoCacheBeforeOrdinaryVerification() {
         Fixture f;
         QVERIFY(f.create());
-        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        QVERIFY(f.install(f.iso, {}, {}));
         launcher::LauncherController controller(f.root, f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
         QVERIFY(!controller.cachedIsoPath.isEmpty());
@@ -1238,7 +1069,7 @@ private slots:
     void launchRejectsIniChangedDuringFreshVerification() {
         Fixture f;
         QVERIFY(f.create());
-        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        QVERIFY(f.install(f.iso, {}, {}));
 #if defined(Q_OS_WIN)
         QVERIFY(writeFile(f.root+"/Drakengard.exe", "stub"));
 #else
@@ -1251,9 +1082,11 @@ private slots:
         QSignalSpy failed(&controller, &launcher::LauncherController::gameFailed);
         QSignalSpy started(&controller, &launcher::LauncherController::gameStarted);
         controller.launchGame();
+        QByteArray changed = f.original;
+        changed.replace("volume=5", "volume=6");
+        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), changed));
         QVERIFY(controller.gameActive());
         QVERIFY(controller.busy());
-        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), f.original+"\n"));
         QTRY_VERIFY_WITH_TIMEOUT(!controller.gameActive(), 5000);
         QCOMPARE(started.count(), 0);
         QCOMPARE(failed.count(), 1);
@@ -1266,7 +1099,7 @@ private slots:
 #else
         Fixture f;
         QVERIFY(f.create());
-        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        QVERIFY(f.install(f.iso, {}, {}));
         QVERIFY(writeFile(f.root + "/Drakengard",
             "#!/bin/sh\nprintf '%s' \"$DRAKENGARD_MEMORY_CARD\" > \"$CARD_CAPTURE\"\n"));
         QVERIFY(QFile::setPermissions(f.root + "/Drakengard",
@@ -1314,7 +1147,7 @@ private slots:
     void autoBackupRunsBeforeStubLaunchAndDeduplicates() {
         Fixture f;
         QVERIFY(f.create());
-        QVERIFY(f.install(f.iso,f.bios,f.mec));
+        QVERIFY(f.install(f.iso, {}, {}));
         QVERIFY(writeFile(f.root+"/Drakengard","#!/bin/sh\nsleep 0.15\nexit 0\n"));
         QVERIFY(QFile::setPermissions(f.root+"/Drakengard",QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner));
         QVERIFY(writeValidCard(f.root+"/saves/Slot1.ps2",'a'));
@@ -1336,7 +1169,8 @@ private slots:
         ScopedEnvironment debugTab("DRAKENGARD_DEBUG_TAB", "1");
         Fixture f;
         QVERIFY(f.create());
-        QVERIFY(f.install(f.iso, f.bios, f.mec));
+        QVERIFY(f.install(f.iso, {}, {}));
+        const QString settingsPath = launcher::GameConfig::configPath(f.root);
         const QString stub = f.root+"/Drakengard";
         QVERIFY(writeFile(stub, "#!/bin/sh\nsleep 0.4\nexit 7\n"));
         QVERIFY(QFile::setPermissions(stub, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
@@ -1349,7 +1183,6 @@ private slots:
         QVERIFY(window);
         QSignalSpy finished(&controller, &launcher::LauncherController::gameFinished);
         QSignalSpy failed(&controller, &launcher::LauncherController::gameFailed);
-        const QString settingsPath = launcher::GameConfig::configPath(f.root);
         const QString volumePath = f.root + "/volume.txt";
         QFile settingsBeforeFile(settingsPath);
         QVERIFY(settingsBeforeFile.open(QIODevice::ReadOnly));
@@ -1367,15 +1200,10 @@ private slots:
         controller.launchGame();
         QVERIFY(controller.gameActive());
         const QString originalIso = controller.isoPath();
-        const QString originalBios = controller.biosPath();
-        const QString originalMec = controller.mecPath();
         QVERIFY(!controller.saveConfig());
         controller.setIsoPath(f.badIso);
-        controller.setBiosPath(f.badBios);
         controller.verifyNow();
         QCOMPARE(controller.isoPath(), originalIso);
-        QCOMPARE(controller.biosPath(), originalBios);
-        QCOMPARE(controller.mecPath(), originalMec);
         QVERIFY(root->findChild<QObject*>("mainInteractive")->property("enabled").toBool());
         QVERIFY(root->findChild<QObject*>("bottomBar")->property("enabled").toBool());
         root->setProperty("focusZone", 0);

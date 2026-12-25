@@ -113,26 +113,12 @@ def main():
     except ValueError:
         disc_path = iso.as_posix()
     try:
-        firmware = []
-        for name, key in [
-            ("iop-boot-plan-001/boot-plan.bin", "boot_plan"),
-            ("iop-hardware-002/hardware-state.bin", "hardware_state"),
-            ("pcsx2-reference/bios/Europe.bin", "bios"),
-            ("pcsx2-reference/bios/Europe.mec", "mec"),
-        ]:
-            source = work / name
-            destination = data / source.name
-            atomic_copy(source, destination)
-            digest = fingerprint(destination)["sha256"]
-            if digest != expected(key):
-                parser.error(f"Packaged {source.name} SHA-256 does not match expected {key}")
-            firmware.append((key, source.name, digest))
         ini = Ini.read(ROOT / "config/Drakengard.ini")
-        for key, name, digest in firmware:
-            ini.set("Firmware", key, "data/" + name)
-            ini.set("Firmware", key + "_sha256", digest)
         ini.set("Firmware", "boot_elf", "data/boot.elf")
         ini.set("Firmware", "iso", disc_path)
+        ini.replace_section("Firmware", "boot_elf=data/boot.elf\niso=" + disc_path)
+        for stale in ("boot.elf", "boot-plan.bin", "hardware-state.bin", "Europe.bin", "Europe.mec"):
+            (data / stale).unlink(missing_ok=True)
         if ini_path.exists():
             ini.merge_sections(Ini.read(ini_path), exclude={"Config", "Firmware"})
         else:

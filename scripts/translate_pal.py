@@ -12,7 +12,6 @@ from build_paths import executable_command, recompiler_executable
 from intake import ROOT, inspect_elf
 from lift import validate_map
 from pal_entries import register_entries
-from prepare_firmware import SIF_RANGES
 
 
 def conf(img, mp, out, rows):
@@ -61,9 +60,6 @@ def split(b, base, end, off, extra):
 
 def main():
     os.chdir(P(__file__).resolve().parents[1])
-    fw = P("work/ee-bios-kernel-001")
-    rows = SIF_RANGES
-    conf(fw / "sif.elf", fw / "sif-functions-004.csv", "firmware-005", rows)
     k = P("work/kernel-image-002/kernel.elf")
     rows = []
     for s in inspect_elf(k)["load_segments"]:

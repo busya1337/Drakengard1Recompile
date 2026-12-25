@@ -11,8 +11,7 @@
 namespace drakengard::config {
 
 struct Firmware {
-    std::string bootElf, iso, bootPlan, bootPlanSha256, hardwareState, hardwareStateSha256;
-    std::string bios, biosSha256, mec, mecSha256;
+    std::string bootElf, iso;
 };
 struct DrakengardConfig {
     int configVersion{1};

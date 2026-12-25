@@ -29,11 +29,6 @@ bool validUtf8Path(const std::string& value) {
     const QString decoded = qString(value);
     return safePath(decoded) && decoded.toUtf8() == QByteArray(value.data(), static_cast<qsizetype>(value.size()));
 }
-bool validHash(const QString& value) {
-    return value.size() == 64 && std::all_of(value.cbegin(), value.cend(), [](QChar c) {
-        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-    });
-}
 }
 
 QString GameConfig::configPath(const QString& gameDir) {
@@ -57,16 +52,9 @@ bool GameConfig::read(const QString& file, GameConfig* out, QString* error) {
         return false;
     }
     const auto& f = parsed.firmware;
-    const QStringList paths{qString(f.bootElf), qString(f.iso), qString(f.bootPlan),
-                            qString(f.hardwareState), qString(f.bios), qString(f.mec)};
-    const QStringList hashes{qString(f.bootPlanSha256), qString(f.hardwareStateSha256),
-                             qString(f.biosSha256), qString(f.mecSha256)};
     if (!drakengard::config::hasValidFirmwareShape(parsed) ||
-        std::any_of(paths.cbegin(), paths.cend(), [](const QString& path) { return !safePath(path); }) ||
-        !validUtf8Path(f.bootElf) || !validUtf8Path(f.iso) || !validUtf8Path(f.bootPlan) ||
-        !validUtf8Path(f.hardwareState) || !validUtf8Path(f.bios) || !validUtf8Path(f.mec) ||
-        std::any_of(hashes.cbegin(), hashes.cend(), [](const QString& hash) { return !validHash(hash); })) {
-        if (error) *error = "config/Drakengard.ini has an invalid firmware path or lowercase SHA-256";
+        !validUtf8Path(f.bootElf) || !validUtf8Path(f.iso)) {
+        if (error) *error = "config/Drakengard.ini has an invalid firmware path";
         return false;
     }
     GameConfig config;
@@ -80,14 +68,6 @@ bool GameConfig::read(const QString& file, GameConfig* out, QString* error) {
 
 QString GameConfig::bootElf() const { return qString(value.firmware.bootElf); }
 QString GameConfig::iso() const { return qString(value.firmware.iso); }
-QString GameConfig::bootPlan() const { return qString(value.firmware.bootPlan); }
-QString GameConfig::bootPlanHash() const { return qString(value.firmware.bootPlanSha256); }
-QString GameConfig::hardwareState() const { return qString(value.firmware.hardwareState); }
-QString GameConfig::hardwareHash() const { return qString(value.firmware.hardwareStateSha256); }
-QString GameConfig::bios() const { return qString(value.firmware.bios); }
-QString GameConfig::biosHash() const { return qString(value.firmware.biosSha256); }
-QString GameConfig::mec() const { return qString(value.firmware.mec); }
-QString GameConfig::mecHash() const { return qString(value.firmware.mecSha256); }
 QString GameConfig::activeCard() const { return qString(value.activeCard); }
 
 QString GameConfig::resolvePath(const QString& dir, const QString& path) {
@@ -109,28 +89,19 @@ QString GameConfig::formatPath(const QString& dir, const QString& path) {
     }
     return QDir(d).relativeFilePath(p).replace('\\', '/');
 }
-bool GameConfig::writeVerified(const QString& file, const QString& isoPath, const QString& biosPath,
-                               const QString& biosSha, const QString& mecPath, const QString& mecSha,
-                               QString* error) const {
-    if (!initializedState || !safePath(isoPath) || !safePath(biosPath) || !safePath(mecPath) ||
-        !validHash(biosSha) || !validHash(mecSha)) {
-        if (error) *error = "Invalid verified firmware paths or hashes";
+bool GameConfig::writeVerified(const QString& file, const QString& isoPath, QString* error) const {
+    if (!initializedState || !safePath(isoPath)) {
+        if (error) *error = "Invalid verified ISO path";
         return false;
     }
     const QString gameDir = QFileInfo(file).absolutePath().endsWith("/config")
         ? QFileInfo(file).absolutePath() + "/.." : QFileInfo(file).absolutePath();
     const QString formattedIso = formatPath(QDir::cleanPath(gameDir), isoPath);
-    const QString formattedBios = formatPath(QDir::cleanPath(gameDir), biosPath);
-    const QString formattedMec = formatPath(QDir::cleanPath(gameDir), mecPath);
     std::string raw;
     std::string detail;
     const bool ok = drakengard::config::updateConfig(fsPath(gameDirectory), bytes(originalBytes),
         [&](drakengard::config::DrakengardConfig& updated) {
             updated.firmware.iso = formattedIso.toUtf8().toStdString();
-            updated.firmware.bios = formattedBios.toUtf8().toStdString();
-            updated.firmware.biosSha256 = biosSha.toStdString();
-            updated.firmware.mec = formattedMec.toUtf8().toStdString();
-            updated.firmware.mecSha256 = mecSha.toStdString();
             return true;
         }, &raw, &detail);
     if (!ok && error) *error = QString::fromStdString(detail);

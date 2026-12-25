@@ -67,7 +67,6 @@ function(drakengard_configure_runner)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${REPO_ROOT}/scripts/prepare_kernel.py"
-        "${REPO_ROOT}/scripts/prepare_firmware.py"
         "${REPO_ROOT}/scripts/reference_state.py")
     set(kernel_units "${CMAKE_BINARY_DIR}/kernel_translation_ru")
     execute_process(COMMAND "${Python3_EXECUTABLE}" "${REPO_ROOT}/scripts/prepare_kernel.py"
@@ -84,35 +83,11 @@ function(drakengard_configure_runner)
         "${REPO_ROOT}/native/runner/iso_media.cpp"
         "${REPO_ROOT}/native/runner/cdvd_rpc.cpp"
         "${REPO_ROOT}/native/runner/sif_transport.cpp")
-    set(IOP_ROOT "${CMAKE_SOURCE_DIR}/ps2xIOP")
-    include("${REPO_ROOT}/native/iop_probe/primitives.cmake")
-    drakengard_add_iop_primitives(drakengard_strict_iop)
-    # Separate namespace prevents strict CPU/cache semantics from replacing the
-    # upstream pre-reset HLE subsystem through duplicate linker symbols.
-    target_compile_definitions(drakengard_strict_iop PRIVATE ps2x=drakengard_strict_iop)
-    add_library(drakengard_iop_engine STATIC "${REPO_ROOT}/native/runner/iop_boot.cpp")
-    target_compile_definitions(drakengard_iop_engine PRIVATE ps2x=drakengard_strict_iop)
-    target_include_directories(drakengard_iop_engine PRIVATE "${REPO_ROOT}/native/iop_probe")
-    target_link_libraries(drakengard_iop_engine PRIVATE drakengard_strict_iop)
     target_sources(ps2EntryRunner PRIVATE "${REPO_ROOT}/native/runner/iop_bridge.cpp")
-    target_link_libraries(ps2EntryRunner PRIVATE drakengard_iop_engine)
-    set(firmware_host "${REPO_ROOT}/native/runner/firmware_functions.cpp")
-    target_sources(ps2EntryRunner PRIVATE "${firmware_host}")
-    if(EXISTS "${REPO_ROOT}/generated/firmware-005/register_functions.cpp")
-        set(firmware_units "${CMAKE_BINARY_DIR}/firmware_translation")
-        execute_process(COMMAND "${Python3_EXECUTABLE}" "${REPO_ROOT}/scripts/prepare_firmware.py"
-            --input-complete "${firmware_units}" RESULT_VARIABLE firmware_result)
-        if(NOT firmware_result EQUAL 0)
-            message(FATAL_ERROR "Verified firmware preparation failed")
-        endif()
-        file(GLOB firmware_sources CONFIGURE_DEPENDS "${firmware_units}/*.cpp")
-        drakengard_correct_signed_branches(firmware_sources "${CMAKE_BINARY_DIR}/firmware_branches")
-        target_sources(ps2EntryRunner PRIVATE ${firmware_sources})
-        set_source_files_properties(${firmware_sources} "${firmware_host}"
-            TARGET_DIRECTORY ps2EntryRunner PROPERTIES INCLUDE_DIRECTORIES "${firmware_units}")
-        set_source_files_properties("${firmware_host}" TARGET_DIRECTORY ps2EntryRunner PROPERTIES
-            COMPILE_DEFINITIONS DRAKENGARD_HAVE_FIRMWARE SKIP_UNITY_BUILD_INCLUSION ON)
-    endif()
+    include("${REPO_ROOT}/native/runner/cmake/iop_subsystem.cmake")
+    drakengard_configure_hle_iop_subsystem("${REPO_ROOT}")
+    include("${REPO_ROOT}/native/runner/cmake/trace_hooks.cmake")
+    drakengard_enable_reference_trace("${REPO_ROOT}")
     set_source_files_properties("${REPO_ROOT}/native/runner/sif_transport.cpp"
         TARGET_DIRECTORY ps2EntryRunner PROPERTIES
         INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib")
@@ -180,7 +155,6 @@ function(drakengard_configure_runner)
         INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/vu")
     include("${REPO_ROOT}/native/runner/cmake/write_watch.cmake")
     if(MINGW AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        target_compile_options(drakengard_iop_engine PRIVATE "$<$<CONFIG:Release>:-O3>")
         foreach(hot IN ITEMS private_scanout_GsCpuBackend.cpp private_sampled_GsFrontend.cpp
                              private_extended_Runtime.cpp private_traced_Memory.cpp)
             set_property(SOURCE "${CMAKE_BINARY_DIR}/${hot}" TARGET_DIRECTORY ps2_runtime

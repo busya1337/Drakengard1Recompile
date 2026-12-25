@@ -9,14 +9,10 @@ using namespace launcher;
 namespace {
 QByteArray configBytes(const QString& gameDir) {
     return QString("[Config]\nversion=1\n\n[Firmware]\n"
-                   "boot_elf=data/boot.elf\niso=old.iso\nboot_plan=data/boot-plan.bin\n"
-                   "boot_plan_sha256=%1\nhardware_state=data/hardware-state.bin\n"
-                   "hardware_state_sha256=%2\nbios=oldbios\nbios_sha256=%3\nmec=oldmec\n"
-                   "mec_sha256=%4\n\n[Input]\nversion=1\nactive=default\n\n"
+                   "boot_elf=data/boot.elf\niso=old.iso\n\n[Input]\nversion=1\nactive=default\n\n"
                    "[Input.profile.default]\ndevice=0\n\n[Audio]\nvolume=5\nlast_volume=5\n"
                    "\n[Debug]\n; keep this comment\nunknown=preserve\n")
-        .arg(QString(64, 'a'), QString(64, 'b'), QString(64, 'c'), QString(64, 'd'))
-        .toUtf8();
+         .toUtf8();
 }
 bool writeConfig(const QString& root, const QByteArray& data) {
     QDir().mkpath(root + "/config");
@@ -40,20 +36,14 @@ private slots:
         const QByteArray original = configBytes(dir.path());
         QVERIFY(writeConfig(dir.path(), original));
         QVERIFY(GameConfig::read(GameConfig::configPath(dir.path()), &config, &error));
-        QVERIFY(config.writeVerified(GameConfig::configPath(dir.path()), dir.filePath("new.iso"),
-                                     dir.filePath("newbios"), QString(64, 'e'),
-                                     dir.filePath("newmec"), QString(64, 'f'), &error));
+        QVERIFY(config.writeVerified(GameConfig::configPath(dir.path()), dir.filePath("new.iso"), &error));
         QFile file(GameConfig::configPath(dir.path()));
         QVERIFY(file.open(QIODevice::ReadOnly));
         const auto saved = file.readAll();
         QVERIFY(saved.contains("; keep this comment"));
         QVERIFY(saved.contains("unknown=preserve"));
         QVERIFY(saved.contains("iso=new.iso"));
-        QVERIFY(saved.contains("bios=newbios"));
-        QVERIFY(saved.contains("bios_sha256=" + QByteArray(64, 'e')));
-        QVERIFY(saved.contains("mec=newmec"));
         QCOMPARE(config.bootElf(), QString("data/boot.elf"));
-        QCOMPARE(config.bootPlanHash(), QString(64, 'a'));
     }
 
     void rejectsMalformedExistingAndUnsafeUpdates() {
@@ -71,8 +61,7 @@ private slots:
         QVERIFY(writeConfig(good.path(), configBytes(good.path())));
         QVERIFY(GameConfig::read(GameConfig::configPath(good.path()), &config, &error));
         const QByteArray bytes = config.rawBytes();
-        QVERIFY(!config.writeVerified(GameConfig::configPath(good.path()), "bad\ninjection",
-                                      "bios", QString(64, 'e'), "mec", QString(64, 'f'), &error));
+        QVERIFY(!config.writeVerified(GameConfig::configPath(good.path()), "bad\ninjection", &error));
         QFile unchanged(GameConfig::configPath(good.path()));
         QVERIFY(unchanged.open(QIODevice::ReadOnly));
         QCOMPARE(unchanged.readAll(), bytes);
@@ -88,8 +77,7 @@ private slots:
         QVERIFY(file.open(QIODevice::Append));
         file.write("; external\n");
         file.close();
-        QVERIFY(!config.writeVerified(GameConfig::configPath(dir.path()), "iso", "bios",
-                                      QString(64, 'e'), "mec", QString(64, 'f'), &error));
+        QVERIFY(!config.writeVerified(GameConfig::configPath(dir.path()), "iso", &error));
         QVERIFY(error.contains("changed") || error.contains("changed", Qt::CaseInsensitive));
     }
 

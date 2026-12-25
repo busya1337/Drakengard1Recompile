@@ -5,6 +5,7 @@
 #include "iop_data_bus.h"
 #include "iop_diagnostics.h"
 #include "execution_budget.h"
+#include "../runner/reference_trace.h"
 
 struct BareCallResult { uint32_t value{}; uint64_t instructions{}; bool completed{true}; };
 struct BareCallState {
@@ -12,6 +13,7 @@ struct BareCallState {
     const ps2x::iop::detail::IopMemory* memory{};
     uint64_t instructions{}; uint32_t codeBegin{}, codeEnd{}, entry{}, gp{}, argument{};
     IopExecutionBudget budget;
+    bool wasRomCode{};
 };
 
 // Execute owned RAM code or an explicitly enabled, reviewed ROM code window.
@@ -44,6 +46,7 @@ inline BareCallResult bareCall(ps2x::iop::detail::IopMemory& memory, uint32_t en
                state.entry != entry || state.gp != gp || state.argument != argument) {
         throw std::runtime_error("IOP resume context changed its memory or call contract");
     }
+    struct TracePoll { uint32_t delta; ~TracePoll() { drakengard::trace::pollControl(delta); } } tracePoll{sliceInstructions};
     const uint64_t sliceBegin = state.instructions;
     for (auto& steps = state.instructions; steps < state.budget.deadline() && steps - sliceBegin < sliceInstructions; ++steps) {
         if (cpu.pc == ReturnBoundary) return {cpu.gpr[2], steps};
@@ -84,15 +87,80 @@ inline BareCallResult bareCall(ps2x::iop::detail::IopMemory& memory, uint32_t en
             ~FetchRestore() { if (slot) memory.write32(slot->first, slot->second); }
         } fetch{memory, {}};
         if (romCode) fetch.slot = devices.rom->stage(memory, cpu.pc, 0x23);
+        const bool traceOn = drakengard::trace::active();
         if (!romCode) {
-            if (const auto call = imports.decode(cpu.pc))
+            if (const auto call = imports.decode(cpu.pc)) {
+                if (traceOn)
+                    drakengard::trace::emit(drakengard::trace::Kind::IopImportUnresolved,
+                        memory.read32(cpu.pc), call->ordinal, uint32_t(call->library.size()),
+                        call->version, cpu.pc, 0, steps);
                 iop_diagnostics::unresolvedImport(memory, cpu, *call, codeBegin, codeEnd);
+            }
         }
         const uint32_t instruction = memory.read32(cpu.pc);
         const auto effects = bus.prepare(cpu, instruction, steps);
-        const uint32_t previous = cpu.pc;
+        const uint32_t pcBefore = cpu.pc;
+        const uint32_t previous = pcBefore;
+        const uint32_t opcode = instruction >> 26;
+        const bool tracedStore = traceOn &&
+            (opcode == 0x28 || opcode == 0x29 || opcode == 0x2b || opcode == 0x2e);
+        const uint32_t storeAddress = tracedStore ?
+            IopMemory::physicalAddress(cpu.gpr[(instruction >> 21) & 31] +
+                static_cast<uint32_t>(static_cast<int16_t>(instruction))) : UINT32_MAX;
+        uint32_t branchTarget = UINT32_MAX;
+        if (traceOn) {
+            if (opcode == 2 || opcode == 3)
+                branchTarget = ((pcBefore + 4) & 0xf0000000u) | ((instruction & 0x03ffffffu) << 2);
+            else if (opcode == 0 && (instruction & 0x3fu) == 9)
+                branchTarget = cpu.gpr[(instruction >> 21) & 31];
+        }
         const bool running = core.executeInstruction(cpu);
         bus.complete(cpu, effects);
+        if (!cpu.exception && running && traceOn) {
+            const bool nowRomCode = devices.rom && devices.rom->ownsCode(cpu.pc);
+            if (state.wasRomCode && !nowRomCode)
+                drakengard::trace::emit(drakengard::trace::Kind::IopBootLastFetch, 0, 0, 0, 0, cpu.pc, 0, steps);
+            state.wasRomCode = nowRomCode;
+            if (branchTarget != UINT32_MAX) {
+                const uint32_t target = IopMemory::physicalAddress(branchTarget);
+                if (target < IopMemory::RamSize && memory.ownsRamRange(target, 8)) {
+                    auto cached = drakengard::trace::importCache(pcBefore);
+                    auto findStub = [&memory](uint32_t slot, drakengard::trace::ImportStubInfo& match) {
+                        const uint32_t begin = slot > 0x4000u ? slot - 0x4000u : 0x80u;
+                        std::vector<drakengard::trace::ImportStubInfo> stubs;
+                        for (uint32_t table = slot & ~3u; table >= begin && table >= 0x80u; table -= 4) {
+                            stubs.clear();
+                            if (drakengard::trace::readImportTableStubs(
+                                    table, IopMemory::RamSize,
+                                    [&memory](uint32_t at) { return memory.read32(at); }, stubs)) {
+                                const auto found = std::find_if(stubs.begin(), stubs.end(),
+                                    [slot](const auto& item) { return item.address == slot; });
+                                if (found != stubs.end()) {
+                                    match = *found;
+                                    drakengard::trace::registerDiscoveredImportTable(table, stubs);
+                                    return true;
+                                }
+                            }
+                            if (table < 4) break;
+                        }
+                        return false;
+                    };
+                    cached = drakengard::trace::resolveBranchImport(
+                        cached, pcBefore, target,
+                        [&memory](uint32_t at) { return memory.read32(at); }, findStub);
+                    drakengard::trace::cacheImportCall(cached);
+                    if (cached.valid == 1)
+                        drakengard::trace::emitCounted(drakengard::trace::Kind::IopImportCall,
+                            cached.libLo, cached.libHi, cached.ordinal, target, pcBefore, steps);
+                }
+            }
+            if (tracedStore && storeAddress < IopMemory::RamSize) {
+                const auto stub = drakengard::trace::knownStub(storeAddress);
+                if (stub.used)
+                    drakengard::trace::notePatchedStub(stub.libLo, stub.libHi, stub.ordinal,
+                                                       stub.address, previous, steps);
+            }
+        }
         // A retired NOP after a jump to itself leaves the R3000 at the same PC.
         // Consume whole pairs only inside a quiet interval. Leave the next device
         // edge to the regular path, including the first sample and every IRQ.
@@ -128,6 +196,7 @@ inline BareCallResult bareCall(ps2x::iop::detail::IopMemory& memory, uint32_t en
             if (state.budget.retiredRebootEntry(steps + 1))
                 std::cerr << "[iop-reboot-budget] begin=" << steps << " deadline=" << state.budget.deadline()
                           << "; monotonic counter, single guest reboot phase\n";
+            drakengard::trace::emit(drakengard::trace::Kind::IopBootFirstFetch, 0, 0, 0, 0, previous, 0, steps);
         }
         if (interrupts) {
             if (interrupts->pending(memory)) cpu.cop0[13] |= 0x400u;

@@ -47,8 +47,7 @@ ApplicationWindow {
             return [{label: controller.buildFailed ? "Повторить сборку" : controller.ready ? "Играть" : "Настроить файлы", enabled: true}]
         if (currentPage === "Файлы игры" && controller.configValid)
             return [
-                {label: "Обзор ISO", enabled: true}, {label: "Обзор BIOS", enabled: true},
-                {label: "Проверить", enabled: true},
+                {label: "Обзор ISO", enabled: true}, {label: "Проверить", enabled: true},
                 {label: "Сохранить", enabled: controller.ready && controller.dirty}
             ]
         if (currentPage === "Управление") {
@@ -105,10 +104,7 @@ ApplicationWindow {
             return [{label: "Выбрать ISO", enabled: true},
                     {label: "Далее", enabled: fileState(0) === "ok"}]
         if (wizardStep === 1)
-            return [{label: "Выбрать BIOS", enabled: true},
-                    {label: "Назад", enabled: true},
-                    {label: "Далее", enabled: fileState(1) === "ok"}]
-        return [{label: "Назад", enabled: true}, {label: "Готово", enabled: controller.ready}]
+            return [{label: "Назад", enabled: true}, {label: "Готово", enabled: controller.ready}]
     }
     function fileState(index) {
         return index < controller.files.length ? controller.files[index].state : "missing"
@@ -189,8 +185,8 @@ ApplicationWindow {
             const item = filePathsRepeater.itemAt(i)
             if (item && item.input && item.input.activeFocus && item.input.text !== item.filePath) {
                 if (i === 0) controller.setIsoPath(item.input.text)
-                else if (i === 1) controller.setBiosPath(item.input.text)
-                item.input.text = i === 0 ? controller.isoPath : controller.biosPath
+                if (i === 0) controller.setIsoPath(item.input.text)
+                item.input.text = controller.isoPath
             }
         }
         pathEditing = false
@@ -210,8 +206,7 @@ ApplicationWindow {
             else openSetupWizard()
         } else if (currentPage === "Файлы игры") {
             if (index === 0) controller.openBrowser("iso", controller.isoPath)
-            else if (index === 1) controller.openBrowser("bios", controller.biosPath)
-            else if (index === 2) controller.verifyNow()
+            else if (index === 1) controller.verifyNow()
             else controller.saveConfig()
         }
     }
@@ -221,11 +216,7 @@ ApplicationWindow {
         if (wizardStep === 0) {
             if (index === 0) controller.openBrowser("iso", controller.isoPath)
             else { wizardStep = 1; wizardControlIndex = 0 }
-        } else if (wizardStep === 1) {
-            if (index === 0) controller.openBrowser("bios", controller.biosPath)
-            else if (index === 1) { wizardStep = 0; wizardControlIndex = 0 }
-            else { wizardStep = 2; wizardControlIndex = 0 }
-        } else if (index === 0) { wizardStep = 1; wizardControlIndex = 0 }
+        } else if (index === 0) { wizardStep = 0; wizardControlIndex = 0 }
         else if (controller.ready && (!controller.dirty || controller.saveConfig())) closeSetupWizard()
     }
     function handleGamepadAction(action) {
@@ -568,16 +559,15 @@ ApplicationWindow {
                                     filePath: modelData.path
                                     fileState: modelData.state
                                     message: modelData.message
-                                    editable: index < 2
+                                    editable: index < 1
                                     selected: window.focusZone === 1 && window.contentIndex === index
-                                    onBrowse: controller.openBrowser(index === 0 ? "iso" : "bios", modelData.path)
+                                    onBrowse: controller.openBrowser("iso", modelData.path)
                                     onEditingChanged: function(editing) { window.pathEditing = editing }
                                     onPathEdited: function(path) {
                                         const wasCommitting = window.committingInlinePath
                                         window.suppressNextKey = true
                                         window.committingInlinePath = true
                                         if (index === 0) controller.setIsoPath(path)
-                                        else if (index === 1) controller.setBiosPath(path)
                                         input.text = filePath
                                         window.committingInlinePath = wasCommitting
                                         if (!wasCommitting) window.restoreKeyboardFocus()
@@ -589,13 +579,13 @@ ApplicationWindow {
                                 GButton {
                                     objectName: "verifyButton"
                                     text: "Проверить"
-                                    selected: window.focusZone === 1 && window.contentIndex === 2
+                                    selected: window.focusZone === 1 && window.contentIndex === 1
                                     onClicked: controller.verifyNow()
                                 }
                                 GButton {
                                     text: "Сохранить"
                                     enabled: controller.ready && controller.dirty
-                                    selected: window.focusZone === 1 && window.contentIndex === 3
+                                    selected: window.focusZone === 1 && window.contentIndex === 2
                                     onClicked: controller.saveConfig()
                                 }
                             }
@@ -996,7 +986,7 @@ ApplicationWindow {
                 anchors.margins: 27
                 spacing: 15
                 Text {
-                    text: "Первый запуск · шаг " + (window.wizardStep + 1) + " из 3"
+                    text: "Первый запуск · шаг " + (window.wizardStep + 1) + " из 2"
                     color: "#e0c47e"
                     font.family: window.serif
                     font.pixelSize: 25
@@ -1005,7 +995,6 @@ ApplicationWindow {
                 Text {
                     objectName: "wizardStepText"
                     text: ["Выберите ISO образ игры.",
-                           "Выберите BIOS.",
                            "Проверьте выбранные файлы."][window.wizardStep]
                     color: "#d8cfc0"
                     font.pixelSize: 17
@@ -1016,8 +1005,7 @@ ApplicationWindow {
                     delegate: FileStatusRow {
                         required property var modelData
                         required property int index
-                        visible: window.wizardStep === 2 || (window.wizardStep === 0 && index === 0) ||
-                                 (window.wizardStep === 1 && index === 1)
+                        visible: window.wizardStep === 1 || (window.wizardStep === 0 && index === 0)
                         Layout.fillWidth: true
                         fileName: modelData.name
                         filePath: modelData.path

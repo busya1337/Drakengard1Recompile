@@ -213,7 +213,13 @@ int main() {
         auto address = words({0x2000}); std::copy(address.begin(), address.end(), search.begin() + 288);
         check(drive.call(0x80000597, 0, search, response, host) && response[0] == 1);
         check(host.ram[0x2000] == 24 && host.ram[0x2004] == 6 && std::memcmp(host.ram.data() + 0x2008, "TEST.BIN;1", 10) == 0);
-        check(!drive.call(0x80000593, 1, {}, response, host)); // No invented RTC or TOC.
+        check(drive.call(0x80000593, 1, {}, response, host));
+        check(response[0] == 1 && response[7] == 0x12 && response[9] == 0x01 &&
+              response[10] == 0x01 && response[11] == 0x04);
+        check(response[1] == 0 && response[2] == 0 && response[3] == 0 &&
+              response[4] == 0 && response[5] == 0 && response[6] == 0 &&
+              response[8] == 0 && response[12] == 0 && response[13] == 0 &&
+              response[14] == 0 && response[15] == 0);
         check(!drive.call(0x80000595, 4, {}, response, host));
         drakengard::CdvdDevice device(media, std::array<uint8_t, 4>{1, 2, 3, 4});
         for (unsigned i = 0; i < 32; ++i) check(device.readRegister(0x18) == 0);

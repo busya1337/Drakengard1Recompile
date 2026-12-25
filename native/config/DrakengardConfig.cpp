@@ -47,16 +47,11 @@ bool validHash(const std::string& s) {
     return s.size()==64 && std::all_of(s.begin(),s.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');});
 }
 void setFirmware(IniFile& i, const Firmware& f) {
+    i.eraseSection("Firmware");
     i.set("Firmware","boot_elf",f.bootElf); i.set("Firmware","iso",f.iso);
-    i.set("Firmware","boot_plan",f.bootPlan); i.set("Firmware","boot_plan_sha256",f.bootPlanSha256);
-    i.set("Firmware","hardware_state",f.hardwareState); i.set("Firmware","hardware_state_sha256",f.hardwareStateSha256);
-    i.set("Firmware","bios",f.bios); i.set("Firmware","bios_sha256",f.biosSha256);
-    i.set("Firmware","mec",f.mec); i.set("Firmware","mec_sha256",f.mecSha256);
 }
 void readFirmware(const IniFile& i, Firmware& f) {
-    f={i.get("Firmware","boot_elf"),i.get("Firmware","iso"),i.get("Firmware","boot_plan"),i.get("Firmware","boot_plan_sha256"),
-       i.get("Firmware","hardware_state"),i.get("Firmware","hardware_state_sha256"),i.get("Firmware","bios"),i.get("Firmware","bios_sha256"),
-       i.get("Firmware","mec"),i.get("Firmware","mec_sha256")};
+    f={i.get("Firmware","boot_elf"),i.get("Firmware","iso")};
 }
 bool pathSafeConfig(const std::filesystem::path& dir, std::string* err) {
     std::error_code ec;
@@ -95,8 +90,7 @@ bool parseText(std::string_view text, DrakengardConfig* out, std::string* err) {
 }
 bool hasValidFirmwareShape(const DrakengardConfig& c) {
     const auto& f=c.firmware;
-    return safePath(f.bootElf)&&safePath(f.iso)&&safePath(f.bootPlan)&&validHash(f.bootPlanSha256)&&
-        safePath(f.hardwareState)&&validHash(f.hardwareStateSha256)&&safePath(f.bios)&&validHash(f.biosSha256)&&safePath(f.mec)&&validHash(f.mecSha256);
+    return safePath(f.bootElf)&&safePath(f.iso);
 }
 std::optional<std::filesystem::path> resolveSafeActiveCard(const std::filesystem::path& gameDir,
                                                            const std::string& activeCard) {
@@ -141,8 +135,8 @@ bool ensureConfig(const std::filesystem::path& gameDir, std::string* err) {
             if (!line.empty() && line.back()=='\r') line.pop_back();
             if (!line.empty()) lines.push_back(line);
         }
-        if (lines.size()>=10) {
-            Firmware imported{lines[0],lines[1],lines[2],lines[3],lines[4],lines[5],lines[6],lines[7],lines[8],lines[9]};
+        if (lines.size()>=2) {
+            Firmware imported{lines[0],lines[1]};
             DrakengardConfig candidate=c; candidate.firmware=std::move(imported);
             if (hasValidFirmwareShape(candidate)) c.firmware=std::move(candidate.firmware);
         }

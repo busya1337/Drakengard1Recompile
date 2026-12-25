@@ -5,6 +5,7 @@
 #include "services/iop_module_loader.h"
 #include <cstring>
 #include <span>
+#include "../runner/reference_trace.h"
 
 class BootstrapSession {
     using Memory = ps2x::iop::detail::IopMemory;
@@ -84,6 +85,7 @@ public:
                      std::vector<uint8_t> romBytes, drakengard::IsoMedia& media,
                      std::array<uint8_t, 4> mecha)
         : rom(std::move(romBytes)), cdvd(media, mecha) {
+        drakengard::trace::setEpoch(1);
         if (bundle.size() < 16 || bundle.size() > 512 * 1024 || std::memcmp(bundle.data(), "D1IOP01\0", 8))
             throw std::runtime_error("Invalid bootstrap bundle");
         start = word(bundle, 8); count = word(bundle, 12);
@@ -105,6 +107,13 @@ public:
             if (bytes < 52 || bytes > bundle.size() - position || source >= StackGuard || bytes > StackGuard - source)
                 throw std::runtime_error("Bootstrap source exceeds protected pool");
             const auto image = bundle.subspan(position, bytes);
+            if (drakengard::trace::active()) {
+                auto readImage32 = [&image](uint32_t at) { return word(image, at); };
+                for (const auto& info : drakengard::trace::scanImportTablesInRange(
+                         0, static_cast<uint32_t>(image.size()), static_cast<uint32_t>(image.size()), readImage32))
+                    drakengard::trace::recordStaticImport(info.libLo, info.libHi, info.ordinal,
+                                                          info.version, index, info.table);
+            }
             if (std::memcmp(image.data(), "\x7f" "ELF", 4) || !memory.writeRam(source, image.data(), image.size()))
                 throw std::runtime_error("Invalid bootstrap ELF source");
             if (index == 0) sysmemImage.assign(image.begin(), image.end());
@@ -121,6 +130,13 @@ public:
         if (!loaded || !loaded.relocationsComplete || loaded.base != start + 0x30 ||
             loaded.base + uint64_t(loaded.size) >= SourcePool) throw std::runtime_error("SYSMEM image refused");
         entry = loaded.entry; gp = loaded.gp;
+        if (drakengard::trace::active()) {
+            auto readRam32 = [this](uint32_t at) { return memory.read32(at); };
+            const auto stubs = drakengard::trace::scanImportTablesInRange(
+                0x80, Memory::RamSize, Memory::RamSize, readRam32);
+            for (const auto& info : stubs)
+                drakengard::trace::rememberStub(info.address, info.libLo, info.libHi, info.ordinal);
+        }
     }
     void advance(uint32_t instructions) {
         pumpSif0();
@@ -142,6 +158,7 @@ public:
         if (!loaded || !loaded.relocationsComplete || loaded.base != result.value + 0x30 ||
             loaded.base + uint64_t(loaded.size) >= SourcePool) throw std::runtime_error("LOADCORE image refused");
         entry = loaded.entry; gp = loaded.gp; argument = SourcePool; state = {}; inLoadcore = true;
+        drakengard::trace::setEpoch(2);
         std::cerr << "[cooperative-loadcore] entry=0x" << std::hex << entry << std::dec << " modules=" << count << '\n';
     }
 };

@@ -8,4 +8,6 @@ bool takeSifReplyInterrupt(PS2Runtime* runtime);
 void resetSifChannel(PS2Runtime* runtime);
 void stopSifReceive(PS2Runtime* runtime);
 void startSifReceive(PS2Runtime* runtime);
+void nativeSifChannelSetReceiveEnabled(PS2Runtime* runtime, bool enabled);
+void ensureNativeMcservRoutes(PS2Runtime* runtime);
 }

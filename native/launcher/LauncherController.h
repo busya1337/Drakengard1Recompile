@@ -27,8 +27,6 @@ class LauncherController : public QObject {
     Q_PROPERTY(bool configValid READ configValid NOTIFY configChanged)
     Q_PROPERTY(QString configError READ configError NOTIFY configChanged)
     Q_PROPERTY(QString isoPath READ isoPath NOTIFY selectionChanged)
-    Q_PROPERTY(QString biosPath READ biosPath NOTIFY selectionChanged)
-    Q_PROPERTY(QString mecPath READ mecPath NOTIFY selectionChanged)
     Q_PROPERTY(QVariantList files READ files NOTIFY verificationChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY verificationChanged)
     Q_PROPERTY(bool ready READ ready NOTIFY verificationChanged)
@@ -83,8 +81,6 @@ public:
     bool configValid() const { return validConfig; }
     QString configError() const { return errorConfig; }
     QString isoPath() const { return iso; }
-    QString biosPath() const { return bios; }
-    QString mecPath() const { return mec; }
     QVariantList files() const { return fileRows; }
     bool busy() const { return verifying; }
     bool ready() const { return verified.ready && !verifying; }
@@ -128,7 +124,6 @@ public:
     QString savesMessage() const { return savesMessageText; }
     QString savesFolderPath() const { return savesFolder; }
     Q_INVOKABLE void setIsoPath(const QString& path);
-    Q_INVOKABLE void setBiosPath(const QString& path);
     Q_INVOKABLE void verifyNow();
     Q_INVOKABLE bool saveConfig();
     Q_INVOKABLE QString debugLog() const;
@@ -207,7 +202,7 @@ private:
     void maybeStartKitBuild();
     void failKitBuild(const QString& reason);
     void handleKitBuildOutput(const QByteArray& output);
-    QString dir, configFile, iso, bios, mec, savedIso, savedBios, savedMec;
+    QString dir, configFile, iso, bootElf, savedIso;
     QByteArray launchConfigSnapshot;
     drakengard::ControlSettings controls = drakengard::ControlSettings::defaults();
     drakengard::ControlSettings savedControls = drakengard::ControlSettings::defaults();
@@ -222,7 +217,7 @@ private:
     ExpectedHashes expected;
     GameConfig config;
     bool validConfig = false, verifying = false, pending = false, isDirty = false;
-    bool hashRepairNeeded = false, launching = false, launchAfter = false;
+    bool launching = false, launchAfter = false;
     QString errorConfig, launchErr, status, verificationMessageText;
     VerificationResult verified;
     QVariantList fileRows;

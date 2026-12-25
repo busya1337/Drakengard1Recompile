@@ -21,7 +21,7 @@ from check_public_tree import allowed_path
 from offline_deps import patch_offline_ffmpeg
 
 PROFILE = "SLES-52322-1.01"
-PROFILE_KEYS = {"iso", "elf", "bios", "boot_plan", "hardware_state", "mec"}
+PROFILE_KEYS = {"iso", "elf"}
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 VERSION = "local-setup-1"
 
@@ -63,8 +63,8 @@ def load_profile(path):
     return profile
 
 
-def verify_inputs(profile, iso, bios):
-    paths = {"iso": Path(iso), "bios": Path(bios)}
+def verify_inputs(profile, iso):
+    paths = {"iso": Path(iso)}
     for name, path in paths.items():
         if path.is_symlink() or not path.is_file() or path.stat().st_size <= 0:
             raise SetupError(f"{name} input must be a nonempty regular file: {path}")
@@ -246,20 +246,13 @@ def _launcher_forbidden(path):
                for item in ("Drakengard.exe", "Drakengard", "Drakengard.ini"))
 
 
-def _hash_file(path, expected, label):
-    if path.is_symlink() or not path.is_file() or sha256(path) != expected:
-        raise SetupError(f"Invalid packaged {label}")
-
-
 def _validate(staging, target, profile):
     root = Path(staging)
     if root.is_symlink():
         raise SetupError("staging directory is a symlink")
     runner = "Drakengard.exe" if target == "windows-x64" else "Drakengard"
     launcher = "DrakengardLauncher.exe" if target == "windows-x64" else "DrakengardLauncher"
-    required = [root / runner, root / "config/Drakengard.ini", root / "data/boot-plan.bin",
-                root / "data/hardware-state.bin", root / "data/Europe.bin",
-                root / "data/Europe.mec", root / launcher]
+    required = [root / runner, root / "config/Drakengard.ini", root / launcher]
     for path in required:
         if path.is_symlink() or not path.is_file():
             raise SetupError(f"Missing or unsafe package file: {path.relative_to(root)}")
@@ -272,24 +265,20 @@ def _validate(staging, target, profile):
         raise SetupError("Missing or unsafe package directory: config")
     if (root / "data/boot.elf").exists() or (root / "data/boot.elf").is_symlink():
         raise SetupError("Package must not contain data/boot.elf")
-    hashes = profile["sha256"]
-    for rel, key in (("data/boot-plan.bin", "boot_plan"), ("data/hardware-state.bin", "hardware_state"),
-                     ("data/Europe.bin", "bios"), ("data/Europe.mec", "mec")):
-        _hash_file(root / rel, hashes[key], rel)
+    for rel in ("data/boot-plan.bin", "data/hardware-state.bin", "data/Europe.bin", "data/Europe.mec"):
+        if (root / rel).exists() or (root / rel).is_symlink():
+            raise SetupError(f"Package must not contain {rel}")
     try:
         ini = Ini.read(root / "config/Drakengard.ini")
-    except (OSError, UnicodeError) as error:
+        ini.validate()
+    except (OSError, UnicodeError, ValueError) as error:
         raise SetupError(f"Cannot read config/Drakengard.ini: {error}") from error
-    expected_paths = {"boot_elf": "data/boot.elf", "boot_plan": "data/boot-plan.bin",
-                      "hardware_state": "data/hardware-state.bin", "bios": "data/Europe.bin",
-                      "mec": "data/Europe.mec"}
+    expected_paths = {"boot_elf": "data/boot.elf"}
     if ini.get("Config", "version") != "1" or not ini.get("Firmware", "iso"):
         raise SetupError("config/Drakengard.ini has invalid Config/Firmware settings")
     for key, path in expected_paths.items():
         if ini.get("Firmware", key) != path:
             raise SetupError(f"config/Drakengard.ini has invalid Firmware/{key}")
-        if key != "boot_elf" and ini.get("Firmware", key + "_sha256") != hashes[key]:
-            raise SetupError(f"config/Drakengard.ini has invalid Firmware/{key}_sha256")
 
 
 def _merge_user_path(source, destination, root, overwrite=False):
@@ -376,7 +365,7 @@ def _parser():
         def error(self, message):
             raise SetupError(message)
     parser = Parser(description=__doc__)
-    for name in ("iso", "bios", "install-dir"):
+    for name in ("iso", "install-dir"):
         parser.add_argument("--" + name, type=Path, required=True)
     for name in ("kit", "source-root", "workspace", "launcher-dir", "recompiler",
                  "raylib-dir", "ffmpeg-dir"):
@@ -390,7 +379,7 @@ def main(argv=None):
     locks = []
     try:
         args = _parser().parse_args(argv)
-        for name in ("iso", "bios", "install_dir", "workspace", "kit",
+        for name in ("iso", "install_dir", "workspace", "kit",
                      "source_root", "launcher_dir", "recompiler", "raylib_dir", "ffmpeg_dir"):
             path = getattr(args, name)
             if path is not None:
@@ -453,7 +442,7 @@ def main(argv=None):
         emit("start", target=target, install=str(args.install_dir))
         current_stage = "verify-inputs"
         emit("stage", stage="verify-inputs", status="started")
-        input_hashes = verify_inputs(profile, args.iso, args.bios)
+        input_hashes = verify_inputs(profile, args.iso)
         emit("stage", stage="verify-inputs", status="completed")
         install = args.install_dir
         if install.is_symlink() or (install.exists() and not install.is_dir()):
@@ -499,7 +488,7 @@ def main(argv=None):
         logdir = Path(workspace) / "logs"
         stages = (
             ("prepare", [[sys.executable, "scripts/local_fingerprints.py", "header"],
-                          [sys.executable, "scripts/prepare_pal.py", str(args.iso), str(args.bios)]]),
+                          [sys.executable, "scripts/prepare_pal.py", str(args.iso)]]),
             ("translate", [[sys.executable, "scripts/translate_pal.py"]]),
         )
         for name, commands in stages:
@@ -520,7 +509,7 @@ def main(argv=None):
                    "--deps", str(Path(workspace) / "deps"), "--recompiler", str(recompiler)]
         if args.jobs:
             command += ["--jobs", str(args.jobs)]
-        command += [str(args.iso), str(args.bios)]
+        command += [str(args.iso)]
         run_stage("build", command, env, workspace, logdir, events=False)
         staging = install.parent / f".{install.name}.staging-{os.getpid()}-{time.time_ns()}"
         install.parent.mkdir(parents=True, exist_ok=True)

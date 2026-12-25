@@ -1,6 +1,6 @@
 # Drakengard PAL RU — experimental native Windows and Linux build
 
-This source fork of [k1gs/Drakengard1Recompile](https://github.com/k1gs/Drakengard1Recompile) targets Russian PAL SLES-52322 version 1.01. Support for other revisions is unconfirmed. This is an unofficial research project. No game image, firmware, generated guest code or saves are distributed.
+This source fork of [k1gs/Drakengard1Recompile](https://github.com/k1gs/Drakengard1Recompile) targets Russian PAL SLES-52322 version 1.01. Support for other revisions is unconfirmed. This is an unofficial research project. No game image, firmware files, generated guest code or saves are distributed.
 
 ## Current status
 
@@ -13,7 +13,7 @@ This source fork of [k1gs/Drakengard1Recompile](https://github.com/k1gs/Drakenga
 | Audio and input | Host audio and controller paths are implemented | Continuous audio and broader in-game input verification |
 | Saves | A copied card has loaded successfully | New save and subsequent reload on an isolated copy |
 | Launcher | Stages 1–3: standalone Qt 6 launcher, shared controls, sound, Big Picture and save management | Real Windows build/launch, Qt Quick rendering, physical gamepad and real save/gameplay behavior |
-| Checks | 156 Python tests; launcher CTest has 9 tests, including `config_test` | Full runtime and visual validation remain ongoing |
+| Checks | 214 Python tests; launcher CTest suite | Full runtime and visual validation remain ongoing |
 
 The GPU path is experimental. GPU execution alone does not establish a performance improvement or visual equivalence. The title's latch counter counts buffer updates, including repeats, and does not measure game FPS. Stable 60 FPS and sustained gameplay are unverified.
 
@@ -31,7 +31,7 @@ ctest --test-dir build/launcher -C Release --output-on-failure
 
 The executable is normally `build/launcher/bin/DrakengardLauncher`; multi-config generators add a configuration directory, for example `build/launcher/bin/Release/DrakengardLauncher.exe`. On Windows it uses the GUI subsystem.
 
-The shared `config/Drakengard.ini` stores firmware paths and hashes in `[Firmware]`, versioned controller profiles in `[Input]`/`[Input.profile.*]`, volume and mute state in `[Audio]`, live scale in `[Graphics]`, window size in `[Launcher]`, and the selected card in `[Saves]`. Launcher, runner, packaging and setup integration is implemented, including fallback and migration. Legacy settings files are retained untouched and ignored. Setup and packaging preserve non-Firmware preferences on update and validate the final config. C++ and Python readers align on strict INI syntax and duplicate rejection.
+The shared `config/Drakengard.ini` `[Firmware]` section contains only `boot_elf=data/boot.elf` and `iso=...`. Versioned controller profiles live in `[Input]`/`[Input.profile.*]`, volume and mute state in `[Audio]`, live scale in `[Graphics]`, window size in `[Launcher]`, and the selected card in `[Saves]`. Launcher, runner, packaging and setup preserve other sections on update and validate the final config. C++ and Python readers align on strict INI syntax and duplicate rejection.
 
 Controls use the dependency-free shared `native/controls/` mapper in both launcher and runner. `config/Drakengard.ini` stores versioned named profiles, a selected device, key/gamepad bindings, axis directions, deadzones, sensitivity and inversion. Invalid values fall back safely; conflicts prevent saving. The launcher can create/reset profiles, select devices and capture inputs, with atomic saves and protection against unreadable or externally changed files. The runner merges keyboard and gamepad input, handles device disconnect/reconnect, and retains arrow polling. Keyboard and gamepad capture behavior is tested; real gameplay input is not verified.
 
@@ -41,33 +41,33 @@ Save management handles raw 8,650,752-byte PS2 cards, accepts formatted cards or
 
 Launcher CTest and the Python suite use synthetic fixtures/stubs; real save formatting and reload, gameplay input/runtime, Windows-native runtime, physical gamepads and Qt Quick GPU rendering remain unverified. The full Linux runner build (`cmake --build build/linux/native --target ps2EntryRunner`) succeeded; a real-game runtime check was skipped.
 
-The public supported profile is `config/profile.json` (schema 1, `SLES-52322-1.01`), containing input sizes and SHA-256 values for the ISO, BIOS, MEC, derived boot plan and hardware state. Launcher CMake fails configure on a missing, malformed or incomplete profile; `scripts/local_fingerprints.py`, `scripts/prepare_pal.py` and the runner CMake overlay use it as their authority and verify MEC/hardware-state. `prepare_pal.py` reads BIOS ROMVER, maps the supported `0200E` prefix to `03 06 02 00`, checks the generated MEC hash, and writes the internal `work/pcsx2-reference/bios/Europe.mec` for packaging. These hashes are consistency data, not proof of authenticity: trust the distribution source and independently verify your own inputs and disc revision. The runtime package needs `boot-plan.bin` and `hardware-state.bin`. Before launch verification, the launcher regenerates missing or invalid MEC, `boot-plan.bin` and `hardware-state.bin` from verified ISO/BIOS, checks profile hashes, and writes only to canonical `data/` paths. After verifying the ISO, launcher extraction of `boot.elf` (offset `287*2048`, length `4873284`) is limited to the trusted lexical `<gameDir>/data/boot.elf`. Symlinked `data`/destination and aliases with the ISO, BIOS, MEC, boot-plan or hardware-state are rejected. Custom INI line-1 paths are verification-only and never overwritten. `scripts/package_pal.py` omits the private source ELF and refuses symlinked `data`/`data/boot.elf` before removing a stale regular copy.
+The public supported profile is `config/profile.json` (schema 1, `SLES-52322-1.01`), with ISO-only input sizes and SHA-256 keys for `elf`, `iso` and `kernel_image`. These hashes are consistency data, not proof of authenticity: trust the distribution source and independently verify your disc revision. The launcher selects and verifies only the ISO and `boot.elf`. If `boot.elf` is missing or invalid, it is extracted atomically from the verified ISO at offset `287*2048`, length `4873284`, and checked against the profile. Symlinked data/destination and aliases with the ISO are rejected. `scripts/package_pal.py` omits `data/boot.elf` and safely removes a stale regular copy.
 
-At startup, the runner also extracts verified `boot.elf` from the verified ISO before ELF verification if trusted `<exe>/data/boot.elf` is missing or invalid. It verifies the ISO SHA-256 first, restricts the destination to `data/boot.elf`, rejects symlink/input aliases (ISO, boot-plan, hardware-state, BIOS or MEC), verifies a temporary extraction against the compiled ELF SHA-256, then directly atomically renames it. Failure leaves the destination unchanged. Fresh private packages without `data/boot.elf` can therefore launch when the ISO path is valid; launcher extraction remains primary and updates config. The user selects only the ISO and BIOS; MEC is generated from BIOS ROMVER during preparation, then packaged internally with the profile hash check.
+At startup, the runner extracts `boot.elf` from the verified ISO before ELF verification if trusted `<exe>/data/boot.elf` is missing or invalid. It verifies the ISO SHA-256 first, restricts the destination to `data/boot.elf`, rejects symlink/input aliases, verifies a temporary extraction against the compiled ELF SHA-256, then atomically renames it. Failure leaves the destination unchanged. Packages omit `data/boot.elf`; the user supplies only the ISO.
 
 Before starting a process, the launcher repeats verification asynchronously and aborts if the INI changes during verification. Windows starts `Drakengard.exe` directly; Linux starts the native `Drakengard` runner by default. Set `DRAKENGARD_LAUNCHER_WINE=1` to use `Drakengard.exe` through Wine instead. Real native Linux game execution remains unverified. While the game runs, the launcher minimizes, suppresses gamepad input and refuses to close. Tests use synthetic fixtures and stubs; real gameplay, Windows/Wine launch, Qt Quick GPU rendering, physical gamepads and actual saves remain unverified. CI run [51208869485](https://github.com/busya1337/Drakengard1Recompile/actions/runs/51208869485) verified launcher runtime dependencies: Windows `windeployqt` deployment and DLL checks; Linux Qt/ICU/plugins/QML staging, wrapper and clean-environment smoke test. The combined `drakengard-ci-bundle-<sha>` artifact restores executable permissions for the Linux launcher, `ps2_recomp` and wrapper.
 
 ## Build locally
 
-Use a short ASCII path on Windows x64, an AVX2 CPU, Git, Python 3.12, LLVM-MinGW (UCRT x86_64), Ninja and CMake on PATH. Supply your own matching disc and European BIOS v2.00; preparation derives and hash-checks the four-byte MEC from BIOS ROMVER. The public profile `config/profile.json` defines expected sizes and hashes for supported inputs and derived state; it is consistency data, not authenticity. Verify your disc revision and trust the source of the profile. CMake downloads third-party dependencies. Run these commands from the checkout in PowerShell.
+Use a short ASCII path on Windows x64, an AVX2 CPU, Git, Python 3.12, LLVM-MinGW (UCRT x86_64), Ninja and CMake on PATH. Supply your matching game ISO. `config/profile.json` defines expected input sizes and consistency hashes, not authenticity; verify your disc revision and trust the source of the profile. CMake downloads third-party dependencies. Run these commands from the checkout in PowerShell.
 
 ```powershell
 git clone https://github.com/ran-j/PS2Recomp.git tools/ps2recomp
 git -C tools/ps2recomp checkout --detach eb8688b2fd191129f103a39543002c005b33409c
-python scripts/local_fingerprints.py enroll --iso "YOUR_ISO_PATH" --bios "YOUR_BIOS_PATH" --confirm-revision SLES-52322-1.01
-python scripts/build_pal.py "YOUR_ISO_PATH" "YOUR_BIOS_PATH"
+python scripts/local_fingerprints.py enroll --iso "YOUR_ISO_PATH" --confirm-revision SLES-52322-1.01
+python scripts/build_pal.py "YOUR_ISO_PATH"
 ```
 
-Replace the placeholders with the local paths to your disc image and BIOS.
+Replace the placeholder with the local path to your disc image.
 Verify the disc revision independently; local fingerprints check input consistency and do not establish authenticity or revision compatibility.
 
 ### Local build kit and setup CLI
 
-`scripts/make_build_kit.py` assembles a public kit with `source/` (including the `config/Drakengard.ini` defaults template), pinned `ps2recomp/`, `deps/raylib/`, a prebuilt recompiler and launcher, `manifest.json` hashes/PATH entries, and `THIRD_PARTY_NOTICES.txt`. Windows kits may include `deps/ffmpeg/`; packagers may supply licensed `toolchain/<name>` trees with their license files. Kit creation requires clean tracked public sources (only Python bytecode caches, `__pycache__`, `*.pyc` and `*.pyo`, are ignored by the clean check) and PS2Recomp at `eb8688b2fd191129f103a39543002c005b33409c`. It copies only tracked PS2Recomp files from that pinned clean checkout, so ignored/generated files cannot leak. The launcher rejects private directories/files, and manifest path entries must stay inside hashed toolchain trees. `--verify DIR` checks the kit manifest and hashes. Kits contain no ISO, BIOS, generated code or saves.
+`scripts/make_build_kit.py` assembles a public kit with `source/` (including the `config/Drakengard.ini` defaults template), pinned `ps2recomp/`, `deps/raylib/`, a prebuilt recompiler and launcher, `manifest.json` hashes/PATH entries, and `THIRD_PARTY_NOTICES.txt`. Windows kits may include `deps/ffmpeg/`; packagers may supply licensed `toolchain/<name>` trees with their license files. Kit creation requires clean tracked public sources (only Python bytecode caches, `__pycache__`, `*.pyc` and `*.pyo`, are ignored by the clean check) and PS2Recomp at `eb8688b2fd191129f103a39543002c005b33409c`. It copies only tracked PS2Recomp files from that pinned clean checkout, so ignored/generated files cannot leak. The launcher rejects private directories/files, and manifest path entries must stay inside hashed toolchain trees. `--verify DIR` checks the kit manifest and hashes. Kits contain no ISO or firmware files, generated code or saves.
 
-`scripts/local_setup.py` provides CLI setup with user-supplied `--iso`, `--bios` and `--install-dir`, using `--kit DIR` or development inputs (`--source-root`, `--launcher-dir`, `--recompiler`, `--raylib-dir`, optional `--ffmpeg-dir`); optional `--workspace` and `--jobs N` control workspace and parallelism. It revalidates cached scripts/native/profile and copied dependencies; applies the offline FFmpeg patch before digesting; preserves unified user settings and migrates legacy preferences into the new config while leaving the old install in its rollback backup; passes `--clang-bin` on Windows; and locks the workspace and install for the whole run. It validates ISO/BIOS paths and hashes, generates the MEC from BIOS during prepare, then runs prepare/translate/build/package offline, installs the launcher bundle and atomically activates the install. It rejects `boot.elf`; JSON-lines events/logs are emitted. Kit builds need no network or Git in the workspace; bundled tool paths are read from the kit manifest.
+`scripts/local_setup.py` provides CLI setup requiring only `--iso` and `--install-dir`, using `--kit DIR` or development inputs (`--source-root`, `--launcher-dir`, `--recompiler`, `--raylib-dir`, optional `--ffmpeg-dir`); optional `--workspace` and `--jobs N` control workspace and parallelism. It revalidates cached scripts/native/profile and copied dependencies; applies the offline FFmpeg patch before digesting; preserves unified user settings and migrates legacy preferences while leaving the old install in its rollback backup; passes `--clang-bin` on Windows; and locks the workspace and install for the whole run. It validates the ISO, then runs prepare/translate/build/package offline, installs the launcher bundle and atomically activates the install. It rejects `boot.elf`; JSON-lines events/logs are emitted. Kit builds need no network or Git in the workspace; bundled tool paths are read from the kit manifest.
 
-Local verification: the earlier offline Linux kit setup used private ISO/BIOS/MEC and completed prepare, translate, build, package, launcher, validate and activate from `/tmp` without network. A current `prepare_pal.py` re-run on the private ISO and BIOS generated the profile-matching `Europe.mec` (`03 06 02 00`) without a MEC input. The installed package was about 453 MB, shipped no `data/boot.elf`, and its data hashes validated. The bundled Qt launcher wrapper stayed running in a clean environment until the test timeout (rc 124). A real offline Windows cross-build setup using dev mode (`tools/env.sh`) completed all stages and produced an approximately 245 MB package with `Drakengard.exe`, launcher, Qt/FFmpeg and runtime DLLs. Synthetic Python tests cover invalid inputs, cache keys/locks, tamper rejection, symlink/hardlink output attacks and rollback. Real Windows-native setup, game run and gameplay, Wine, GPU, saves, gamepads, Windows temp-file/runner paths, and real-game runtime behavior remain unverified; the real-game runtime check was skipped. The release workflow and GitHub build-provenance attestation were verified in Actions run [51330028744](https://github.com/busya1337/Drakengard1Recompile/actions/runs/51330028744) using a test tag; its test tag/release were deleted after verification.
+Local verification: offline Linux kit setup completed prepare, translate, build, package, launcher, validate and activate from `/tmp` without network using the private ISO. The installed package shipped no `data/boot.elf`, and its data hashes validated. The bundled Qt launcher wrapper stayed running in a clean environment until the test timeout (rc 124). A real offline Windows cross-build setup using dev mode (`tools/env.sh`) completed all stages and produced an approximately 245 MB package with `Drakengard.exe`, launcher, Qt/FFmpeg and runtime DLLs. Synthetic Python tests cover invalid inputs, cache keys/locks, tamper rejection, symlink/hardlink output attacks and rollback. Real Windows-native setup, game run and gameplay, Wine, GPU, saves, gamepads, Windows temp-file/runner paths, and real-game runtime behavior remain unverified; the real-game runtime check was skipped. The release workflow and GitHub build-provenance attestation were verified in Actions run [51330028744](https://github.com/busya1337/Drakengard1Recompile/actions/runs/51330028744) using a test tag; its test tag/release were deleted after verification.
 
 ### Windows x64 public release kit
 
@@ -77,18 +77,18 @@ The local Linux assembly produced an approximately 248 MB ZIP (827 MB extracted)
 
 `.github/workflows/release.yml` builds the Windows Qt 6.8.3 launcher and release kit, attests the kit with GitHub build provenance, and uploads `drakengard-kit-windows-x64`. On `v*` tags it attaches the kit ZIP, `SHA256SUMS`, and `ps2_recomp` to a GitHub Release; `workflow_dispatch` builds artifacts without publishing a release.
 
-Linux x64 uses the same preparation and private inputs. Install a C++20 compiler, CMake, Ninja, pkg-config, OpenSSL 3, X11/GLX and raylib/FFmpeg development packages (on Debian/Ubuntu: `clang ninja-build pkg-config libssl-dev libgl1-mesa-dev libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev`). Do not set `CMAKE_TOOLCHAIN_FILE`; if you previously sourced `tools/env.sh` for a Windows cross-build, use a fresh shell. Then run:
+Linux x64 uses the same ISO-only preparation. Install a C++20 compiler, CMake, Ninja, pkg-config, OpenSSL 3, X11/GLX and raylib/FFmpeg development packages; Qt 6 development tools are needed to build the launcher. On Debian/Ubuntu the native build packages include `clang ninja-build pkg-config libssl-dev libgl1-mesa-dev libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev`. Do not set `CMAKE_TOOLCHAIN_FILE`; if you previously sourced `tools/env.sh` for a Windows cross-build, use a fresh shell. Then run:
 
 ```bash
 git clone https://github.com/ran-j/PS2Recomp.git tools/ps2recomp
 git -C tools/ps2recomp checkout --detach eb8688b2fd191129f103a39543002c005b33409c
-python3 scripts/local_fingerprints.py enroll --iso "YOUR_ISO_PATH" --bios "YOUR_BIOS_PATH" --confirm-revision SLES-52322-1.01
-python3 scripts/build_pal.py "YOUR_ISO_PATH" "YOUR_BIOS_PATH"
+python3 scripts/local_fingerprints.py enroll --iso "YOUR_ISO_PATH" --confirm-revision SLES-52322-1.01
+python3 scripts/build_pal.py "YOUR_ISO_PATH"
 ```
 
 The Windows cross-build uses `build/`; the native Linux build uses `build/linux` so both can coexist. The Linux GPU compute context uses a separate GLX OpenGL 4.3 core pbuffer context on the host X display; raylib opens the game window through GLFW/X11.
 
-The local package lives in `out/Drakengard`. Keep it private. Launch `Drakengard.exe` on Windows or `Drakengard` on Linux (default); set `DRAKENGARD_LAUNCHER_WINE=1` for the optional Linux Wine path. Keep the ISO at its original path. `config/Drakengard.ini` `[Firmware] iso` points to the ISO.
+The local package lives in `out/Drakengard`. Keep it private. Launch `Drakengard.exe` on Windows or `Drakengard` on Linux (default); set `DRAKENGARD_LAUNCHER_WINE=1` for the optional Linux Wine path. Keep the ISO at its original path. `config/Drakengard.ini` `[Firmware] iso` points to the ISO; `boot_elf` is `data/boot.elf`.
 
 Press Enter during the intro and again at the title screen. The game stream starts at 5% volume. Set `[Audio] volume` to an integer from 0 to 100 before launch. Zero and automated controller tests keep the audio device closed. Audio may break up when the guest runs slowly.
 
@@ -102,7 +102,7 @@ The default is the experimental GPU backend. The 16:9 camera and draw-distance a
 | --- | --- | --- |
 | GPU5 card screen | 4.74 latches/s in one logged interval | RTX 4070 Ti, OpenGL compute backend, GPU5 build |
 | Subsequent GPU5 intervals | 4.68, 4.60 and 4.65 latches/s | Same run |
-| Public Python checks | 156 tests passed | Local test environment |
+| Public Python checks | 214 tests passed | Local test environment |
 
 Latch rates include repeated frames and cannot establish unique FPS or simulation speed. Concurrent system load was not recorded. These intervals do not establish a controlled CPU/GPU comparison or a gameplay benchmark. Set `DRAKENGARD_PROFILE=1` to log wall times every 60 latches.
 
@@ -118,7 +118,7 @@ Read [PROJECT_MAP.md](PROJECT_MAP.md) and [AGENTS.md](AGENTS.md) before investig
 
 Preparation lives in `scripts/build_pal.py`, `scripts/translate_pal.py` and related scripts. The runner overlays live in `native/runner/overlay.cmake` and `native/runner/cmake`. Fix generators or overlays so changes survive rebuilding.
 
-GitHub CI runs preparation on Ubuntu/Windows with Python 3.10/3.13, then per-OS builds combine the launcher with native smoke/`ps2_recomp`. It publishes the `canary-linux-x64` and `canary-windows-x64` launcher bundles and a combined bundle with MANIFEST and SHA256SUMS. To build a full Windows x64 kit from a selected commit, manually run `.github/workflows/canary-kit.yml` (`workflow_dispatch`); it publishes only `canary-kit-windows-x64` for that run. Other canary artifacts are not published by this manual workflow. The kit includes the toolchain, bundled Python, FFmpeg, source, `setup.cmd`, canary launcher and recompiler; it can build the runner locally with the user's own ISO/BIOS, while game packaging remains local because it requires private inputs. Windows-native full local setup, game execution and gameplay remain unverified.
+GitHub CI runs preparation on Ubuntu/Windows with Python 3.10/3.13, then per-OS builds combine the launcher with native smoke/`ps2_recomp`. It publishes the `canary-linux-x64` and `canary-windows-x64` launcher bundles and a combined bundle with MANIFEST and SHA256SUMS. To build a full Windows x64 kit from a selected commit, manually run `.github/workflows/canary-kit.yml` (`workflow_dispatch`); it publishes only `canary-kit-windows-x64` for that run. Other canary artifacts are not published by this manual workflow. The kit includes the toolchain, bundled Python, FFmpeg, source, `setup.cmd`, canary launcher and recompiler; it can build the runner locally with the user's own ISO, while game packaging remains local because it requires private inputs. Windows-native full local setup, game execution and gameplay remain unverified.
 
 ## Git workflow
 
@@ -131,6 +131,6 @@ python -m unittest discover -s tests
 python scripts/check_public_tree.py
 ```
 
-Before publication, review the diff. ISO, BIOS, extracted game files, generated code, saves and raw traces are private. Keep local inputs and derived data out of Git, including data under `generated`, `work`, `tools`, `build` and `out`. Keep upstream attribution and the [MIT license](LICENSE).
+Before publication, review the diff. ISO files, extracted game files, generated code, saves and raw traces are private. Keep local inputs and derived data out of Git, including data under `generated`, `work`, `tools`, `build` and `out`. Keep upstream attribution and the [MIT license](LICENSE).
 
 

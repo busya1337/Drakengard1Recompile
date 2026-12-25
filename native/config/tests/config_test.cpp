@@ -14,7 +14,6 @@
 using namespace drakengard::config;
 int main() {
     auto c=defaults();
-    CHECK(c.firmware.bootPlanSha256=="8b2afc8f8d41d28acd83096086a060e5ef5245b13682935bc2bd46313c46270c");
     CHECK(parseText(defaultTemplateText(),&c));
     CHECK(hasValidFirmwareShape(c));
     IniFile doc; CHECK(IniFile::parse("; keep\n[Unknown]\nx=one\nx=two\n",&doc));
@@ -27,7 +26,6 @@ int main() {
     const auto volumeAt=invalidSettings.find("volume=5");
     invalidSettings.replace(volumeAt,8,"volume=900");
     CHECK(parseText(invalidSettings,&c)&&c.volume==5);
-    auto badShape=c;badShape.firmware.biosSha256="BAD";CHECK(!hasValidFirmwareShape(badShape));
     const auto temp=std::filesystem::temp_directory_path()/"drakengard-config-test";
     std::error_code ec;std::filesystem::remove_all(temp,ec);std::filesystem::create_directories(temp);
     CHECK(ensureConfig(temp));std::string raw;CHECK(loadConfig(temp,&c,&raw));CHECK(hasValidFirmwareShape(c));
@@ -75,7 +73,7 @@ int main() {
     std::string bad="";CHECK(!loadConfig(temp,&c));CHECK(ensureConfig(temp)); // existing malformed file is untouched
     {std::ifstream f(temp/"config"/"Drakengard.ini");std::stringstream bytes;bytes<<f.rdbuf();CHECK(bytes.str()=="invalid\n");}
     std::filesystem::remove(temp/"config"/"Drakengard.ini");
-    {std::ofstream f(temp/"Drakengard.ini");f<<"boot.elf\niso.iso\nplan.bin\n"<<c.firmware.bootPlanSha256<<"\nstate.bin\n"<<c.firmware.hardwareStateSha256<<"\nbios.bin\n"<<c.firmware.biosSha256<<"\nmec.bin\n"<<c.firmware.mecSha256<<"\n";}
+    {std::ofstream f(temp/"Drakengard.ini");f<<"boot.elf\niso.iso\nplan.bin\nlegacy-extra\n";}
     {std::ofstream f(temp/"config"/"controls.ini");f<<"[controls]\nversion=1\nactive=default\n[profile.default]\ncross.key=Q\n";}
     {std::ofstream f(temp/"config"/"launcher.ini");f<<"[window]\nwidth=1111\nheight=777\n[audio]\nlastVolume=22\n[saves]\nactiveCard=saves/custom.ps2\n";}
     {std::ofstream f(temp/"volume.txt");f<<"44 junk\n";}{std::ofstream f(temp/"gs-live-scale.txt");f<<"3\n4\n";}

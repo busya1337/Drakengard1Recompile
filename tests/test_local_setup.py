@@ -28,17 +28,12 @@ class LocalSetupTests(unittest.TestCase):
         self.base = Path(self.temp.name)
         self.data = {
             "iso": b"fake iso",
-            "bios": b"fake bios",
-            "mec": b"mec",
-            "boot_plan": b"boot plan",
-            "hardware_state": b"hardware state",
         }
         self.profile = {
             "schema": 1, "profile": "SLES-52322-1.01",
-            "input_sizes": {"iso": len(self.data["iso"]), "mec": len(self.data["mec"])},
+            "input_sizes": {"iso": len(self.data["iso"])},
             "sha256": {name: digest(self.data.get(name, (name + " content").encode()))
-                       for name in ("iso", "elf", "bios", "bios_kernel", "bios_image",
-                                    "kernel_image", "boot_plan", "hardware_state", "mec")},
+                       for name in ("iso", "elf")},
         }
         self.source = self.base / "source"
         (self.source / "config").mkdir(parents=True)
@@ -73,18 +68,9 @@ a=p.parse_args()
 out=Path(a.out); (out/'data').mkdir(parents=True); (out/'config').mkdir()
 runner=out/('Drakengard.exe' if os.name=='nt' else 'Drakengard')
 runner.write_bytes(b'runner'); runner.chmod(0o755)
-profile=json.loads((Path(__file__).resolve().parents[1]/'config/profile.json').read_text())
-for name,key in [('boot-plan.bin','boot_plan'),('hardware-state.bin','hardware_state'),('Europe.bin','bios'),('Europe.mec','mec')]:
- data=({'boot-plan.bin':b'boot plan','hardware-state.bin':b'hardware state','Europe.bin':b'fake bios','Europe.mec':b'mec'}[name])
- if os.environ.get('BAD_PACKAGE') and name=='boot-plan.bin': data=b'bad'
- (out/'data'/name).write_bytes(data)
-h=profile['sha256']
 (out/'config/Drakengard.ini').write_text(
- '[Config]\\nversion=1\\n[Firmware]\\nboot_elf=data/boot.elf\\niso='+a.iso+'\\n'
- 'boot_plan=data/boot-plan.bin\\nboot_plan_sha256='+h['boot_plan']+'\\n'
- 'hardware_state=data/hardware-state.bin\\nhardware_state_sha256='+h['hardware_state']+'\\n'
- 'bios=data/Europe.bin\\nbios_sha256='+h['bios']+'\\n'
- 'mec=data/Europe.mec\\nmec_sha256='+h['mec']+'\\n')
+ '[Config]\\nversion=1\\n[Firmware]\\nboot_elf=data/boot.elf\\niso='+
+ ('' if os.environ.get('BAD_PACKAGE') else a.iso)+'\\n')
         """
         (scripts / "package_pal.py").write_text(package, encoding="utf-8")
         subprocess.run(["git", "init", "-q", str(self.source)], check=True)
@@ -122,7 +108,6 @@ h=profile['sha256']
             make_build_kit.create_kit(self.kit, self.target, self.recompiler, self.raylib,
                                       self.launcher, self.ps2, self.ffmpeg, source_root=self.source)
         self.iso = self._input("iso")
-        self.bios = self._input("bios")
         self.install = self.base / "install"
         self.workspace = self.base / "workspace"
         self.tools = self.base / "tools"
@@ -161,7 +146,7 @@ h=profile['sha256']
 
     def run_setup(self, *extra, env=None):
         command = [sys.executable, str(ROOT / "scripts/local_setup.py"), "--kit", str(self.kit),
-                    "--iso", str(self.iso), "--bios", str(self.bios),
+                    "--iso", str(self.iso),
                    "--install-dir", str(self.install), "--workspace", str(self.workspace), *map(str, extra)]
         process_env = {**os.environ, **(env or {})}
         process_env["PATH"] = str(self.tools) + os.pathsep + process_env.get("PATH", "")
@@ -172,18 +157,18 @@ h=profile['sha256']
     def test_input_validation_and_cli_failure_is_non_destructive(self):
         profile_path = self.source / "config/profile.json"
         profile = local_setup.load_profile(profile_path)
-        self.assertEqual(local_setup.verify_inputs(profile, self.iso, self.bios)["iso"],
+        self.assertEqual(local_setup.verify_inputs(profile, self.iso)["iso"],
                          digest(self.data["iso"]))
-        for path in (self.iso, self.bios):
+        for path in (self.iso,):
             original = path.read_bytes()
             path.write_bytes(b"wrong")
             with self.assertRaises(local_setup.SetupError):
-                local_setup.verify_inputs(profile, self.iso, self.bios)
+                local_setup.verify_inputs(profile, self.iso)
             path.write_bytes(original)
         directory = self.base / "directory-input"
         directory.mkdir()
         with self.assertRaises(local_setup.SetupError):
-            local_setup.verify_inputs(profile, directory, self.bios)
+            local_setup.verify_inputs(profile, directory)
         if hasattr(os, "symlink"):
             alias = self.base / "iso-link"
             try:
@@ -193,12 +178,12 @@ h=profile['sha256']
             if alias is not None:
                 with self.subTest(symlink="absolute"):
                     with self.assertRaises(local_setup.SetupError):
-                        local_setup.verify_inputs(profile, alias, self.bios)
+                        local_setup.verify_inputs(profile, alias)
                 old_cwd = Path.cwd()
                 try:
                     os.chdir(self.base)
                     with self.assertRaises(local_setup.SetupError):
-                        local_setup.verify_inputs(profile, Path("iso-link"), self.bios)
+                        local_setup.verify_inputs(profile, Path("iso-link"))
                 finally:
                     os.chdir(old_cwd)
         self.iso.write_bytes(b"")
@@ -276,12 +261,31 @@ h=profile['sha256']
         self.assertFalse((self.install / "logs/launcher.log").exists())
         self.assertFalse((self.install / "data/boot.elf").exists())
         self.assertFalse((self.install / "data/runtime-only").exists())
-        self.assertEqual((self.install / "data/boot-plan.bin").read_bytes(), b"boot plan")
-        self.assertEqual((self.install / "data/hardware-state.bin").read_bytes(), b"hardware state")
-        self.assertEqual((self.install / "data/Europe.mec").read_bytes(), b"mec")
+        for stale in ("boot-plan.bin", "hardware-state.bin", "Europe.bin", "Europe.mec"):
+            self.assertFalse((self.install / "data" / stale).exists())
         config = (self.install / "config/Drakengard.ini").read_text(encoding="utf-8")
         self.assertNotIn("stale runtime config", config)
-        self.assertIn("boot_plan=data/boot-plan.bin", config)
+        self.assertIn("boot_elf=data/boot.elf", config)
+
+    def test_validate_rejects_old_firmware_artifacts_and_boot_elf(self):
+        staging = self.base / "validate"
+        staging.mkdir()
+        runner = staging / ("Drakengard.exe" if self.windows else "Drakengard")
+        launcher = staging / ("DrakengardLauncher.exe" if self.windows else "DrakengardLauncher")
+        for path in (runner, launcher):
+            path.write_bytes(b"binary")
+            path.chmod(0o755)
+        config = staging / "config"
+        config.mkdir()
+        (config / "Drakengard.ini").write_text(
+            "[Config]\nversion=1\n[Firmware]\nboot_elf=data/boot.elf\niso=game.iso\n")
+        local_setup._validate(staging, self.target, self.profile)
+        (staging / "data").mkdir()
+        for name in ("boot.elf", "boot-plan.bin", "hardware-state.bin", "Europe.bin", "Europe.mec"):
+            (staging / "data" / name).write_bytes(b"old")
+            with self.subTest(artifact=name), self.assertRaises(local_setup.SetupError):
+                local_setup._validate(staging, self.target, self.profile)
+            (staging / "data" / name).unlink()
 
     def test_tampered_cached_source_is_refused_before_stages(self):
         result, _ = self.run_setup()
@@ -441,7 +445,7 @@ h=profile['sha256']
         workspace = self.base / "relative-workspace"
         command = [
             sys.executable, str(ROOT / "scripts/local_setup.py"),
-            "--kit", "../kit", "--iso", "../iso", "--bios", "../bios",
+            "--kit", "../kit", "--iso", "../iso",
             "--install-dir", "../relative-install", "--workspace", "../relative-workspace",
         ]
         result = subprocess.run(command, cwd=cwd, text=True, capture_output=True,

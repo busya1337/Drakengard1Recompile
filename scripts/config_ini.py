@@ -109,13 +109,9 @@ class Ini:
     def validate(self):
         if self.get("Config", "version") != "1":
             raise ValueError("invalid Config/version")
-        for key in ("boot_elf", "iso", "boot_plan", "hardware_state", "bios", "mec"):
+        for key in ("boot_elf", "iso"):
             value = self.get("Firmware", key)
             if not value or any(c in value for c in "\r\n\0"):
-                raise ValueError(f"invalid Firmware/{key}")
-        for key in ("boot_plan_sha256", "hardware_state_sha256", "bios_sha256", "mec_sha256"):
-            value = self.get("Firmware", key)
-            if not value or not re.fullmatch(r"[0-9a-f]{64}", value):
                 raise ValueError(f"invalid Firmware/{key}")
         bounds = {"Audio": {"volume": (0, 100), "last_volume": (1, 100)},
                   "Graphics": {"live_scale": (1, 4)},
