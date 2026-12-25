@@ -14,6 +14,14 @@ function(drakengard_prepare_vu_writeback_header upstream_root header_dir)
     set(header "${prefix}${suffix}")
 
     drakengard_replace_pinned(header
+        "#include <array>\n#include <cstdint>\n"
+        "#include <array>\n#include <cstdint>\n#include \"vu_exec_plan.h\"\n"
+        "micro VU execution plan declaration")
+    drakengard_replace_pinned(header
+        "    std::array<DecodedInstructionPair, kMaxDecodedPairs> m_decodedCodeCache{};\n"
+        "    std::array<DecodedInstructionPair, kMaxDecodedPairs> m_decodedCodeCache{};\n    std::array<drakengard::PairExecPlan, kMaxDecodedPairs> m_execPlanCache{};\n"
+        "micro VU execution plan cache")
+    drakengard_replace_pinned(header
         [=[    static constexpr uint32_t kMaxPendingStores = 8u;
     static constexpr uint32_t kMaxPendingVfWrites = 16u;
     static constexpr uint32_t kMaxPendingViWrites = 8u;

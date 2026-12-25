@@ -16,15 +16,35 @@ inline float normalizeVuOperand(float value) noexcept {
 }
 
 // An upper instruction evaluates its sources before committing its result.
-// These views normalize a register only when the selected opcode reads it.
+// Cache each selected lane because classic FMAC bodies read the same operands
+// for multiple vector components.
 struct VuUpperLanes {
     const float* values;
-    float operator[](unsigned lane) const noexcept { return normalizeVuOperand(values[lane]); }
+    mutable float normalized[4]{};
+    mutable uint8_t valid = 0u;
+
+    float operator[](unsigned lane) const noexcept {
+        const auto bit = static_cast<uint8_t>(1u << lane);
+        if ((valid & bit) == 0u) {
+            normalized[lane] = normalizeVuOperand(values[lane]);
+            valid |= bit;
+        }
+        return normalized[lane];
+    }
 };
 
 struct VuUpperScalar {
     const float& value;
-    operator float() const noexcept { return normalizeVuOperand(value); }
+    mutable float normalized{};
+    mutable bool valid = false;
+
+    operator float() const noexcept {
+        if (!valid) {
+            normalized = normalizeVuOperand(value);
+            valid = true;
+        }
+        return normalized;
+    }
 };
 
 }

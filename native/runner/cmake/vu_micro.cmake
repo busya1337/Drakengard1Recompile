@@ -93,8 +93,7 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
             }
         }]=]
         [=[        // VI0 is immutable. Preserve the first writable destination in mask order.
-        const uint32_t viWrites = decoded.lowerUsage.viWrite & 0xfffeu;
-        const auto writtenVi = static_cast<uint8_t>(viWrites ? std::countr_zero(viWrites) : 0u);
+        const auto writtenVi = execPlan.writtenVi;
         int32_t oldVi = 0;]=]
         "micro VU integer writeback destination")
     set(anchor "execLower(decoded.lower, vuData, dataSize, gs, memory, decoded.upper);")
@@ -104,7 +103,7 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
         message(FATAL_ERROR "Pinned micro VU lower dispatch changed")
     endif()
     string(REPLACE "${anchor}"
-        "{ drakengard::MicroVf0LowerScope vf0Phase; if (writtenVi != 0u && decoded.lowerUsage.delaysNextBranchRead) oldVi = m_state.vi[writtenVi]; ${anchor} }"
+        "{ drakengard::MicroVf0LowerScope vf0Phase; if (writtenVi != 0u && (execPlan.flags & drakengard::VuPlanDelaysBranchVi) != 0u) oldVi = m_state.vi[writtenVi]; ${anchor} }"
         prepared "${prepared}")
     set(anchor "    if (m_activeMemory)\n        m_activeMemory->submitGifPacket(GifPathId::Path1, m_xgkick.packet.data(), m_xgkick.totalBytes);")
     string(REPLACE "${anchor}"
@@ -132,7 +131,7 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
         drakengard_adapt_vf_write_slots(next)
         drakengard_adapt_pending_write_slots(next)
     endif()
-    set(next "#include \"vu_xgkick.h\"\n#include <bit>\n#include \"caim_vif_trace.h\"\n#include \"vu_micro_vf0.h\"\n#include \"gs_path1_capture.h\"\n#include \"native_phase_time.h\"\n#include \"vif1_phase_time.h\"\n${next}")
+    set(next "#include \"vu_xgkick.h\"\n#include \"vu_exec_plan.h\"\n#include <bit>\n#include \"caim_vif_trace.h\"\n#include \"vu_micro_vf0.h\"\n#include \"gs_path1_capture.h\"\n#include \"native_phase_time.h\"\n#include \"vif1_phase_time.h\"\n${next}")
     drakengard_adapt_vu_operand_normalizer(next)
     drakengard_adapt_vu_decode_profile(next)
     drakengard_adapt_vu_hot_profile(next)
@@ -151,8 +150,11 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
 {
     ++m_cycle;
     m_state.cycles = m_cycle;
-    if (!m_xgkick.active && m_xgkick.cycleCredit == 0u &&
-        m_efuSlots == 0u && !m_fdiv.valid &&
+    const bool efuReady =
+        ((m_efuSlots & 1u) != 0u && m_efu[0].readyCycle <= m_cycle) ||
+        ((m_efuSlots & 2u) != 0u && m_efu[1].readyCycle <= m_cycle);
+    if (!m_xgkick.active && m_xgkick.cycleCredit == 0u && !efuReady &&
+        (!m_fdiv.valid || m_fdiv.readyCycle > m_cycle) &&
         (m_flagCount == 0u || m_flagPipeline[m_flagHead].readyCycle > m_cycle))
         return;
     // LSU commits become visible at the cycle boundary before PATH1 consumes
@@ -254,16 +256,36 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     drakengard_replace_pinned(next
         [=[        const DecodedInstructionPair decoded = getDecodedInstructionPairForPc(vuCode, codeSize, memory, m_state.pc);]=]
         [=[        const DecodedInstructionPair *decodedPtr = nullptr;
+        const drakengard::PairExecPlan *execPlanPtr = nullptr;
         DecodedInstructionPair decodedFallback{};
+        drakengard::PairExecPlan execPlanFallback{};
         if (decodedCache != nullptr && (m_state.pc & 7u) == 0u && (m_state.pc >> 3) < decodedCachePairs)
+        {
             decodedPtr = &decodedCache[m_state.pc >> 3];
+            execPlanPtr = &m_execPlanCache[m_state.pc >> 3];
+        }
         else
         {
             decodedFallback = getDecodedInstructionPairForPc(vuCode, codeSize, memory, m_state.pc);
             decodedPtr = &decodedFallback;
+            execPlanFallback = drakengard::makePairExecPlan(
+                decodedFallback.lower, decodedFallback.upper, decodedFallback.iBit,
+                decodedFallback.upperVfShadowReg != 0u,
+                decodedFallback.lowerUsage.delaysNextBranchRead,
+                decodedFallback.lowerUsage.reserved || decodedFallback.upperUsage.reserved,
+                decodedFallback.lowerUsage.viWrite);
+            execPlanPtr = &execPlanFallback;
         }
-        const DecodedInstructionPair &decoded = *decodedPtr;]=]
+        const DecodedInstructionPair &decoded = *decodedPtr;
+        const drakengard::PairExecPlan &execPlan = *execPlanPtr;]=]
         "micro VU decoded-cache hot lookup")
+    drakengard_replace_pinned(next
+        [=[            float immediate = 0.0f;
+            std::memcpy(&immediate, &decoded.lower, sizeof(immediate));
+            m_state.i = normalizeOperand(immediate);]=]
+        [=[            const float immediate = std::bit_cast<float>(execPlan.immI);
+            m_state.i = normalizeOperand(immediate);]=]
+        "micro VU planned immediate")
     drakengard_replace_pinned(next
         "        uint64_t readyCycle = calculatePairReadyCycle(decoded);"
         [=[        const bool dependenciesReady = m_cycle >= m_dataReadyHighWater &&
@@ -385,6 +407,10 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     string(SUBSTRING "${next}" 0 ${writeBegin} writePrefix)
     string(SUBSTRING "${next}" ${writeEnd} -1 writeSuffix)
     set(next "${writePrefix}${writeSuffix}")
+    drakengard_replace_pinned(next
+        "        if (decoded.iBit)\n"
+        "        if ((execPlan.flags & drakengard::VuPlanIBit) != 0u)\n"
+        "micro VU planned immediate flag")
 
     string(FIND "${next}" "        if (hasUpperWrite)" writeBegin)
     string(FIND "${next}" "        markPairWrites(decoded);" writeEnd)
@@ -900,7 +926,14 @@ function(drakengard_adapt_vu_pipeline_masks variable)
         "micro VU EFU slot enqueue")
     drakengard_replace_pinned(source
         "    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Commit, m_unit == Unit::VU1);\n"
-        "    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Commit, m_unit == Unit::VU1);\n    if (m_efuSlots == 0u && !m_fdiv.valid &&\n        (m_flagCount == 0u || m_flagPipeline[m_flagHead].readyCycle > m_cycle))\n        return;\n"
+        [=[    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Commit, m_unit == Unit::VU1);
+    const bool efuReady =
+        ((m_efuSlots & 1u) != 0u && m_efu[0].readyCycle <= m_cycle) ||
+        ((m_efuSlots & 2u) != 0u && m_efu[1].readyCycle <= m_cycle);
+    if (!efuReady && (!m_fdiv.valid || m_fdiv.readyCycle > m_cycle) &&
+        (m_flagCount == 0u || m_flagPipeline[m_flagHead].readyCycle > m_cycle))
+        return;
+]=]
         "micro VU idle pipeline commit gate")
     drakengard_replace_pinned(source
         [=[    for (FlagPipelineEntry &entry : m_flagPipeline)
@@ -923,7 +956,28 @@ function(drakengard_adapt_vu_pipeline_masks variable)
             m_state.clip = entry.clip;
         entry = {};
     }]=]
-        [=[    while (m_flagCount != 0u)
+        [=[    if (m_flagCount == 1u)
+    {
+        FlagPipelineEntry &entry = m_flagPipeline[m_flagHead];
+        if (entry.readyCycle <= m_cycle)
+        {
+            if (entry.writesMac)
+                m_state.mac = entry.mac;
+            if (entry.writesStatus)
+            {
+                const uint32_t current = entry.status & 0xFu;
+                m_state.status = (m_state.status & 0xFF0u) | current | ((current | entry.extraSticky) << 6);
+            }
+            if (entry.writesSticky)
+                m_state.status = (m_state.status & 0x03Fu) | (entry.status & 0xFC0u);
+            if (entry.writesClip)
+                m_state.clip = entry.clip;
+            entry = {};
+            m_flagHead = static_cast<uint8_t>((m_flagHead + 1u) & 7u);
+            m_flagCount = 0u;
+        }
+    }
+    else while (m_flagCount != 0u)
     {
         FlagPipelineEntry &entry = m_flagPipeline[m_flagHead];
         if (entry.readyCycle > m_cycle)
@@ -1092,6 +1146,8 @@ function(drakengard_adapt_vu_pipeline_masks variable)
     set(source "${readyPrefix}uint64_t VU1Interpreter::calculatePairReadyCycle(const DecodedInstructionPair &decoded) const
 {
     const drakengard::VuHotScope hot(drakengard::VuHotPhase::Ready, m_unit == Unit::VU1);
+    if ((decoded.readyFlags & 1u) != 0u)
+        return m_cycle;
     uint64_t ready = m_cycle;
     const auto processVfRead = [&](const VfAccess &access) {
         if (access.lanes == 0xFu)
@@ -1133,7 +1189,7 @@ function(drakengard_adapt_vu_pipeline_masks variable)
                     ready = std::max(ready, m_accReady[component]);
         }
     };
-    if ((decoded.readyFlags & 2u) != 0u)
+    if ((decoded.readyFlags & 2u) != 0u && m_cycle < m_dataReadyHighWater)
     {
         processUsage(decoded.upperUsage);
         processUsage(decoded.lowerUsage);
@@ -1181,12 +1237,12 @@ function(drakengard_adapt_vu_hot_profile variable)
             set(expected 3)
             # Special 0x2f returns without arithmetic or writeback. Preserve
             # execUpper's instruction latch and all surrounding scheduling.
-            set(dispatch "if ((decoded.upper & 0x7ffu) == 0x2ffu)\n                m_currentUpperInstruction = decoded.upper;\n            else\n            {\n                const drakengard::VuHotScope hot(drakengard::VuHotPhase::Upper, m_unit == Unit::VU1, decoded.upper);\n                ${call}\n            }")
+            set(dispatch "if (execPlan.upperOpId == drakengard::VuUpperOpId::Nop2ff)\n                m_currentUpperInstruction = decoded.upper;\n            else\n            {\n                const drakengard::VuHotScope hot(drakengard::VuHotPhase::Upper, m_unit == Unit::VU1, decoded.upper);\n                ${call}\n            }")
         else()
             set(call "execLower(decoded.lower, vuData, dataSize, gs, memory, decoded.upper);")
             set(expected 2)
             # Lower NOPs (0 and 0x8000033c) return immediately in execLower.
-            set(dispatch "if (decoded.lower != 0u && decoded.lower != 0x8000033Cu)\n            {\n                const drakengard::VuHotScope hot(drakengard::VuHotPhase::Lower, m_unit == Unit::VU1, decoded.lower);\n                ${call}\n            }")
+            set(dispatch "if (execPlan.lowerOpId != drakengard::VuLowerOpId::Nop)\n            {\n                const drakengard::VuHotScope hot(drakengard::VuHotPhase::Lower, m_unit == Unit::VU1, decoded.lower);\n                ${call}\n            }")
         endif()
         # Literal replacement preserves the existing lower dispatch scope.
         string(FIND "${source}" "${call}" found)
@@ -1467,6 +1523,12 @@ function(drakengard_adapt_vu_decode_profile variable)
         if (profile.enabled && comparable)
             ++profile.changed;
         m_decodedCodeCache[i] = decodeInstructionPair(vuCode, i * 8u);
+        const DecodedInstructionPair &decoded = m_decodedCodeCache[i];
+        m_execPlanCache[i] = drakengard::makePairExecPlan(
+            decoded.lower, decoded.upper, decoded.iBit, decoded.upperVfShadowReg != 0u,
+            decoded.lowerUsage.delaysNextBranchRead,
+            decoded.lowerUsage.reserved || decoded.upperUsage.reserved,
+            decoded.lowerUsage.viWrite);
     }]=] "VU1 decode rebuild profiling")
     set(${variable} "#include \"vu_decode_profile.h\"\n${source}" PARENT_SCOPE)
 endfunction()
