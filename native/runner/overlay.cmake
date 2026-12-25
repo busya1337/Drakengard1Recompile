@@ -129,12 +129,15 @@ function(drakengard_configure_runner)
     include("${REPO_ROOT}/native/runner/cmake/scheduler.cmake")
     include("${REPO_ROOT}/native/runner/cmake/graphics.cmake")
     include("${REPO_ROOT}/native/runner/cmake/vu_micro.cmake")
+    include("${REPO_ROOT}/native/runner/cmake/vu_lower.cmake")
     set(vu_core "${CMAKE_BINARY_DIR}/private_vf0_VuCore.cpp")
     set(vu_upper "${CMAKE_BINARY_DIR}/private_VuUpper.cpp")
+    set(vu_lower "${CMAKE_BINARY_DIR}/private_VuLower.cpp")
     set(vu_headers "${CMAKE_BINARY_DIR}/private_headers")
     set(vu_header "${vu_headers}/runtime/ps2_vu1.h")
     drakengard_prepare_micro_vf0("${CMAKE_SOURCE_DIR}" "${vu_core}" "${vu_headers}")
     drakengard_prepare_vu_upper("${CMAKE_SOURCE_DIR}" "${vu_upper}")
+    drakengard_prepare_vu_lower("${CMAKE_SOURCE_DIR}" "${vu_lower}")
     # PS2Runtime embeds the VU instances. Load the same declaration even
     # when upstream headers include their neighboring original by quoted path.
     if(MSVC)
@@ -148,18 +151,13 @@ function(drakengard_configure_runner)
         set_property(TARGET ps2EntryRunner PROPERTY PRECOMPILE_HEADERS "${vu_runner_pch}")
     endif()
     get_target_property(vu_sources ps2_runtime SOURCES)
-    list(FILTER vu_sources EXCLUDE REGEX "/ps2_vu1_(core|upper)[.]cpp$")
+    list(FILTER vu_sources EXCLUDE REGEX "/ps2_vu1_(core|upper|lower)[.]cpp$")
     set_property(TARGET ps2_runtime PROPERTY SOURCES "${vu_sources}")
-    target_sources(ps2_runtime PRIVATE "${vu_core}" "${vu_upper}")
-    set_source_files_properties("${vu_core}" "${vu_upper}" TARGET_DIRECTORY ps2_runtime PROPERTIES
+    target_sources(ps2_runtime PRIVATE "${vu_core}" "${vu_upper}" "${vu_lower}")
+    set_source_files_properties("${vu_core}" "${vu_upper}" "${vu_lower}" TARGET_DIRECTORY ps2_runtime PROPERTIES
         INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/vu")
     include("${REPO_ROOT}/native/runner/cmake/write_watch.cmake")
     if(MINGW AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        get_target_property(rt_sources ps2_runtime SOURCES)
-        list(FILTER rt_sources EXCLUDE REGEX "ps2_vu1_lower[.]cpp$")
-        set_property(TARGET ps2_runtime PROPERTY SOURCES "${rt_sources}")
-        target_sources(ps2_runtime PRIVATE
-            "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp")
         foreach(hot IN ITEMS
                 "${CMAKE_BINARY_DIR}/private_scanout_GsCpuBackend.cpp"
                 "${CMAKE_BINARY_DIR}/private_sampled_GsFrontend.cpp"
@@ -167,7 +165,7 @@ function(drakengard_configure_runner)
                 "${CMAKE_BINARY_DIR}/private_traced_Memory.cpp"
                 "${CMAKE_BINARY_DIR}/private_vf0_VuCore.cpp"
                 "${CMAKE_BINARY_DIR}/private_VuUpper.cpp"
-                "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp"
+                "${vu_lower}"
                 "${CMAKE_BINARY_DIR}/private_observed_Vif1.cpp"
                 "${CMAKE_BINARY_DIR}/private_cooperative_Scheduler.cpp"
                 "${CMAKE_BINARY_DIR}/private_observed_GifArbiter.cpp")

@@ -137,6 +137,28 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     drakengard_adapt_vu_decode_profile(next)
     drakengard_adapt_vu_hot_profile(next)
     drakengard_replace_pinned(next
+        [=[void VU1Interpreter::advanceOneCycle()
+{
+    ++m_cycle;
+    m_state.cycles = m_cycle;
+    // LSU commits become visible at the cycle boundary before PATH1 consumes
+    // its next qword from VU memory.
+    commitReadyPipelines();
+    progressXgkick();
+}]=]
+        [=[void VU1Interpreter::advanceOneCycle()
+{
+    ++m_cycle;
+    m_state.cycles = m_cycle;
+    if (!m_xgkick.active && m_xgkick.cycleCredit == 0u &&
+        m_flagCount == 0u && m_efuSlots == 0u && !m_fdiv.valid)
+        return;
+    // LSU commits become visible at the cycle boundary before PATH1 consumes
+    // its next qword from VU memory.
+    commitReadyPipelines();
+    progressXgkick();
+}]=] "micro VU idle cycle fast path")
+    drakengard_replace_pinned(next
         [=[    if (!decoded.iBit)
         decoded.lowerUsage = decodeLowerUsage(decoded.lower);
 
@@ -409,6 +431,119 @@ function(drakengard_adapt_vu_pipeline_masks variable)
 {
     if (dest == 0u)
         return;
+
+    if (dest == 0xFu)
+    {
+        const uint32_t upper = m_currentUpperInstruction;
+        const uint8_t op = static_cast<uint8_t>(upper & 0x3Fu);
+        const uint8_t special = op >= 0x3Cu
+                                    ? static_cast<uint8_t>((upper & 3u) | ((upper >> 4) & 0x7Cu))
+                                    : 0xFFu;
+        const bool opVectorProductSum = op >= 0x08u && op <= 0x0Fu;
+        const bool specialVectorProductSum = special >= 0x08u && special <= 0x0Fu;
+        const bool opQProductSum = op == 0x21u || op == 0x25u;
+        const bool specialQProductSum = special == 0x21u || special == 0x25u;
+        const bool opIProductSum = op == 0x23u || op == 0x27u;
+        const bool specialIProductSum = special == 0x23u || special == 0x27u;
+        const bool productSum =
+            opVectorProductSum || opQProductSum || opIProductSum ||
+            op == 0x29u || op == 0x2Du || op == 0x2Eu ||
+            specialVectorProductSum || specialQProductSum || specialIProductSum ||
+            special == 0x29u || special == 0x2Du;
+        const uint8_t fs = FS(upper);
+        const uint8_t ft = FT(upper);
+        static constexpr uint8_t crossLeft[4] = {1u, 2u, 0u, 3u};
+        static constexpr uint8_t crossRight[4] = {2u, 0u, 1u, 3u};
+        uint32_t mac = 0u;
+        uint32_t status = 0u;
+        uint32_t extraSticky = 0u;
+        for (uint32_t component = 0; component < 4u; ++component)
+        {
+            const uint32_t bits = std::bit_cast<uint32_t>(result[component]);
+            const uint32_t exponent = (bits >> 23) & 0xFFu;
+            uint8_t flags = 0u;
+            if (exponent >= 1u && exponent <= 253u)
+                flags = (bits & 0x80000000u) != 0u ? 0x2u : 0u;
+            else
+            {
+                long double exactResult = 0.0L;
+                if (calculateFmacExactResult(component, exactResult))
+                    flags = normalizeFmacExactResult(result[component], exactResult);
+                else
+                {
+                    uint32_t resultFlags = 0u;
+                    result[component] = normalizeResult(result[component], resultFlags);
+                    flags = static_cast<uint8_t>(resultFlags);
+                }
+            }
+
+            const uint8_t lane = laneForComponent(component);
+            if ((flags & 0x1u) != 0u)
+                mac |= lane;
+            if ((flags & 0x2u) != 0u)
+                mac |= static_cast<uint32_t>(lane) << 4;
+            if ((flags & 0x4u) != 0u)
+                mac |= static_cast<uint32_t>(lane) << 8;
+            if ((flags & 0x8u) != 0u)
+                mac |= static_cast<uint32_t>(lane) << 12;
+            status |= flags;
+
+            if (!productSum)
+                continue;
+            const uint8_t leftComponent = op == 0x2Eu ? crossLeft[component] : static_cast<uint8_t>(component);
+            const float left = normalizeOperand(m_state.vf[fs][leftComponent]);
+            float right = 0.0f;
+            if (opVectorProductSum || specialVectorProductSum)
+                right = normalizeOperand(m_state.vf[ft][(opVectorProductSum ? op : special) & 3u]);
+            else if (opQProductSum || specialQProductSum)
+                right = normalizeOperand(m_state.q);
+            else if (opIProductSum || specialIProductSum)
+                right = normalizeOperand(m_state.i);
+            else if (op == 0x2Eu)
+                right = normalizeOperand(m_state.vf[ft][crossRight[component]]);
+            else
+                right = normalizeOperand(m_state.vf[ft][component]);
+
+            float product = left * right;
+            uint32_t productBits = 0u;
+            std::memcpy(&productBits, &product, sizeof(productBits));
+            const uint32_t productExponent = (productBits >> 23) & 0xFFu;
+            if (productExponent >= 1u && productExponent <= 253u)
+                extraSticky |= (productBits & 0x80000000u) != 0u ? 0x2u : 0u;
+            else
+            {
+                const long double exactProduct = static_cast<long double>(left) * static_cast<long double>(right);
+                extraSticky |= normalizeFmacExactResult(product, exactProduct) & 0xFu;
+            }
+        }
+
+        const uint32_t slot = (m_flagHead + m_flagCount) & 7u;
+        if (m_flagCount < kMaxFlagEntries)
+        {
+            FlagPipelineEntry &entry = m_flagPipeline[slot];
+            entry = {};
+            entry.valid = true;
+            entry.issueCycle = m_cycle;
+            entry.readyCycle = m_cycle + kFmacLatency;
+            entry.mac = mac;
+            entry.status = status;
+            entry.extraSticky = extraSticky;
+            entry.clip = 0u;
+            entry.writesMac = true;
+            entry.writesStatus = true;
+            entry.writesSticky = false;
+            entry.writesClip = false;
+            ++m_flagCount;
+        }
+        else
+            reportReservedInstruction(true, 0xFFFFFFFFu);
+
+        if (dst == m_state.vf[0])
+            drakengard::observeMicroVf0Discard(m_state.pc,dest,result,[this](uint32_t lower) { return vfReadLanes(decodeLowerUsage(lower),0u); });
+        else
+            std::memcpy(dst, result, 16u);
+        return;
+    }
 
     uint8_t laneFlags[4]{};
     normalizeFmacResult(result, dest, laneFlags);
