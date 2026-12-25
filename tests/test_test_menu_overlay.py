@@ -41,6 +41,21 @@ class TestMenuOverlayTests(unittest.TestCase):
         self.assertEqual(source.count("EnableCursor()"), 1)
         self.assertNotIn("DRAKENGARD_TEST_MENU", source)
 
+    def test_presenter_and_test_menu_share_fps_display_state(self):
+        rate = (ROOT / "native/runner/gs_present_rate.h").read_text()
+        presenter = (ROOT / "native/runner/gs_live_presenter.h").read_text()
+        menu = (ROOT / "native/runner/test_menu.cpp").read_text()
+        self.assertIn("std::atomic<int>& liveFpsValue()", rate)
+        self.assertIn("std::atomic<bool>& liveFpsOverlayHidden()", rate)
+        self.assertIn("liveFpsValue().store(static_cast<int>(*rate + 0.5)", presenter)
+        self.assertIn("liveFpsValue().store(-1", presenter)
+        self.assertIn("liveFpsOverlayHidden().load(std::memory_order_relaxed)", presenter)
+        self.assertIn('#include "gs_present_rate.h"', menu)
+        self.assertIn("liveFpsOverlayHidden().store(value", menu)
+        self.assertIn("liveFpsValue().load(std::memory_order_relaxed)", menu)
+        self.assertIn('"FPS: --"', menu)
+        self.assertIn('TextFormat("FPS: %d", fps)', menu)
+
 
 if __name__ == "__main__":
     unittest.main()

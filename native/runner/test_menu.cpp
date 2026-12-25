@@ -4,6 +4,7 @@
 #include "ps2_runtime_macros.h"
 #include "raylib.h"
 #include "host_pad_input.h"
+#include "gs_present_rate.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -81,6 +82,7 @@ bool button(Rectangle r, const char* label) {
 
 void configureTestMenu(bool value, config::ConfigManager* config) {
     enabled.store(value);
+    liveFpsOverlayHidden().store(value, std::memory_order_relaxed);
     if (config) configManager = config;
 }
 
@@ -155,6 +157,8 @@ void testMenuDrawOverlay() {
     DrawRectangle(18, 18, 780, 500, Fade(BLACK, 0.88f));
     DrawRectangleLines(18, 18, 780, 500, SKYBLUE);
     text(32, 24, "TEST MENU  |  F10 close", 18);
+    const int fps = liveFpsValue().load(std::memory_order_relaxed);
+    text(330, 28, fps < 0 ? "FPS: --" : TextFormat("FPS: %d", fps), 18);
     if (button({568, 24, 96, 26}, "Control")) view = 0;
     if (button({670, 24, 112, 26}, "Diagnostics")) view = 1;
     if (view == 0) {

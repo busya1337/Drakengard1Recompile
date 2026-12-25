@@ -1,10 +1,21 @@
 #pragma once
 
 #include <chrono>
+#include <atomic>
 #include <cstdint>
 #include <optional>
 
 namespace drakengard {
+
+inline std::atomic<int>& liveFpsValue() {
+    static std::atomic<int> value{-1};
+    return value;
+}
+
+inline std::atomic<bool>& liveFpsOverlayHidden() {
+    static std::atomic<bool> value{false};
+    return value;
+}
 
 // Counts changes of the GS tick submitted to the window. Repeated host swaps
 // of the same GS tick do not increment the count.
