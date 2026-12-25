@@ -12,9 +12,9 @@ function(drakengard_track_gpu_upload variable)
         message(FATAL_ERROR "Missing end of GS upload method")
     endif()
     string(SUBSTRING "${tail}" 0 ${finish} body)
-    set(before_call "{ const drakengard::GsCpuPhaseScope cpuBefore(drakengard::GsCpuPhase::UploadBefore); drakengard::gpuBridge.beforeUpload(this, m_transfer.bitbltbuf.dbp, m_transfer.bitbltbuf.dbw, m_transfer.bitbltbuf.dpsm, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, m_transfer.trxreg.rrw, m_transfer.trxreg.rrh, data && m_vram, sizeBytes, m_transferState.direction, m_transferState.copiedPixels, m_transferState.totalPixels, m_transferState.x, m_transferState.y); }")
+    set(before_call "drakengard::gpuBridge.beforeUpload(this, m_transfer.bitbltbuf.dbp, m_transfer.bitbltbuf.dbw, m_transfer.bitbltbuf.dpsm, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, m_transfer.trxreg.rrw, m_transfer.trxreg.rrh, data && m_vram, sizeBytes, m_transferState.direction, m_transferState.copiedPixels, m_transferState.totalPixels, m_transferState.x, m_transferState.y);")
     set(upload_scope "drakengard::GpuBridge::UploadScope gpuUploadScope(drakengard::gpuBridge, this);")
-    set(call "{ const drakengard::GsCpuPhaseScope cpuObserve(drakengard::GsCpuPhase::UploadObserve); drakengard::gpuBridge.observeUpload(this, m_transfer.bitbltbuf.dbp, m_transfer.bitbltbuf.dbw, m_transfer.bitbltbuf.dpsm, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, m_transfer.trxreg.rrw, m_transfer.trxreg.rrh, data && m_vram, sizeBytes, m_transferState.direction, m_transferState.copiedPixels, m_transferState.totalPixels, m_transferState.x, m_transferState.y); }\n    ${before_call}\n    ${upload_scope}")
+    set(call "drakengard::gpuBridge.observeUpload(this, m_transfer.bitbltbuf.dbp, m_transfer.bitbltbuf.dbw, m_transfer.bitbltbuf.dpsm, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, m_transfer.trxreg.rrw, m_transfer.trxreg.rrh, data && m_vram, sizeBytes, m_transferState.direction, m_transferState.copiedPixels, m_transferState.totalPixels, m_transferState.x, m_transferState.y);\n    ${before_call}\n    ${upload_scope}")
     # Upgrade an already overlaid backend when regenerating in place.
     string(REPLACE "m_transferState.copiedPixels, m_transferState.totalPixels);"
         "m_transferState.copiedPixels, m_transferState.totalPixels, m_transferState.x, m_transferState.y);" body "${body}")
@@ -24,15 +24,12 @@ function(drakengard_track_gpu_upload variable)
         "${before_call}" body "${body}")
     string(REPLACE "drakengard::gpuBridge.barrier(this, __func__);" "${call}" body "${body}")
     string(REPLACE "drakengard::gpuBridge.barrier(this);" "${call}" body "${body}")
-    string(REPLACE "    drakengard::gsFrameReplayCapture.imageUpload(this, m_transfer, m_transferState.copiedPixels, {data, sizeBytes});"
-        "    { const drakengard::GsCpuPhaseScope cpuReplay(drakengard::GsCpuPhase::UploadReplay); drakengard::gsFrameReplayCapture.imageUpload(this, m_transfer, m_transferState.copiedPixels, {data, sizeBytes}); }" body "${body}")
     if(NOT body MATCHES "GpuBridge::UploadScope")
         string(REPLACE "${before_call}" "${before_call}\n    ${upload_scope}" body "${body}")
     endif()
     if(NOT body MATCHES "m_transferState.copiedPixels == 0u &&")
         set(upload_anchor "    const uint32_t dsax = m_transfer.trxpos.dsax;\n    uint32_t offset = 0u;")
-        set(upload_fast_path [=[    const drakengard::GsCpuPhaseScope cpuCopy(drakengard::GsCpuPhase::UploadCopy);
-    const uint32_t rrh = m_transfer.trxreg.rrh;
+        set(upload_fast_path [=[    const uint32_t rrh = m_transfer.trxreg.rrh;
     const uint32_t dsay = m_transfer.trxpos.dsay;
     const uint32_t totalPixels = m_transferState.totalPixels;
     if (m_transferState.direction == 0u && m_transferState.copiedPixels == 0u &&
@@ -210,7 +207,7 @@ function(drakengard_track_gpu_cpu_writes variable)
     endif()
     set(src "${next}")
     string(REPLACE "    if (!data || sizeBytes == 0u || !m_vram || m_transferState.direction != 0u)\n        return;\n    if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)\n        return;"
-        "    if (!data || sizeBytes == 0u || !m_vram || m_transferState.direction != 0u)\n        return;\n    if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)\n        return;\n    { const drakengard::GsCpuPhaseScope cpuMark(drakengard::GsCpuPhase::UploadMark); markClutPagesRect(m_transfer.bitbltbuf.dpsm, m_transfer.bitbltbuf.dbp,\n                      m_transfer.bitbltbuf.dbw, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay,\n                      m_transfer.trxreg.rrw, m_transfer.trxreg.rrh); }"
+        "    if (!data || sizeBytes == 0u || !m_vram || m_transferState.direction != 0u)\n        return;\n    if (m_transfer.trxreg.rrw == 0u || m_transfer.trxreg.rrh == 0u || m_transferState.totalPixels == 0u)\n        return;\n    markClutPagesRect(m_transfer.bitbltbuf.dpsm, m_transfer.bitbltbuf.dbp,\n                      m_transfer.bitbltbuf.dbw, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay,\n                      m_transfer.trxreg.rrw, m_transfer.trxreg.rrh);"
         next "${src}")
     if(next STREQUAL src)
         message(FATAL_ERROR "Pinned GS image upload validity point changed")

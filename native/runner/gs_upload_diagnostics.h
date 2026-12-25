@@ -62,32 +62,6 @@ bool gsUploadFragment(Footprint& out, uint32_t base, uint32_t bw, uint32_t psm,
     return true;
 }
 
-// Pages (mod 512) where every touched page is completely inside the rectangle.
-// Caller must ensure the upload writes every pixel of the rectangle.
-// Mirrors Footprint::rectangle indexing for page-aligned bases.
-inline std::bitset<512> gsUploadFullPages(uint32_t base, uint32_t bw, uint32_t psm,
-                                          uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
-    uint64_t w = 64, h = 32;
-    switch (psm) {
-    case 0: case 1: case 27: case 36: case 44: case 48: case 49: break;
-    case 2: case 10: case 50: case 58: h = 64; break;
-    case 19: w = 128; h = 64; break;
-    case 20: w = 128; h = 128; break;
-    default: return {};
-    }
-    if ((base & 31u) || !bw || gsUploadUnknownExtent(x, y, width, height)) return {};
-    const uint64_t pitch = uint64_t(bw) * 64 / w;
-    const uint64_t x1 = uint64_t(x) + width, y1 = uint64_t(y) + height; // exclusive
-    std::bitset<512> full, partial;
-    for (uint64_t row = y / h; row <= (y1 - 1) / h; ++row)
-        for (uint64_t col = x / w; col <= (x1 - 1) / w; ++col) {
-            const bool whole = col * w >= x && (col + 1) * w <= x1 && row * h >= y && (row + 1) * h <= y1;
-            (whole ? full : partial).set((uint64_t(base >> 5) + row * pitch + col) & 511u);
-        }
-    // An aliased bit is safe only when every touched page on it is whole.
-    return full & ~partial;
-}
-
 // Page intersections are candidates. They do not prove pixel-level hazards.
 struct GsUploadDiagnostics {
     using Pages = std::bitset<512>;

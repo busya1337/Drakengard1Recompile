@@ -424,15 +424,7 @@ struct GpuBridge {
         } else {
             ++uploadDeferred;
         }
-        // Whole pages are overwritten by this CPU upload, so their GPU copy is dropped
-        // instead of downloaded. Staged upload replaces the GPU bytes at the next flush.
-        std::bitset<512> covered;
-        if (known && copied == 0 && gsUploadPossiblePixels(psm, bytes, total) >= total)
-            covered = gsUploadFullPages(base, std::max(bw, 1u), psm, x, y, width, height);
-        if (covered.any()) if (auto* device = gpu_detail::gpuDeviceIfCreated()) {
-            device->gpuNewer &= ~covered; device->gpuNewerColor &= ~covered; device->gpuNewerDepth &= ~covered;
-        }
-        { const drakengard::GsCpuPhaseScope cpuPublish(drakengard::GsCpuPhase::UploadPublish); publishPages(upload.bits & ~covered); }
+        publishPages(upload.bits);
         if (gpu_detail::ownershipProfileEnabled() && profileOwner == backend)
             gpu_detail::ownershipProfile.cpuAccess(upload.bits,false);
         if ((uploadConflicts + uploadDeferred) % 4096 == 0)
