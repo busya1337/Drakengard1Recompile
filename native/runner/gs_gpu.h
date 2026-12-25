@@ -631,7 +631,7 @@ template<class Signature> auto load(const char* name) {
             const char* value=std::getenv("DRAKENGARD_GS_GPU_TEST_MODE");
             return value&&*value?std::atoi(value):-1;
         }();
-        if(testModeOverride>=0&&testModeOverride<=4)
+        if(testModeOverride>=0&&testModeOverride<=5)
             testMode=testModeOverride;
         else if(gpuTestCycleEnabled()){
             static const auto firstSubmit=std::chrono::steady_clock::now();
@@ -714,7 +714,9 @@ template<class Signature> auto load(const char* name) {
         drawCount+=cmds.size();
         std::chrono::steady_clock::time_point cmdStarted{};
         if(submitProfileEnabled)cmdStarted=std::chrono::steady_clock::now();
-        select(program);
+        U activeProgram=0;
+        auto useProgram=[&](U p){ if(p!=activeProgram){ select(p);activeProgram=p; } };
+        useProgram(program);
         bind(ssbo,buffers[1]);allocate(ssbo,cmds.size()*sizeof(Command),cmds.data(),0x88e0);
         static auto base=load<void(U,U,U)>("glBindBufferBase");
         for(U i=0;i<3;i++)base(ssbo,i,buffers[i]);
@@ -757,7 +759,7 @@ template<class Signature> auto load(const char* name) {
             }
             std::chrono::steady_clock::time_point uploadbarStarted{};
             if(submitProfileEnabled)uploadbarStarted=std::chrono::steady_clock::now();
-            barrier(0x2200);
+            if(testMode!=5)barrier(0x2200);
             if(submitProfileEnabled)uploadbarNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now()-uploadbarStarted).count();
             pendingSegmentDispatch=false;
@@ -1000,7 +1002,7 @@ template<class Signature> auto load(const char* name) {
             if(pendingSegmentDispatch){
                 std::chrono::steady_clock::time_point segbarStarted{};
                 if(submitProfileEnabled)segbarStarted=std::chrono::steady_clock::now();
-                barrier(0x2000);
+                if(testMode!=5)barrier(0x2000);
                 if(submitProfileEnabled)segbarNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now()-segbarStarted).count();
                 ++dispatchBarriers;
@@ -1014,7 +1016,7 @@ template<class Signature> auto load(const char* name) {
                        selectedClass==3?programSprite:program;
             std::chrono::steady_clock::time_point dispatchStarted{};
             if(submitProfileEnabled)dispatchStarted=std::chrono::steady_clock::now();
-            select(selected);
+            useProgram(selected);
             uniform(0,U(seg.i*320u));
             uniform(1,testMode==2?0:U(seg.end-seg.i));
             uniform(2,origin);
@@ -1035,7 +1037,7 @@ template<class Signature> auto load(const char* name) {
         gpuNewer=gpuNewerColor|gpuNewerDepth;
         std::chrono::steady_clock::time_point finalbarStarted{};
         if(submitProfileEnabled)finalbarStarted=std::chrono::steady_clock::now();
-        barrier(0x2200);
+        if(testMode!=5)barrier(0x2200);
         if(submitProfileEnabled)finalbarNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now()-finalbarStarted).count();
         timeQuery.finish();
