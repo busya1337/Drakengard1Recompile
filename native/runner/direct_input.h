@@ -18,7 +18,10 @@ constexpr bool directInputRamRangeValid(uint32_t address, uint32_t size) {
 
 void configureDirectInput(const DirectInputSettings& settings);
 bool directInputBypassPadRead(uint8_t* rdram, R5900Context* ctx);
-void directInputFillGeneric(uint8_t* rdram, R5900Context* ctx);
+bool directInputUpdatePad(uint8_t* rdram, R5900Context* ctx);
+bool directInputQueryCanonical(uint8_t* rdram, R5900Context* ctx);
+bool directInputQueryRaw(uint8_t* rdram, R5900Context* ctx);
+bool directInputReadByte(uint8_t* rdram, R5900Context* ctx);
 void directInputAccumulateMouse(float dx, float dy);
 void directInputResetMouseAccumulation();
 bool directInputCameraControlActive();

@@ -8,8 +8,7 @@
 #include <atomic>
 #include <chrono>
 
-#include "iop_bridge.h"
-#include "pad_rpc.h"
+#include "game_input.h"
 #include "ps2_runtime_macros.h"
 #include "ps2_runtime.h"
 
@@ -22,8 +21,6 @@ uint32_t readLe32(const uint8_t* bytes, uint32_t address) {
 
 namespace drakengard {
 namespace {
-std::mutex mouseMutex;
-float mouseDx{}, mouseDy{};
 uint32_t mouseCamera{};
 float mouseYaw{}, mousePitch{};
 float tickDx{}, tickDy{};
@@ -52,18 +49,6 @@ bool enabled() {
     return result;
 }
 
-void fillPacket(uint8_t* packet, const VirtualPadInput& input) {
-    packet[0] = 0;
-    packet[1] = 0x79;
-    const uint16_t buttons = input.connected ? input.buttons : 0xffff;
-    packet[2] = static_cast<uint8_t>(buttons);
-    packet[3] = static_cast<uint8_t>(buttons >> 8);
-    for (size_t i = 0; i < 4; ++i)
-        packet[4 + i] = input.connected ? input.axes[i] : 0x7f;
-    for (size_t i = 0; i < 12; ++i)
-        packet[8 + i] = input.connected ? input.pressure[i] : 0xff;
-    for (size_t i = 20; i < 32; ++i) packet[i] = 0;
-}
 }
 
 void configureDirectInput(const DirectInputSettings& configured) {
@@ -79,14 +64,11 @@ void configureDirectInput(const DirectInputSettings& configured) {
 
 void directInputAccumulateMouse(float dx, float dy) {
     if (!enabled()) return;
-    std::lock_guard lock(mouseMutex);
-    mouseDx += dx;
-    mouseDy += dy;
+    gameInputAccumulateMouse(dx, dy);
 }
 
 void directInputResetMouseAccumulation() {
-    std::lock_guard lock(mouseMutex);
-    mouseDx = mouseDy = 0;
+    gameInputResetMouse();
 }
 
 bool directInputCameraControlActive() {
@@ -98,14 +80,9 @@ bool directInputCameraControlActive() {
 
 void directInputMouseTick(uint8_t* rdram, R5900Context* ctx) {
     if (!enabled() || !rdram || !ctx) return;
-    {
-        std::lock_guard lock(mouseMutex);
-        tickDx = mouseDx;
-        tickDy = mouseDy;
-        mouseDx = mouseDy = 0;
-        tickPending = true;
-        ++mouseTick;
-    }
+    gameInputTakeMouse(tickDx, tickDy);
+    tickPending = true;
+    ++mouseTick;
 }
 
 void directInputApplyMouseLook(uint8_t* rdram, R5900Context* ctx) {
@@ -160,29 +137,52 @@ bool directInputBypassPadRead(uint8_t* rdram, R5900Context* ctx) {
     return true;
 }
 
-void directInputFillGeneric(uint8_t* rdram, R5900Context* ctx) {
-    if (!enabled() || !rdram || !ctx) return;
-    const uint32_t object = GPR_U32(ctx, 16);
-    if (!directInputRamRangeValid(object, 0x30)) return;
-    const uint32_t port = rdram[object] | (uint32_t(rdram[object + 1]) << 8) |
-        (uint32_t(rdram[object + 2]) << 16) | (uint32_t(rdram[object + 3]) << 24);
-    VirtualPadInput input = neutralPadInput();
-    if (port == 0) getLastVirtualPadInput(input);
-    uint8_t* packet = rdram + object + 0x10;
-    fillPacket(packet, input);
-    static bool logged = false;
-    static uint16_t previous = 0xffff;
-    if (port == 0 && !logged) {
-        std::cerr << "[direct-input] active port=0 buttons=0x" << std::hex
-                  << input.buttons << std::dec << '\n';
-        logged = true;
-        previous = input.buttons;
-    } else if (port == 0 && input.buttons != previous) {
-        static unsigned changes = 0;
-        if (changes++ < 32)
-            std::cerr << "[direct-input] buttons=0x" << std::hex << input.buttons
-                      << std::dec << '\n';
-        previous = input.buttons;
-    }
+namespace {
+bool inputPort(uint32_t object, uint32_t& port) {
+    if (object == 0x00346850u) { port = 0; return true; }
+    if (object == 0x003468f0u) { port = 1; return true; }
+    return false;
+}
+void returnToRa(R5900Context* ctx) {
+    ctx->pc = GPR_U32(ctx, 31);
+}
+}
+
+bool directInputUpdatePad(uint8_t*, R5900Context* ctx) {
+    if (!enabled() || !ctx) return false;
+    uint32_t port{};
+    if (!inputPort(GPR_U32(ctx, 16), port)) return false;
+    gameInputAdvance(port);
+    return true;
+}
+
+bool directInputQueryCanonical(uint8_t*, R5900Context* ctx) {
+    if (!enabled() || !ctx) return false;
+    uint32_t port{};
+    if (!inputPort(GPR_U32(ctx, 4), port)) return false;
+    SET_GPR_U32(ctx, 2, gameInputRead(GameInputView::Canonical, port,
+        static_cast<GameInputSelector>(GPR_U32(ctx, 5)), GPR_U32(ctx, 6)));
+    returnToRa(ctx);
+    return true;
+}
+
+bool directInputQueryRaw(uint8_t*, R5900Context* ctx) {
+    if (!enabled() || !ctx) return false;
+    uint32_t port{};
+    if (!inputPort(GPR_U32(ctx, 4), port)) return false;
+    SET_GPR_U32(ctx, 2, gameInputRead(GameInputView::Raw, port,
+        static_cast<GameInputSelector>(GPR_U32(ctx, 5)), GPR_U32(ctx, 6)));
+    returnToRa(ctx);
+    return true;
+}
+
+bool directInputReadByte(uint8_t*, R5900Context* ctx) {
+    if (!enabled() || !ctx) return false;
+    uint32_t port{};
+    const uint32_t index = GPR_U32(ctx, 5);
+    if (!inputPort(GPR_U32(ctx, 4), port) || index >= 16) return false;
+    SET_GPR_U32(ctx, 2, gameInputReadByte(port, index));
+    returnToRa(ctx);
+    return true;
 }
 }

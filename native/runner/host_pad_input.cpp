@@ -11,6 +11,7 @@
 #include <cmath>
 #include "pad_control_file.h"
 #include "direct_input.h"
+#include "game_input.h"
 #include "test_menu.h"
 
 namespace {
@@ -147,6 +148,7 @@ void publishCaptureNeutral() {
     input.axes = {127,127,127,127};
     input.pressure.fill(255);
     drakengard::publishVirtualPadInput(input);
+    drakengard::gameInputPublish(0, input);
 }
 bool directMouseAllowed() {
     const char* legacy=std::getenv("DRAKENGARD_LEGACY_PAD");
@@ -220,6 +222,7 @@ void pollVirtualPadInput() {
             previous=input.buttons;
         }
         drakengard::publishVirtualPadInput(input);
+        drakengard::gameInputPublish(0, input);
         return;
     }
     const bool focused=IsWindowFocused();
@@ -286,4 +289,5 @@ void pollVirtualPadInput() {
         previous=input.buttons;
     }
     drakengard::publishVirtualPadInput(input);
+    drakengard::gameInputPublish(0, input);
 }
