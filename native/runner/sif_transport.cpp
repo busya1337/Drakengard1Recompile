@@ -23,6 +23,10 @@
 #include <limits>
 #include <algorithm>
 #include <unordered_set>
+#include <cstdlib>
+
+// Frequent SIF/mcserv diagnostics stay silent unless DRAKENGARD_VERBOSE_LOG is set.
+static const bool sifTransportVerboseLog = std::getenv("DRAKENGARD_VERBOSE_LOG") != nullptr;
 
 namespace drakengard {
 namespace {
@@ -588,7 +592,7 @@ public:
         request.send = {source, sendSize}; request.receive = {receive, receiveSize};
         const auto result = PS2IopTransport::handleRpc(runtime, ram, nullptr, request);
         const unsigned n=sifCallLogs++;
-        if (n < 64 || (n & 1023u) == 0)
+        if ((n < 64 || (n & 1023u) == 0) && sifTransportVerboseLog)
             std::cerr << "[sif-call] sid=0x" << std::hex << binding->sid
                       << " function=0x" << function << " handled=" << result.handled << std::dec << '\n';
         if (!result.handled || result.guestFunction != 0) return false;
@@ -675,14 +679,14 @@ void ensureNativeMcservRoutes(PS2Runtime* runtime) {
         const auto loaded=runtime->loadIopModule("rom0:MCSERV.IRX",nullptr,0);
         const bool mc=PS2IopTransport::canBindRpc(runtime,0x80000400u);
         const bool xmc=PS2IopTransport::canBindRpc(runtime,0x80000480u);
-        if ((mc || xmc) && successes++<8)
+        if ((mc || xmc) && successes++<8 && sifTransportVerboseLog)
             std::cerr << "[native-hle] mcserv ensured moduleId=" << loaded.moduleId
                       << " canBind=" << mc << ',' << xmc << '\n';
-        else if (!mc && !xmc && failures++<8)
+        else if (!mc && !xmc && failures++<8 && sifTransportVerboseLog)
             std::cerr << "[native-hle] mcserv load did not register routes moduleId="
                       << loaded.moduleId << " handled=" << loaded.handled << '\n';
     } catch (const std::exception& e) {
-        if (failures++<8) std::cerr << "[native-hle] mcserv registration failed: " << e.what() << '\n';
+        if (failures++<8 && sifTransportVerboseLog) std::cerr << "[native-hle] mcserv registration failed: " << e.what() << '\n';
     }
 }
 }

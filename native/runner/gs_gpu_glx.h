@@ -131,4 +131,8 @@ GpuContextScope::~GpuContextScope() {
     }
     d.mutex.unlock();
 }
+inline void runOnRasterThread(void (*fn)(void*), void* context) {
+    GpuContextScope scope;
+    fn(context);
+}
 }

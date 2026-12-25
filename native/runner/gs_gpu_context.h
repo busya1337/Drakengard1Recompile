@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdlib>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 
 namespace drakengard {
 inline bool useGpuRaster() {
@@ -13,6 +15,12 @@ inline bool useGpuRaster() {
 
 void initializeRasterDevice();
 void* gpuProc(const char* name);
+void runOnRasterThread(void (*fn)(void*), void* context);
+template<class F> void runGpuTask(F&& fn) {
+    using Callable = std::remove_cvref_t<F>;
+    Callable callable = std::forward<F>(fn);
+    runOnRasterThread([](void* p) { (*static_cast<Callable*>(p))(); }, &callable);
+}
 class GpuContextScope final {
     void* previousDc{};
     void* previousContext{};

@@ -11,6 +11,14 @@ inline thread_local uint64_t latchedHostScanoutMode = 0;
 
 inline uint32_t hostScanoutRowStep(uint64_t mode) { return (mode & 3u) == 3u ? 2u : 1u; }
 
+// Half-height interlaced fields sample their rows about 0.6 field row apart.
+// Offset the two parities around the shared center when bobbing them; sampling
+// position shifts up for positive values and down for negative values.
+inline float hostFieldSampleOffset(uint64_t mode, uint64_t tick) {
+    if ((mode & 3u) != 3u) return 0.0f;
+    return (tick & 1u) ? -0.30f : 0.30f;
+}
+
 }
 
 // INT+FFMD scans a half-height framebuffer into an interlaced display.

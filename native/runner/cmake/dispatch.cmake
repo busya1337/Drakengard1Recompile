@@ -90,6 +90,10 @@ drakengard_replace_pinned(runtime_presentation_metric
     "    outWidth = width;\n    outHeight = height;\n    s_hasUploadedFrame"
     "    outWidth = width;\n    outHeight = textureHeight;\n    s_hasUploadedFrame" "host upload active rectangle")
 drakengard_replace_pinned(runtime_presentation_metric
+    "    outHeight = textureHeight;\n    s_hasUploadedFrame = true;"
+    "    outHeight = textureHeight;\n    s_hasUploadedFrame = true;\n    if (!s_scratch.empty() && width && height) livePresenter.hostUploaded();"
+    "host valid GS upload")
+drakengard_replace_pinned(runtime_presentation_metric
     "void PS2Runtime::Store32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint32_t value)\n{"
     "void PS2Runtime::Store32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint32_t value)\n{\n    drakengard::GsDmaCpuScope gifCpuScope((vaddr&0x1fffffffu)==0x1000a000u && (value&0x100u),ctx->pc,getRegU32(ctx,31),getRegU32(ctx,29),rdram,PS2_RAM_SIZE);"
     "GIF CPU store scope")
@@ -126,8 +130,12 @@ drakengard_replace_pinned(runtime_presentation_metric
             dstWidth,
             dstHeight};
         DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);]=]
-    "        const auto screenWidth = static_cast<float>(GetScreenWidth());\n        const auto screenHeight = static_cast<float>(GetScreenHeight());\n        if (!livePresenter.draw(screenWidth, screenHeight))\n            framePresenter.draw(presentWidth, presentHeight, screenWidth, screenHeight);"
+    "        const auto screenWidth = static_cast<float>(GetScreenWidth());\n        const auto screenHeight = static_cast<float>(GetScreenHeight());\n        const bool liveDrawn = livePresenter.draw(screenWidth, screenHeight);\n        if (!liveDrawn)\n            framePresenter.draw(presentWidth, presentHeight, screenWidth, screenHeight,\n                drakengard::hostFieldSampleOffset(drakengard::latchedHostScanoutMode, drakengard::gsLatchedHostTick));\n        livePresenter.drawFpsOverlay();"
     "host frame draw")
+drakengard_replace_pinned(runtime_presentation_metric
+    "        EndDrawing();"
+    "        EndDrawing();\n        livePresenter.windowPresented(liveDrawn, frameTex.id != 0 && presentWidth && presentHeight, screenWidth, screenHeight);"
+    "host window presentation")
 drakengard_replace_pinned(runtime_presentation_metric
     "        uint32_t presentWidth = FB_WIDTH;"
     "        if (!IsWindowState(FLAG_WINDOW_HIDDEN) && IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();\n        uint32_t presentWidth = FB_WIDTH;"
@@ -146,6 +154,11 @@ drakengard_replace_pinned(runtime_presentation_metric
     "m_audioBackend.setAudioReady(IsAudioDeviceReady());"
     "m_audioBackend.setAudioReady(false);"
     "disable host audio backend")
+drakengard_replace_pinned(runtime_presentation_metric
+    "    drakengard::observeGsRgb(s_scratch, width, height);"
+    "    drakengard::captureGsFields(drakengard::gsLatchedHostTick, drakengard::latchedHostScanoutMode, width, height, s_scratch, displayFbp, sourceFbp);\n    drakengard::observeGsRgb(s_scratch, width, height);"
+    "bounded host field capture")
+set(runtime_presentation_metric "#include \"gs_field_diagnostic.h\"\n${runtime_presentation_metric}")
 file(CONFIGURE OUTPUT "${runtime_file}"
     CONTENT "#include \"caim_vif_trace.h\"\n#include \"gs_production_metrics.h\"\n#include \"gs_live_presenter.h\"\n#include \"capture/gs_frame_replay_export.h\"\n#include <exception>\n#include \"game_thread_guard.h\"\n#include \"kernel_functions.h\"\n#include \"strict_device_error.h\"\n#include \"sif_diagnostic.h\"\n#include \"sif_transport.h\"\n#include \"ee_transfer_diagnostic.h\"\n${runtime_presentation_metric}" @ONLY)
 set_source_files_properties("${runtime_file}" TARGET_DIRECTORY ps2_runtime PROPERTIES

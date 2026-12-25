@@ -4,167 +4,70 @@ function(drakengard_prepare_vu_writeback_header upstream_root header_dir)
     set(original "${upstream_root}/ps2xRuntime/include/runtime/ps2_vu1.h")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${original}")
     file(READ "${original}" header)
-    drakengard_replace_pinned(header
-        [=[        std::array<float, 4> value{};
-        uint8_t reg = 0;
-        uint8_t laneMask = 0;
-        bool valid = false;
-    };
+    string(FIND "${header}" "    struct PendingStore\n" begin)
+    string(FIND "${header}" "    struct XgkickPipeline\n" end)
+    if(begin LESS 0 OR end LESS begin)
+        message(FATAL_ERROR "Pinned micro VU pending writeback types changed")
+    endif()
+    string(SUBSTRING "${header}" 0 ${begin} prefix)
+    string(SUBSTRING "${header}" ${end} -1 suffix)
+    set(header "${prefix}${suffix}")
 
-    struct PendingViWrite]=]
-        [=[        std::array<float, 4> value{};
-        uint8_t reg = 0;
-        uint8_t laneMask = 0;
-    };
-
-    struct PendingViWrite]=]
-        "micro VU pending vector write occupancy")
     drakengard_replace_pinned(header
-        "    std::array<PendingVfWrite, kMaxPendingVfWrites> m_vfWritePipeline{};"
-        "    std::array<PendingVfWrite, kMaxPendingVfWrites> m_vfWritePipeline{};\n    uint32_t m_vfWriteSlots = 0;"
-        "micro VU vector write queue storage")
+        [=[    static constexpr uint32_t kMaxPendingStores = 8u;
+    static constexpr uint32_t kMaxPendingVfWrites = 16u;
+    static constexpr uint32_t kMaxPendingViWrites = 8u;
+    static constexpr uint32_t kMaxPendingAccWrites = 8u;
+]=]
+        "" "micro VU pending writeback capacities")
     drakengard_replace_pinned(header
-        [=[        std::array<uint32_t, 4> words{};
-        uint8_t laneMask = 0;
-        bool valid = false;
-    };]=]
-        [=[        std::array<uint32_t, 4> words{};
-        uint8_t laneMask = 0;
-    };]=]
-        "micro VU LSU slot declaration")
+        [=[    std::array<PendingStore, kMaxPendingStores> m_storePipeline{};
+    std::array<PendingVfWrite, kMaxPendingVfWrites> m_vfWritePipeline{};
+    std::array<PendingViWrite, kMaxPendingViWrites> m_viWritePipeline{};
+    std::array<PendingAccWrite, kMaxPendingAccWrites> m_accWritePipeline{};
+]=]
+        "" "micro VU pending writeback storage")
     drakengard_replace_pinned(header
-        [=[        uint8_t reg = 0;
-        bool valid = false;
-    };]=]
-        [=[        uint8_t reg = 0;
-    };]=]
-        "micro VU VI slot declaration")
+        [=[    std::array<std::array<uint64_t, 4>, 32> m_vfLatestWrite{};
+    std::array<uint64_t, 16> m_viLatestWrite{};
+    std::array<uint64_t, 4> m_accLatestWrite{};
+]=]
+        "" "micro VU pending writeback sequence state")
     drakengard_replace_pinned(header
-        [=[        uint8_t laneMask = 0;
-        bool valid = false;
-    };]=]
-        [=[        uint8_t laneMask = 0;
-    };]=]
-        "micro VU ACC slot declaration")
+        "    uint64_t m_nextWriteSequence = 0;\n"
+        "" "micro VU pending writeback sequence counter")
     drakengard_replace_pinned(header
-        [=[    uint32_t m_vfWriteSlots = 0;
-    std::array<PendingViWrite, kMaxPendingViWrites> m_viWritePipeline{};]=]
-        [=[    uint32_t m_vfWriteSlots = 0;
-    uint8_t m_storeSlots = 0;
-    uint8_t m_viWriteSlots = 0;
-    uint8_t m_accWriteSlots = 0;
-    std::array<PendingViWrite, kMaxPendingViWrites> m_viWritePipeline{};]=]
-        "micro VU writeback occupancy masks")
+        "    uint64_t m_cycle = 0;\n"
+        "    uint64_t m_cycle = 0;\n    uint64_t m_dataReadyHighWater = 0;\n"
+        "micro VU direct writeback timing")
+    drakengard_replace_pinned(header
+        "    std::array<FlagPipelineEntry, kMaxFlagEntries> m_flagPipeline{};\n"
+        "    std::array<FlagPipelineEntry, kMaxFlagEntries> m_flagPipeline{};\n    uint8_t m_flagHead = 0;\n    uint8_t m_flagCount = 0;\n"
+        "micro VU flag FIFO occupancy")
+    drakengard_replace_pinned(header
+        "    std::array<ScalarPipelineEntry, 2> m_efu{};\n"
+        "    std::array<ScalarPipelineEntry, 2> m_efu{};\n    uint8_t m_efuSlots = 0;\n"
+        "micro VU EFU slot occupancy")
+    drakengard_replace_pinned(header
+        "    std::array<uint64_t, 4> m_accReady{};\n"
+        "    std::array<uint64_t, 4> m_accReady{};\n    std::array<uint64_t, 32> m_vfRegReady{};\n    uint64_t m_accRegReady = 0;\n"
+        "micro VU full-register readiness")
+    drakengard_replace_pinned(header
+        [=[    void queueStore(uint32_t address, const uint32_t words[4], uint8_t laneMask);
+    void queueVfWrite(uint8_t reg, uint8_t laneMask, const float value[4], uint32_t latency);
+    void queueViWrite(uint8_t reg, int32_t value, uint32_t latency);
+    void queueAccWrite(uint8_t laneMask, const float value[4], uint32_t latency);
+]=]
+        "    void queueStore(uint32_t address, const uint32_t words[4], uint8_t laneMask);\n"
+        "micro VU direct store declaration")
     file(CONFIGURE OUTPUT "${header_dir}/runtime/ps2_vu1.h" CONTENT "${header}" @ONLY)
 endfunction()
 
 function(drakengard_adapt_vf_write_slots variable)
     set(source "${${variable}}")
-    drakengard_replace_pinned(source "    m_vfWritePipeline = {};"
-        "    m_vfWriteSlots = 0;" "micro VU vector write queue reset")
     drakengard_replace_pinned(source
-        [=[    for (PendingVfWrite &write : m_vfWritePipeline)
-    {
-        if (!write.valid)
-        {
-            write = {};
-            write.valid = true;
-            write.readyCycle = m_cycle + latency;
-            write.sequence = ++m_nextWriteSequence;
-            write.reg = reg;
-            write.laneMask = laneMask;
-            std::copy(value, value + 4, write.value.begin());
-            for (uint32_t component = 0; component < 4u; ++component)
-            {
-                if ((laneMask & laneForComponent(component)) != 0u)
-                    m_vfLatestWrite[reg][component] = write.sequence;
-            }
-            return;
-        }
-    }
-    reportReservedInstruction(false, 0xFFFFFFF7u);]=]
-        [=[    static_assert(kMaxPendingVfWrites < 32u);
-    constexpr uint32_t allSlots = (1u << kMaxPendingVfWrites) - 1u;
-    const uint32_t freeSlots = allSlots & ~m_vfWriteSlots;
-    if (freeSlots == 0u)
-    {
-        reportReservedInstruction(false, 0xFFFFFFF7u);
-        return;
-    }
-
-    const auto slot = std::countr_zero(freeSlots);
-    auto &write = m_vfWritePipeline[slot];
-    write.readyCycle = m_cycle + latency;
-    write.sequence = ++m_nextWriteSequence;
-    write.reg = reg;
-    write.laneMask = laneMask;
-    std::copy(value, value + 4, write.value.begin());
-    for (uint32_t component = 0; component < 4u; ++component)
-    {
-        if ((laneMask & laneForComponent(component)) != 0u)
-            m_vfLatestWrite[reg][component] = write.sequence;
-    }
-    m_vfWriteSlots |= 1u << slot;]=]
-        "micro VU vector write queue insertion")
-    drakengard_replace_pinned(source
-        [=[    for (PendingVfWrite &write : m_vfWritePipeline)
-    {
-        if (!write.valid || write.readyCycle > m_cycle)]=]
-        [=[    for (uint32_t occupied = m_vfWriteSlots; occupied != 0u; occupied &= occupied - 1u)
-    {
-        const auto slot = std::countr_zero(occupied);
-        const auto &write = m_vfWritePipeline[slot];
-        if (write.readyCycle > m_cycle)]=]
-        "micro VU vector write queue traversal")
-    drakengard_replace_pinned(source
-        "        write = {};\n    }\n\n    for (PendingViWrite &write : m_viWritePipeline)"
-        "        m_vfWriteSlots &= ~(1u << slot);\n    }\n\n    for (PendingViWrite &write : m_viWritePipeline)"
-        "micro VU vector write retirement")
-    drakengard_replace_pinned(source
-        "    for (const PendingVfWrite &write : m_vfWritePipeline)\n        if (write.valid)\n            return true;"
-        "    if (m_vfWriteSlots != 0u)\n        return true;"
-        "micro VU vector write queue drain")
-    set(${variable} "${source}" PARENT_SCOPE)
-endfunction()
-
-# LSU, VI and ACC use the same first-free, ascending-retire order as the original queues.
-function(drakengard_adapt_pending_write_slots variable)
-    set(source "${${variable}}")
-    drakengard_replace_pinned(source
-        [=[{
-    constexpr uint8_t laneForComponent(uint32_t component)]=]
-        [=[{
-    template <uint32_t Capacity>
-    uint32_t reserveWriteSlot(uint8_t &occupied)
-    {
-        static_assert(Capacity > 0 && Capacity <= 8u);
-        constexpr uint32_t allSlots = (1u << Capacity) - 1u;
-        const uint32_t available = allSlots & ~static_cast<uint32_t>(occupied);
-        if (available == 0u)
-            return Capacity;
-        const uint32_t slot = std::countr_zero(available);
-        occupied |= static_cast<uint8_t>(1u << slot);
-        return slot;
-    }
-
-    constexpr uint8_t laneForComponent(uint32_t component)]=]
-        "micro VU first-free slot reservation")
-    drakengard_replace_pinned(source
-        [=[    m_efu = {};
-    m_storePipeline = {};
-    m_vfWriteSlots = 0;
-    m_viWritePipeline = {};
-    m_accWritePipeline = {};
-    drakengard::resetVuKickProgress(m_xgkick);]=]
-        [=[    m_efu = {};
-    m_storeSlots = 0;
-    m_vfWriteSlots = 0;
-    m_viWriteSlots = 0;
-    m_accWriteSlots = 0;
-    drakengard::resetVuKickProgress(m_xgkick);]=]
-        "micro VU writeback reset")
-    drakengard_replace_pinned(source
-        [=[{
+        [=[void VU1Interpreter::queueStore(uint32_t address, const uint32_t words[4], uint8_t laneMask)
+{
     for (PendingStore &store : m_storePipeline)
     {
         if (!store.valid)
@@ -178,173 +81,69 @@ function(drakengard_adapt_pending_write_slots variable)
         }
     }
     reportReservedInstruction(false, 0xFFFFFFFCu);
-}]=]
-        [=[{
-    const uint32_t slot = reserveWriteSlot<kMaxPendingStores>(m_storeSlots);
-    if (slot == kMaxPendingStores)
+}
+]=]
+        [=[void VU1Interpreter::queueStore(uint32_t address, const uint32_t words[4], uint8_t laneMask)
+{
+    m_dataReadyHighWater = std::max(m_dataReadyHighWater, m_cycle + 1u);
+    if (m_activeVuData && address + 16u <= m_activeVuDataSize)
     {
-        reportReservedInstruction(false, 0xFFFFFFFCu);
-        return;
-    }
-    auto &store = m_storePipeline[slot];
-    store.readyCycle = m_cycle + 1u;
-    store.address = address;
-    store.laneMask = laneMask;
-    std::copy(words, words + 4, store.words.begin());
-}]=]
-        "micro VU LSU issue")
-    drakengard_replace_pinned(source
-        [=[        return;
-    for (PendingViWrite &write : m_viWritePipeline)
-    {
-        if (!write.valid)
+        uint32_t oldWords[4]{};
+        std::memcpy(oldWords, m_activeVuData + address, sizeof(oldWords));
+        for (uint32_t component = 0; component < 4u; ++component)
         {
-            write = {};
-            write.valid = true;
-            write.readyCycle = m_cycle + latency;
-            write.sequence = ++m_nextWriteSequence;
-            write.reg = reg;
-            write.value = value;
-            m_viLatestWrite[reg] = write.sequence;
-            return;
+            if ((laneMask & laneForComponent(component)) != 0u)
+                oldWords[component] = words[component];
         }
+        std::memcpy(m_activeVuData + address, oldWords, sizeof(oldWords));
     }
-    reportReservedInstruction(false, 0xFFFFFFF6u);
-}]=]
-        [=[        return;
-    const uint32_t slot = reserveWriteSlot<kMaxPendingViWrites>(m_viWriteSlots);
-    if (slot == kMaxPendingViWrites)
-    {
-        reportReservedInstruction(false, 0xFFFFFFF6u);
-        return;
-    }
-    auto &write = m_viWritePipeline[slot];
-    write.readyCycle = m_cycle + latency;
-    write.sequence = ++m_nextWriteSequence;
-    write.reg = reg;
-    write.value = value;
-    m_viLatestWrite[reg] = write.sequence;
-}]=]
-        "micro VU VI issue")
-    drakengard_replace_pinned(source
-        [=[        return;
-    for (PendingAccWrite &write : m_accWritePipeline)
-    {
-        if (!write.valid)
-        {
-            write = {};
-            write.valid = true;
-            write.readyCycle = m_cycle + latency;
-            write.sequence = ++m_nextWriteSequence;
-            write.laneMask = laneMask;
-            std::copy(value, value + 4, write.value.begin());
-            for (uint32_t component = 0; component < 4u; ++component)
-            {
-                if ((laneMask & laneForComponent(component)) != 0u)
-                    m_accLatestWrite[component] = write.sequence;
-            }
-            return;
-        }
-    }
-    reportReservedInstruction(true, 0xFFFFFFF5u);
-}]=]
-        [=[        return;
-    const uint32_t slot = reserveWriteSlot<kMaxPendingAccWrites>(m_accWriteSlots);
-    if (slot == kMaxPendingAccWrites)
-    {
-        reportReservedInstruction(true, 0xFFFFFFF5u);
-        return;
-    }
-    auto &write = m_accWritePipeline[slot];
-    write.readyCycle = m_cycle + latency;
-    write.sequence = ++m_nextWriteSequence;
-    write.laneMask = laneMask;
-    std::copy(value, value + 4, write.value.begin());
-    for (uint32_t component = 0; component < 4u; ++component)
-    {
-        if ((laneMask & laneForComponent(component)) != 0u)
-            m_accLatestWrite[component] = write.sequence;
-    }
-}]=]
-        "micro VU ACC issue")
-    drakengard_replace_pinned(source
-        [=[    for (PendingStore &store : m_storePipeline)
-    {
-        if (!store.valid || store.readyCycle > m_cycle)
-            continue;]=]
-        [=[    for (uint32_t occupied = m_storeSlots; occupied != 0u; occupied &= occupied - 1u)
-    {
-        const auto slot = std::countr_zero(occupied);
-        const auto &store = m_storePipeline[slot];
-        if (store.readyCycle > m_cycle)
-            continue;]=]
-        "micro VU LSU retire scan")
-    drakengard_replace_pinned(source
-        [=[        }
-        store = {};
-    }]=]
-        [=[        }
-        m_storeSlots &= static_cast<uint8_t>(~(1u << slot));
-    }]=]
-        "micro VU LSU retirement")
-    drakengard_replace_pinned(source
-        [=[    for (PendingViWrite &write : m_viWritePipeline)
-    {
-        if (!write.valid || write.readyCycle > m_cycle)
-            continue;]=]
-        [=[    for (uint32_t occupied = m_viWriteSlots; occupied != 0u; occupied &= occupied - 1u)
-    {
-        const auto slot = std::countr_zero(occupied);
-        const auto &write = m_viWritePipeline[slot];
-        if (write.readyCycle > m_cycle)
-            continue;]=]
-        "micro VU VI retire scan")
-    drakengard_replace_pinned(source
-        [=[            m_state.vi[write.reg] = static_cast<int16_t>(write.value);
-        write = {};
-    }
+}
+]=]
+        "micro VU immediate LSU write")
 
-    for (PendingAccWrite &write : m_accWritePipeline)
-    {
-        if (!write.valid || write.readyCycle > m_cycle)
-            continue;]=]
-        [=[            m_state.vi[write.reg] = static_cast<int16_t>(write.value);
-        m_viWriteSlots &= static_cast<uint8_t>(~(1u << slot));
-    }
+    string(FIND "${source}" "void VU1Interpreter::queueVfWrite(" begin)
+    string(FIND "${source}" "void VU1Interpreter::commitReadyPipelines()" end)
+    if(begin LESS 0 OR end LESS begin)
+        message(FATAL_ERROR "Pinned micro VU delayed register write functions changed")
+    endif()
+    string(SUBSTRING "${source}" 0 ${begin} prefix)
+    string(SUBSTRING "${source}" ${end} -1 suffix)
+    set(source "${prefix}${suffix}")
+    set(${variable} "${source}" PARENT_SCOPE)
+endfunction()
 
-    for (uint32_t occupied = m_accWriteSlots; occupied != 0u; occupied &= occupied - 1u)
-    {
-        const auto slot = std::countr_zero(occupied);
-        const auto &write = m_accWritePipeline[slot];
-        if (write.readyCycle > m_cycle)
-            continue;]=]
-        "micro VU VI retirement and ACC scan")
+function(drakengard_adapt_pending_write_slots variable)
+    set(source "${${variable}}")
     drakengard_replace_pinned(source
-        [=[        }
-        write = {};
-    }]=]
-        [=[        }
-        m_accWriteSlots &= static_cast<uint8_t>(~(1u << slot));
-    }]=]
-        "micro VU ACC retirement")
+        [=[    m_storePipeline = {};
+    m_vfWritePipeline = {};
+    m_viWritePipeline = {};
+    m_accWritePipeline = {};]=]
+        "    m_dataReadyHighWater = 0;" "micro VU direct writeback reset")
     drakengard_replace_pinned(source
-        [=[            return true;
-    for (const PendingStore &store : m_storePipeline)
-        if (store.valid)
-            return true;
-    if (m_vfWriteSlots != 0u)
-        return true;
-    for (const PendingViWrite &write : m_viWritePipeline)
-        if (write.valid)
-            return true;
-    for (const PendingAccWrite &write : m_accWritePipeline)
-        if (write.valid)
-            return true;
-    return false;
-}]=]
-        [=[            return true;
-    return (m_storeSlots | m_vfWriteSlots | m_viWriteSlots | m_accWriteSlots) != 0u;
-}]=]
-        "micro VU writeback drain")
-    set("${variable}" "${source}" PARENT_SCOPE)
+        [=[    m_vfLatestWrite = {};
+    m_viLatestWrite = {};
+    m_accLatestWrite = {};
+    m_nextWriteSequence = 0;
+]=]
+        "" "micro VU pending writeback reset state")
+
+    string(FIND "${source}" "    for (PendingStore &store : m_storePipeline)" begin)
+    string(FIND "${source}" "\n}\n\nvoid VU1Interpreter::progressXgkick()" end)
+    if(begin LESS 0 OR end LESS begin)
+        message(FATAL_ERROR "Pinned micro VU pending writeback commit loops changed")
+    endif()
+    string(SUBSTRING "${source}" 0 ${begin} prefix)
+    string(SUBSTRING "${source}" ${end} -1 suffix)
+    set(source "${prefix}${suffix}")
+
+    string(FIND "${source}" "bool VU1Interpreter::pipelinesPending() const\n{" begin)
+    string(FIND "${source}" "\n}\n\nvoid VU1Interpreter::flushPipelines()" end)
+    if(begin LESS 0 OR end LESS begin)
+        message(FATAL_ERROR "Pinned micro VU pipeline drain query changed")
+    endif()
+    string(SUBSTRING "${source}" 0 ${begin} prefix)
+    string(SUBSTRING "${source}" ${end} -1 suffix)
+    set(source "${prefix}bool VU1Interpreter::pipelinesPending() const\n{\n    return m_fdiv.valid || m_xgkick.active || m_cycle < m_dataReadyHighWater ||\n           m_flagCount != 0u || m_efuSlots != 0u;\n${suffix}")
+    set(${variable} "${source}" PARENT_SCOPE)
 endfunction()

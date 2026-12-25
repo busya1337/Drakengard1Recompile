@@ -17,7 +17,7 @@ endif()
 set(memory_original "#include \"ee_spr_diagnostic.h\"\n${memory_spr_read}")
 set(empty_gif_anchor "            if (tryProcessScratchpadDma(channelBase, value))")
 string(REPLACE "${empty_gif_anchor}"
-    "            if (channelBase==0x1000a000u) {\n                if (auto empty=inspectEmptyGifChain({m_rdram,PS2_RAM_SIZE},value,m_ioRegisters[channelBase+0x30])) {\n                    m_ioRegisters[channelBase]=(value&0xffffu)|(empty->tag&0xffff0000u);\n                    m_ioRegisters[channelBase+0x10]=empty->madr;\n                    m_ioRegisters[channelBase+0x20]=0;\n                    m_ioRegisters[channelBase+0x30]=empty->tadr;\n                    completeDmacChannel(channelBase,2u);\n                    std::cerr << \"[empty-gif-chain-complete] tags=\" << empty->retired << \" tadr=0x\" << std::hex << empty->tadr << std::dec << '\\n';\n                    return true;\n                }\n            }\n${empty_gif_anchor}"
+    "            if (channelBase==0x1000a000u) {\n                if (auto empty=inspectEmptyGifChain({m_rdram,PS2_RAM_SIZE},value,m_ioRegisters[channelBase+0x30])) {\n                    m_ioRegisters[channelBase]=(value&0xffffu)|(empty->tag&0xffff0000u);\n                    m_ioRegisters[channelBase+0x10]=empty->madr;\n                    m_ioRegisters[channelBase+0x20]=0;\n                    m_ioRegisters[channelBase+0x30]=empty->tadr;\n                    completeDmacChannel(channelBase,2u);\n                    if (static const bool verbose=std::getenv(\"DRAKENGARD_VERBOSE_LOG\")!=nullptr; verbose) std::cerr << \"[empty-gif-chain-complete] tags=\" << empty->retired << \" tadr=0x\" << std::hex << empty->tadr << std::dec << '\\n';\n                    return true;\n                }\n            }\n${empty_gif_anchor}"
     memory_empty_gif "${memory_original}")
 if(memory_empty_gif STREQUAL memory_original)
     message(FATAL_ERROR "Pinned graphics DMA start contract changed")
@@ -26,7 +26,7 @@ set(memory_original "${memory_empty_gif}")
 include("${REPO_ROOT}/native/runner/cmake/ipu.cmake")
 set(memory_entry "bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)\n{")
 string(REPLACE "${memory_entry}"
-    "${memory_entry}\n    diagnoseEeSifRegisterWrite(address, value);\n    diagnoseEeIpuWrite(address, value);\n    if (drakengard::eeIpuWrite(address, value)) return true;\n    if (drakengard::eeIntcWrite(address, value)) return true;\n    if (address == 0x1000c400u && (value & 0x100u) && drakengard::strictIopActive()) { const auto control = readIORegister(0x1000e000u); std::cerr << \"[strict-ee-dmac] d_ctrl=0x\" << std::hex << control << std::dec << '\\n'; if (!(control & 1u)) throw drakengard::StrictDeviceError(\"EE SIF1 DMA requires actual guest DMAE enable\"); }\n    if (drakengard::firmwareDmaWrite(address, value)) { if (drakengard::takeFirmwareDmaCompletion()) completeDmacChannel(0x1000c400u, 6u); return true; }\n    if (drakengard::cooperativeSifWrite(address, value)) return true;"
+    "${memory_entry}\n    diagnoseEeSifRegisterWrite(address, value);\n    diagnoseEeIpuWrite(address, value);\n    if (drakengard::eeIpuWrite(address, value)) return true;\n    if (drakengard::eeIntcWrite(address, value)) return true;\n    if (address == 0x1000c400u && (value & 0x100u) && drakengard::strictIopActive()) { const auto control = readIORegister(0x1000e000u); if (static const bool verbose=std::getenv(\"DRAKENGARD_VERBOSE_LOG\")!=nullptr; verbose) std::cerr << \"[strict-ee-dmac] d_ctrl=0x\" << std::hex << control << std::dec << '\\n'; if (!(control & 1u)) throw drakengard::StrictDeviceError(\"EE SIF1 DMA requires actual guest DMAE enable\"); }\n    if (drakengard::firmwareDmaWrite(address, value)) { if (drakengard::takeFirmwareDmaCompletion()) completeDmacChannel(0x1000c400u, 6u); return true; }\n    if (drakengard::cooperativeSifWrite(address, value)) return true;"
     memory_traced "${memory_original}")
 if(memory_traced STREQUAL memory_original)
     message(FATAL_ERROR "Pinned EE memory register-write entry changed")
@@ -49,7 +49,7 @@ set(memory_bridged "${memory_intc64}")
 set(memory_file "${CMAKE_BINARY_DIR}/private_traced_Memory.cpp")
 set(pending_entry "std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()\n{")
 string(REPLACE "${pending_entry}"
-    "${pending_entry}\n    const auto ipuCauses=drakengard::takeEeIpuDmaCompletions();\n    if (ipuCauses & 8u) completeDmacChannel(0x1000b000u,3u);\n    if (ipuCauses & 16u) completeDmacChannel(0x1000b400u,4u);\n    if (drakengard::takeFirmwareSif0Completion()) { std::cerr << \"[strict-ee-sif0-complete] queue actual DMAC cause5\\n\"; completeDmacChannel(0x1000c000u, 5u); }"
+    "${pending_entry}\n    const auto ipuCauses=drakengard::takeEeIpuDmaCompletions();\n    if (ipuCauses & 8u) completeDmacChannel(0x1000b000u,3u);\n    if (ipuCauses & 16u) completeDmacChannel(0x1000b400u,4u);\n    if (drakengard::takeFirmwareSif0Completion()) { if (static const bool verbose=std::getenv(\"DRAKENGARD_VERBOSE_LOG\")!=nullptr; verbose) std::cerr << \"[strict-ee-sif0-complete] queue actual DMAC cause5\\n\"; completeDmacChannel(0x1000c000u, 5u); }"
     memory_pending "${memory_bridged}")
 if(memory_pending STREQUAL memory_bridged)
     message(FATAL_ERROR "Pinned EE DMA completion-consumer entry changed")
@@ -82,7 +82,7 @@ drakengard_trace_caim_memory(memory_real_status)
 include("${CMAKE_CURRENT_LIST_DIR}/gs_cpu_fifo.cmake")
 drakengard_fifo_memory(memory_real_status)
 file(CONFIGURE OUTPUT "${memory_file}"
-    CONTENT "#include \"caim_vif_trace.h\"\n#include \"gs_production_metrics.h\"\n#include \"strict_device_error.h\"\n#include \"sif_diagnostic.h\"\n#include \"ipu_diagnostic.h\"\n#include \"iop_bridge.h\"\n#include \"empty_gif_chain.h\"\n${memory_real_status}" @ONLY)
+    CONTENT "#include <cstdlib>\n#include \"caim_vif_trace.h\"\n#include \"gs_production_metrics.h\"\n#include \"strict_device_error.h\"\n#include \"sif_diagnostic.h\"\n#include \"ipu_diagnostic.h\"\n#include \"iop_bridge.h\"\n#include \"empty_gif_chain.h\"\n${memory_real_status}" @ONLY)
 set_source_files_properties("${memory_file}" TARGET_DIRECTORY ps2_runtime PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib")
 get_target_property(runtime_sources ps2_runtime SOURCES)

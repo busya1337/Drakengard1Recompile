@@ -9,6 +9,18 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     if(begin LESS 0 OR end LESS begin)
         message(FATAL_ERROR "Pinned micro VU writeback boundaries changed")
     endif()
+    drakengard_replace_pinned(source
+        "uint32_t VU1Interpreter::calculateFmacProductSticky(uint8_t dest) const\n{\n"
+        "uint32_t VU1Interpreter::calculateFmacProductSticky(uint8_t dest) const\n{\n    if (dest == 0u)\n        return 0u;\n"
+        "micro VU empty FMAC sticky destination")
+    drakengard_replace_pinned(source
+        "void VU1Interpreter::applyFmacDest(float *dst, float *result, uint8_t dest)\n{\n"
+        "void VU1Interpreter::applyFmacDest(float *dst, float *result, uint8_t dest)\n{\n    if (dest == 0u)\n        return;\n"
+        "micro VU empty FMAC destination")
+    drakengard_replace_pinned(source
+        "void VU1Interpreter::applyFmacDestAcc(float *result, uint8_t dest)\n{\n"
+        "void VU1Interpreter::applyFmacDestAcc(float *result, uint8_t dest)\n{\n    if (dest == 0u)\n        return;\n"
+        "micro VU empty FMAC ACC destination")
     math(EXPR length "${end}-${begin}")
     string(SUBSTRING "${source}" ${begin} ${length} body)
     string(SHA256 digest "${body}")
@@ -16,7 +28,7 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
         message(FATAL_ERROR "Unreviewed micro VU destination writeback body")
     endif()
     set(anchor "void VU1Interpreter::applyDest(float *dst, const float *result, uint8_t dest)\n{")
-    string(REPLACE "${anchor}" "${anchor}\n    if (dst == m_state.vf[0]) {\n        drakengard::observeMicroVf0Discard(m_state.pc,dest,result,[this](uint32_t lower) { return vfReadLanes(decodeLowerUsage(lower),0u); });\n        return;\n    }" prepared "${source}")
+    string(REPLACE "${anchor}" "${anchor}\n    if (dst == m_state.vf[0]) {\n        drakengard::observeMicroVf0Discard(m_state.pc,dest,result,[this](uint32_t lower) { return vfReadLanes(decodeLowerUsage(lower),0u); });\n        return;\n    }\n    if (dest == 0u)\n        return;\n    if (dest == 0xFu) {\n        std::memcpy(dst, result, 16u);\n        return;\n    }" prepared "${source}")
     if(prepared STREQUAL source)
         message(FATAL_ERROR "Pinned micro VU destination writeback changed")
     endif()
@@ -56,6 +68,8 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     }]=]
         [=[    const auto viLatency = decoded.lowerUsage.viLatency != 0u
                                ? decoded.lowerUsage.viLatency : decoded.lowerUsage.latency;
+    if ((decoded.lowerUsage.viWrite & 0xfffeu) != 0u)
+        m_dataReadyHighWater = std::max(m_dataReadyHighWater, m_cycle + viLatency);
     for (uint32_t writes = decoded.lowerUsage.viWrite & 0xfffeu; writes != 0u; writes &= writes - 1u)
         m_viReady[std::countr_zero(writes)] = m_cycle + viLatency;]=]
         "micro VU integer dependency writes")
@@ -74,7 +88,7 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
         [=[        // VI0 is immutable. Preserve the first writable destination in mask order.
         const uint32_t viWrites = decoded.lowerUsage.viWrite & 0xfffeu;
         const auto writtenVi = static_cast<uint8_t>(viWrites ? std::countr_zero(viWrites) : 0u);
-        const int32_t oldVi = writtenVi ? m_state.vi[writtenVi] : 0;]=]
+        int32_t oldVi = 0;]=]
         "micro VU integer writeback destination")
     set(anchor "execLower(decoded.lower, vuData, dataSize, gs, memory, decoded.upper);")
     string(REGEX MATCHALL "execLower\\(decoded[.]lower, vuData, dataSize, gs, memory, decoded[.]upper\\)" calls "${prepared}")
@@ -82,7 +96,9 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     if(NOT count EQUAL 2)
         message(FATAL_ERROR "Pinned micro VU lower dispatch changed")
     endif()
-    string(REPLACE "${anchor}" "{ drakengard::MicroVf0LowerScope vf0Phase; ${anchor} }" prepared "${prepared}")
+    string(REPLACE "${anchor}"
+        "{ drakengard::MicroVf0LowerScope vf0Phase; if (writtenVi != 0u && decoded.lowerUsage.delaysNextBranchRead) oldVi = m_state.vi[writtenVi]; ${anchor} }"
+        prepared "${prepared}")
     set(anchor "    if (m_activeMemory)\n        m_activeMemory->submitGifPacket(GifPathId::Path1, m_xgkick.packet.data(), m_xgkick.totalBytes);")
     string(REPLACE "${anchor}"
         "    const drakengard::NativePhaseTime timing(drakengard::xgkickWallNanoseconds);\n    drakengard::caimVifTrace.kick(m_state.pc,m_xgkick.sourceAddress,m_xgkick.packet.data(),m_xgkick.totalBytes);\n    drakengard::GsKickOfferScope kickOrigin(m_xgkick.packet.data(),m_xgkick.totalBytes,{true,m_state.pc,m_xgkick.sourceAddress,m_xgkick.totalBytes,m_xgkick.issueCycle,m_cycle});\n${anchor}"
@@ -111,7 +127,891 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     endif()
     set(next "#include \"vu_xgkick.h\"\n#include <bit>\n#include \"caim_vif_trace.h\"\n#include \"vu_micro_vf0.h\"\n#include \"gs_path1_capture.h\"\n#include \"native_phase_time.h\"\n#include \"vif1_phase_time.h\"\n${next}")
     drakengard_adapt_vu_operand_normalizer(next)
+    drakengard_adapt_vu_decode_profile(next)
+    drakengard_adapt_vu_hot_profile(next)
+    drakengard_replace_pinned(next
+        [=[void VU1Interpreter::advanceTo(uint64_t targetCycle)
+{
+    while (m_cycle < targetCycle)
+        advanceOneCycle();
+}]=]
+        [=[void VU1Interpreter::advanceTo(uint64_t targetCycle)
+{
+    // XGKICK transfers and pending cycle credits progress every cycle.
+    if (m_xgkick.active || m_xgkick.cycleCredit != 0u)
+    {
+        while (m_cycle < targetCycle)
+            advanceOneCycle();
+        return;
+    }
+    while (m_cycle < targetCycle)
+    {
+        uint64_t next = targetCycle;
+        bool readyNow = false;
+        const auto consider = [&](uint64_t readyCycle) {
+            if (readyCycle <= m_cycle)
+                readyNow = true;
+            else if (readyCycle < next)
+                next = readyCycle;
+        };
+        for (uint32_t offset = 0; offset < m_flagCount; ++offset)
+            consider(m_flagPipeline[(m_flagHead + offset) & 7u].readyCycle);
+        if (m_fdiv.valid)
+            consider(m_fdiv.readyCycle);
+        for (uint32_t slots = m_efuSlots; slots != 0u; slots &= slots - 1u)
+            consider(m_efu[std::countr_zero(slots)].readyCycle);
+        if (readyNow)
+        {
+            advanceOneCycle();
+            continue;
+        }
+        m_cycle = next;
+        m_state.cycles = m_cycle;
+        commitReadyPipelines();
+    }
+}]=] "micro VU advanceTo idle cycle skip")
+    drakengard_replace_pinned(next
+        [=[    const uint64_t budgetEnd = m_cycle + maxCycles;
+    bool programEnded = false;]=]
+        [=[    const uint64_t budgetEnd = m_cycle + maxCycles;
+    bool programEnded = false;
+    // VU code cannot change during run; VIF/EE uploads occur only between runs.
+    const DecodedInstructionPair *decodedCache = nullptr;
+    uint32_t decodedCachePairs = 0;
+    if (memory &&
+        ((m_unit == Unit::VU1 && vuCode == memory->getVU1Code()) ||
+         (m_unit == Unit::VU0 && vuCode == memory->getVU0Code())) && codeSize >= 8u)
+    {
+        (void)getDecodedInstructionPairForPc(vuCode, codeSize, memory, 0u);
+        if (m_decodedCodeCacheValid && m_cachedVuCode == vuCode &&
+            m_cachedMemory == memory && m_cachedCodeSize == codeSize)
+        {
+            decodedCache = m_decodedCodeCache.data();
+            const uint32_t pairCount = codeSize / 8u;
+            decodedCachePairs = pairCount < kMaxDecodedPairs ? pairCount : kMaxDecodedPairs;
+        }
+    }]=] "micro VU run decoded-cache setup")
+    drakengard_replace_pinned(next
+        [=[        const DecodedInstructionPair decoded = getDecodedInstructionPairForPc(vuCode, codeSize, memory, m_state.pc);]=]
+        [=[        const DecodedInstructionPair *decodedPtr = nullptr;
+        DecodedInstructionPair decodedFallback{};
+        if (decodedCache != nullptr && (m_state.pc & 7u) == 0u && (m_state.pc >> 3) < decodedCachePairs)
+            decodedPtr = &decodedCache[m_state.pc >> 3];
+        else
+        {
+            decodedFallback = getDecodedInstructionPairForPc(vuCode, codeSize, memory, m_state.pc);
+            decodedPtr = &decodedFallback;
+        }
+        const DecodedInstructionPair &decoded = *decodedPtr;]=]
+        "micro VU decoded-cache hot lookup")
+    drakengard_replace_pinned(next
+        [=[        for (uint32_t index = 0; index < usage->vfReadCount; ++index)
+        {
+            const VfAccess &access = usage->vfRead[index];
+            for (uint32_t component = 0; component < 4u; ++component)
+            {
+                if ((access.lanes & laneForComponent(component)) != 0u)
+                    ready = std::max(ready, m_vfReady[access.reg][component]);
+            }
+        }]=]
+        [=[        for (uint32_t index = 0; index < usage->vfReadCount; ++index)
+        {
+            const VfAccess &access = usage->vfRead[index];
+            if (access.lanes == 0xFu)
+                ready = std::max(ready, m_vfRegReady[access.reg]);
+            else if (access.lanes != 0u)
+            {
+                for (uint32_t component = 0; component < 4u; ++component)
+                    if ((access.lanes & laneForComponent(component)) != 0u)
+                        ready = std::max(ready, m_vfReady[access.reg][component]);
+            }
+        }]=]
+        "micro VU full-lane dependency reads")
+    drakengard_replace_pinned(next
+        [=[        for (uint32_t component = 0; component < 4u; ++component)
+        {
+            if ((usage->accRead & laneForComponent(component)) != 0u)
+                ready = std::max(ready, m_accReady[component]);
+        }]=]
+        [=[        if (usage->accRead == 0xFu)
+        {
+            ready = std::max(ready, m_accRegReady);
+        }
+        else if (usage->accRead != 0u)
+        {
+            for (uint32_t component = 0; component < 4u; ++component)
+                if ((usage->accRead & laneForComponent(component)) != 0u)
+                    ready = std::max(ready, m_accReady[component]);
+        }]=]
+        "micro VU full-lane ACC dependency reads")
+    drakengard_replace_pinned(next
+        [=[        for (uint32_t component = 0; component < 4u; ++component)
+        {
+            if ((lowerWrite.lanes & laneForComponent(component)) != 0u)
+                m_vfReady[lowerWrite.reg][component] = m_cycle + latency;
+        }]=]
+        [=[        if (lowerWrite.lanes == 0xFu)
+        {
+            m_vfReady[lowerWrite.reg][0] = m_cycle + latency;
+            m_vfReady[lowerWrite.reg][1] = m_cycle + latency;
+            m_vfReady[lowerWrite.reg][2] = m_cycle + latency;
+            m_vfReady[lowerWrite.reg][3] = m_cycle + latency;
+        }
+        else
+        {
+            for (uint32_t component = 0; component < 4u; ++component)
+                if ((lowerWrite.lanes & laneForComponent(component)) != 0u)
+                    m_vfReady[lowerWrite.reg][component] = m_cycle + latency;
+        }
+        if (lowerWrite.lanes != 0u)
+            m_dataReadyHighWater = std::max(m_dataReadyHighWater, m_cycle + latency);]=]
+        "micro VU full-lane lower write readiness")
+    drakengard_replace_pinned(next
+        [=[        for (uint32_t component = 0; component < 4u; ++component)
+        {
+            if ((upperWrite.lanes & laneForComponent(component)) != 0u)
+                m_vfReady[upperWrite.reg][component] = m_cycle + latency;
+        }]=]
+        [=[        if (upperWrite.lanes == 0xFu)
+        {
+            m_vfReady[upperWrite.reg][0] = m_cycle + latency;
+            m_vfReady[upperWrite.reg][1] = m_cycle + latency;
+            m_vfReady[upperWrite.reg][2] = m_cycle + latency;
+            m_vfReady[upperWrite.reg][3] = m_cycle + latency;
+        }
+        else
+        {
+            for (uint32_t component = 0; component < 4u; ++component)
+                if ((upperWrite.lanes & laneForComponent(component)) != 0u)
+                    m_vfReady[upperWrite.reg][component] = m_cycle + latency;
+        }
+        if (upperWrite.lanes != 0u)
+            m_dataReadyHighWater = std::max(m_dataReadyHighWater, m_cycle + latency);]=]
+        "micro VU full-lane upper write readiness")
+    drakengard_replace_pinned(next
+        [=[    for (uint32_t component = 0; component < 4u; ++component)
+    {
+        if ((decoded.upperUsage.accWrite & laneForComponent(component)) != 0u)
+            m_accReady[component] = m_cycle + kAccForwardLatency;
+    }]=]
+        [=[    if (decoded.upperUsage.accWrite == 0xFu)
+    {
+        m_accReady[0] = m_cycle + kAccForwardLatency;
+        m_accReady[1] = m_cycle + kAccForwardLatency;
+        m_accReady[2] = m_cycle + kAccForwardLatency;
+        m_accReady[3] = m_cycle + kAccForwardLatency;
+    }
+    else
+    {
+        for (uint32_t component = 0; component < 4u; ++component)
+            if ((decoded.upperUsage.accWrite & laneForComponent(component)) != 0u)
+                m_accReady[component] = m_cycle + kAccForwardLatency;
+    }
+    if (decoded.upperUsage.accWrite != 0u)
+        m_dataReadyHighWater = std::max(m_dataReadyHighWater, m_cycle + kAccForwardLatency);]=]
+        "micro VU full-lane ACC write readiness")
+    string(FIND "${next}" "        const VfAccess upperWrite = decoded.upperUsage.vfWrite;" writeBegin)
+    string(FIND "${next}" "\n        if (decoded.iBit)" writeEnd)
+    if(writeBegin LESS 0 OR writeEnd LESS writeBegin)
+        message(FATAL_ERROR "Pinned micro VU run destination capture changed")
+    endif()
+    string(SUBSTRING "${next}" 0 ${writeBegin} writePrefix)
+    string(SUBSTRING "${next}" ${writeEnd} -1 writeSuffix)
+    set(next "${writePrefix}${writeSuffix}")
+
+    string(FIND "${next}" "        if (hasUpperWrite)" writeBegin)
+    string(FIND "${next}" "        markPairWrites(decoded);" writeEnd)
+    if(writeBegin LESS 0 OR writeEnd LESS writeBegin)
+        message(FATAL_ERROR "Pinned micro VU deferred destination writeback changed")
+    endif()
+    string(SUBSTRING "${next}" 0 ${writeBegin} writePrefix)
+    string(SUBSTRING "${next}" ${writeEnd} -1 writeSuffix)
+    set(next "${writePrefix}${writeSuffix}")
+    drakengard_adapt_vu_pipeline_masks(next)
     file(CONFIGURE OUTPUT "${output}" CONTENT "${next}" @ONLY)
+endfunction()
+
+function(drakengard_adapt_vu_pipeline_masks variable)
+    set(source "${${variable}}")
+    drakengard_replace_pinned(source
+        [=[        long double exactResult = 0.0L;
+        if (calculateFmacExactResult(component, exactResult))]=]
+        [=[        const uint32_t bits = std::bit_cast<uint32_t>(result[component]);
+        const uint32_t exponent = (bits >> 23) & 0xFFu;
+        if (exponent >= 1u && exponent <= 253u)
+        {
+            laneFlags[component] = (bits & 0x80000000u) != 0u ? 0x2u : 0u;
+            continue;
+        }
+
+        long double exactResult = 0.0L;
+        if (calculateFmacExactResult(component, exactResult))]=]
+        "micro VU normal FMAC flag fast path")
+    drakengard_replace_pinned(source
+        [=[        float product = left * right;
+        const long double exactProduct = static_cast<long double>(left) * static_cast<long double>(right);
+        const uint8_t productFlags = normalizeFmacExactResult(product, exactProduct);]=]
+        [=[        float product = left * right;
+        uint32_t productBits = 0u;
+        std::memcpy(&productBits, &product, sizeof(productBits));
+        const uint32_t exponent = (productBits >> 23) & 0xFFu;
+        if (exponent >= 1u && exponent <= 253u)
+        {
+            extraSticky |= (productBits & 0x80000000u) != 0u ? 0x2u : 0u;
+            continue;
+        }
+        const long double exactProduct = static_cast<long double>(left) * static_cast<long double>(right);
+        const uint8_t productFlags = normalizeFmacExactResult(product, exactProduct);]=]
+        "micro VU normal FMAC product sticky fast path")
+    drakengard_replace_pinned(source
+        [=[void VU1Interpreter::applyFmacDest(float *dst, float *result, uint8_t dest)
+{
+    if (dest == 0u)
+        return;
+    uint8_t laneFlags[4]{};
+    normalizeFmacResult(result, dest, laneFlags);
+    updateFmacFlags(laneFlags, dest, calculateFmacProductSticky(dest));
+    applyDest(dst, result, dest);
+}]=]
+        [=[void VU1Interpreter::applyFmacDest(float *dst, float *result, uint8_t dest)
+{
+    if (dest == 0u)
+        return;
+
+    uint8_t laneFlags[4]{};
+    normalizeFmacResult(result, dest, laneFlags);
+
+    const uint32_t upper = m_currentUpperInstruction;
+    const uint8_t op = static_cast<uint8_t>(upper & 0x3Fu);
+    const uint8_t special = op >= 0x3Cu
+                                ? static_cast<uint8_t>((upper & 3u) | ((upper >> 4) & 0x7Cu))
+                                : 0xFFu;
+    const bool opVectorProductSum = op >= 0x08u && op <= 0x0Fu;
+    const bool specialVectorProductSum = special >= 0x08u && special <= 0x0Fu;
+    const bool opQProductSum = op == 0x21u || op == 0x25u;
+    const bool specialQProductSum = special == 0x21u || special == 0x25u;
+    const bool opIProductSum = op == 0x23u || op == 0x27u;
+    const bool specialIProductSum = special == 0x23u || special == 0x27u;
+    const bool productSum =
+        opVectorProductSum || opQProductSum || opIProductSum ||
+        op == 0x29u || op == 0x2Du || op == 0x2Eu ||
+        specialVectorProductSum || specialQProductSum || specialIProductSum ||
+        special == 0x29u || special == 0x2Du;
+    uint32_t extraSticky = 0u;
+    const uint8_t fs = FS(upper);
+    const uint8_t ft = FT(upper);
+    static constexpr uint8_t crossLeft[4] = {1u, 2u, 0u, 3u};
+    static constexpr uint8_t crossRight[4] = {2u, 0u, 1u, 3u};
+
+    uint32_t mac = 0u;
+    uint32_t status = 0u;
+    for (uint32_t component = 0; component < 4u; ++component)
+    {
+        const uint8_t lane = laneForComponent(component);
+        if ((dest & lane) == 0u)
+            continue;
+
+        const uint32_t flags = laneFlags[component];
+        if ((flags & 0x1u) != 0u)
+            mac |= lane;
+        if ((flags & 0x2u) != 0u)
+            mac |= static_cast<uint32_t>(lane) << 4;
+        if ((flags & 0x4u) != 0u)
+            mac |= static_cast<uint32_t>(lane) << 8;
+        if ((flags & 0x8u) != 0u)
+            mac |= static_cast<uint32_t>(lane) << 12;
+        status |= flags;
+
+        if (!productSum)
+            continue;
+        const uint8_t leftComponent = op == 0x2Eu ? crossLeft[component] : static_cast<uint8_t>(component);
+        const float left = normalizeOperand(m_state.vf[fs][leftComponent]);
+        float right = 0.0f;
+        if (opVectorProductSum || specialVectorProductSum)
+            right = normalizeOperand(m_state.vf[ft][(opVectorProductSum ? op : special) & 3u]);
+        else if (opQProductSum || specialQProductSum)
+            right = normalizeOperand(m_state.q);
+        else if (opIProductSum || specialIProductSum)
+            right = normalizeOperand(m_state.i);
+        else if (op == 0x2Eu)
+            right = normalizeOperand(m_state.vf[ft][crossRight[component]]);
+        else
+            right = normalizeOperand(m_state.vf[ft][component]);
+
+        float product = left * right;
+        uint32_t productBits = 0u;
+        std::memcpy(&productBits, &product, sizeof(productBits));
+        const uint32_t exponent = (productBits >> 23) & 0xFFu;
+        if (exponent >= 1u && exponent <= 253u)
+            extraSticky |= (productBits & 0x80000000u) != 0u ? 0x2u : 0u;
+        else
+        {
+            const long double exactProduct = static_cast<long double>(left) * static_cast<long double>(right);
+            extraSticky |= normalizeFmacExactResult(product, exactProduct) & 0xFu;
+        }
+    }
+
+    const uint32_t slot = (m_flagHead + m_flagCount) & 7u;
+    if (m_flagCount < kMaxFlagEntries)
+    {
+        FlagPipelineEntry &entry = m_flagPipeline[slot];
+        entry = {};
+        entry.valid = true;
+        entry.issueCycle = m_cycle;
+        entry.readyCycle = m_cycle + kFmacLatency;
+        entry.mac = mac;
+        entry.status = status;
+        entry.extraSticky = extraSticky;
+        entry.clip = 0u;
+        entry.writesMac = true;
+        entry.writesStatus = true;
+        entry.writesSticky = false;
+        entry.writesClip = false;
+        ++m_flagCount;
+    }
+    else
+        reportReservedInstruction(true, 0xFFFFFFFFu);
+
+    applyDest(dst, result, dest);
+}]=]
+        "micro VU fused FMAC flags and writeback")
+    drakengard_replace_pinned(source
+        [=[void VU1Interpreter::applyFmacDestAcc(float *result, uint8_t dest)
+{
+    if (dest == 0u)
+        return;
+    uint8_t laneFlags[4]{};
+    normalizeFmacResult(result, dest, laneFlags);
+    updateFmacFlags(laneFlags, dest, calculateFmacProductSticky(dest));
+    applyDestAcc(result, dest);
+}]=]
+        [=[void VU1Interpreter::applyFmacDestAcc(float *result, uint8_t dest)
+{
+    if (dest == 0u)
+        return;
+    applyFmacDest(m_state.acc, result, dest);
+}]=]
+        "micro VU FMAC ACC shared writeback")
+
+    drakengard_replace_pinned(source
+        "    m_flagPipeline = {};\n    m_fdiv = {};\n    m_efu = {};\n"
+        "    m_flagPipeline = {};\n    m_flagHead = 0;\n    m_flagCount = 0;\n    m_fdiv = {};\n    m_efu = {};\n    m_efuSlots = 0;\n"
+        "micro VU flag FIFO reset")
+    drakengard_replace_pinned(source
+        "    m_vfReady = {};\n    m_viReady = {};\n    m_accReady = {};\n"
+        "    m_vfReady = {};\n    m_vfRegReady = {};\n    m_viReady = {};\n    m_accReady = {};\n    m_accRegReady = 0;\n"
+        "micro VU full-register readiness reset")
+
+    drakengard_replace_pinned(source
+        [=[    FlagPipelineEntry *entry = nullptr;
+    for (FlagPipelineEntry &candidate : m_flagPipeline)
+    {
+        if (!candidate.valid)
+        {
+            entry = &candidate;
+            break;
+        }
+    }
+    if (!entry)
+    {
+        reportReservedInstruction(true, 0xFFFFFFFFu);
+        return;
+    }
+
+    *entry = {};
+    entry->valid = true;
+    entry->issueCycle = m_cycle;
+    entry->readyCycle = m_cycle + kFmacLatency;
+    entry->mac = mac;
+    entry->status = status;
+    entry->extraSticky = extraSticky;
+    entry->writesMac = true;
+    entry->writesStatus = true;]=]
+        [=[    const uint32_t slot = (m_flagHead + m_flagCount) & 7u;
+    if (m_flagCount < kMaxFlagEntries)
+    {
+        FlagPipelineEntry &entry = m_flagPipeline[slot];
+        entry = {};
+        entry.valid = true;
+        entry.issueCycle = m_cycle;
+        entry.readyCycle = m_cycle + kFmacLatency;
+        entry.mac = mac;
+        entry.status = status;
+        entry.extraSticky = extraSticky;
+        entry.clip = 0u;
+        entry.writesMac = true;
+        entry.writesStatus = true;
+        entry.writesSticky = false;
+        entry.writesClip = false;
+        ++m_flagCount;
+    }
+    else
+    {
+        reportReservedInstruction(true, 0xFFFFFFFFu);
+        return;
+    }]=]
+        "micro VU FMAC flag FIFO enqueue")
+    drakengard_replace_pinned(source
+        [=[    for (FlagPipelineEntry &entry : m_flagPipeline)
+    {
+        if (entry.valid && entry.issueCycle == m_cycle)
+            entry.writesStatus = false;
+    }
+
+    for (FlagPipelineEntry &entry : m_flagPipeline)
+    {
+        if (!entry.valid)
+        {
+            entry = {};
+            entry.valid = true;
+            entry.issueCycle = m_cycle;
+            entry.readyCycle = m_cycle + kFmacLatency;
+            entry.status = static_cast<uint32_t>(immediate) & 0xFC0u;
+            entry.writesSticky = true;
+            return;
+        }
+    }
+    reportReservedInstruction(false, 0xFFFFFFFEu);]=]
+        [=[    for (uint32_t offset = 0; offset < m_flagCount; ++offset)
+    {
+        const uint32_t slot = (m_flagHead + m_flagCount - 1u - offset) & 7u;
+        FlagPipelineEntry &entry = m_flagPipeline[slot];
+        if (entry.issueCycle != m_cycle)
+            break;
+        if (entry.issueCycle == m_cycle)
+            entry.writesStatus = false;
+    }
+
+    if (m_flagCount < kMaxFlagEntries)
+    {
+        const uint32_t slot = (m_flagHead + m_flagCount) & 7u;
+        FlagPipelineEntry &entry = m_flagPipeline[slot];
+        entry = {};
+        entry.valid = true;
+        entry.issueCycle = m_cycle;
+        entry.readyCycle = m_cycle + kFmacLatency;
+        entry.mac = 0u;
+        entry.status = static_cast<uint32_t>(immediate) & 0xFC0u;
+        entry.extraSticky = 0u;
+        entry.clip = 0u;
+        entry.writesMac = false;
+        entry.writesStatus = false;
+        entry.writesSticky = true;
+        entry.writesClip = false;
+        ++m_flagCount;
+        return;
+    }
+    reportReservedInstruction(false, 0xFFFFFFFEu);]=]
+        "micro VU FSSET flag FIFO enqueue")
+    drakengard_replace_pinned(source
+        [=[    for (FlagPipelineEntry &entry : m_flagPipeline)
+    {
+        if (!entry.valid)
+        {
+            entry = {};
+            entry.valid = true;
+            entry.issueCycle = m_cycle;
+            entry.readyCycle = m_cycle + kFmacLatency;
+            entry.clip = m_workingClip;
+            entry.writesClip = true;
+            return;
+        }
+    }
+    reportReservedInstruction(true, 0xFFFFFFFDu);]=]
+        [=[    if (m_flagCount < kMaxFlagEntries)
+    {
+        const uint32_t slot = (m_flagHead + m_flagCount) & 7u;
+        FlagPipelineEntry &entry = m_flagPipeline[slot];
+        entry = {};
+        entry.valid = true;
+        entry.issueCycle = m_cycle;
+        entry.readyCycle = m_cycle + kFmacLatency;
+        entry.mac = 0u;
+        entry.status = 0u;
+        entry.extraSticky = 0u;
+        entry.clip = m_workingClip;
+        entry.writesMac = false;
+        entry.writesStatus = false;
+        entry.writesSticky = false;
+        entry.writesClip = true;
+        ++m_flagCount;
+        return;
+    }
+    reportReservedInstruction(true, 0xFFFFFFFDu);]=]
+        "micro VU CLIP flag FIFO enqueue")
+    drakengard_replace_pinned(source
+        [=[    for (FlagPipelineEntry &entry : m_flagPipeline)
+    {
+        if (entry.valid && entry.issueCycle == m_cycle)
+            entry.writesClip = false;
+    }
+    for (FlagPipelineEntry &entry : m_flagPipeline)
+    {
+        if (!entry.valid)
+        {
+            entry = {};
+            entry.valid = true;
+            entry.issueCycle = m_cycle;
+            entry.readyCycle = m_cycle + kFmacLatency;
+            entry.clip = m_workingClip;
+            entry.writesClip = true;
+            return;
+        }
+    }
+    reportReservedInstruction(false, 0xFFFFFFFAu);]=]
+        [=[    for (uint32_t offset = 0; offset < m_flagCount; ++offset)
+    {
+        const uint32_t slot = (m_flagHead + m_flagCount - 1u - offset) & 7u;
+        FlagPipelineEntry &entry = m_flagPipeline[slot];
+        if (entry.issueCycle != m_cycle)
+            break;
+        if (entry.issueCycle == m_cycle)
+            entry.writesClip = false;
+    }
+    if (m_flagCount < kMaxFlagEntries)
+    {
+        const uint32_t slot = (m_flagHead + m_flagCount) & 7u;
+        FlagPipelineEntry &entry = m_flagPipeline[slot];
+        entry = {};
+        entry.valid = true;
+        entry.issueCycle = m_cycle;
+        entry.readyCycle = m_cycle + kFmacLatency;
+        entry.mac = 0u;
+        entry.status = 0u;
+        entry.extraSticky = 0u;
+        entry.clip = m_workingClip;
+        entry.writesMac = false;
+        entry.writesStatus = false;
+        entry.writesSticky = false;
+        entry.writesClip = true;
+        ++m_flagCount;
+        return;
+    }
+    reportReservedInstruction(false, 0xFFFFFFFAu);]=]
+        "micro VU FCSET flag FIFO enqueue")
+    drakengard_replace_pinned(source
+        [=[    for (ScalarPipelineEntry &entry : m_efu)
+    {
+        if (!entry.valid)
+        {
+            entry.valid = true;
+            entry.readyCycle = m_cycle + latency;
+            entry.value = value;
+            // EFU throughput is one cycle shorter than result visibility.
+            m_efuResourceReady = m_cycle + (latency > 0u ? latency - 1u : 0u);
+            return;
+        }
+    }
+    reportReservedInstruction(false, 0xFFFFFFF9u);]=]
+        [=[    const uint8_t freeSlots = static_cast<uint8_t>(~m_efuSlots) & 0x3u;
+    if (freeSlots != 0u)
+    {
+        const uint32_t slot = std::countr_zero(freeSlots);
+        ScalarPipelineEntry &entry = m_efu[slot];
+        m_efuSlots |= static_cast<uint8_t>(1u << slot);
+        entry.valid = true;
+        entry.readyCycle = m_cycle + latency;
+        entry.value = value;
+        // EFU throughput is one cycle shorter than result visibility.
+        m_efuResourceReady = m_cycle + (latency > 0u ? latency - 1u : 0u);
+        return;
+    }
+    reportReservedInstruction(false, 0xFFFFFFF9u);]=]
+        "micro VU EFU slot enqueue")
+    drakengard_replace_pinned(source
+        "    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Commit, m_unit == Unit::VU1);\n"
+        "    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Commit, m_unit == Unit::VU1);\n    if (m_flagCount == 0u && m_efuSlots == 0u && !m_fdiv.valid)\n        return;\n"
+        "micro VU empty pipeline commit gate")
+    drakengard_replace_pinned(source
+        [=[    for (FlagPipelineEntry &entry : m_flagPipeline)
+    {
+        if (!entry.valid || entry.readyCycle > m_cycle)
+            continue;
+
+        if (entry.writesMac)
+            m_state.mac = entry.mac;
+        if (entry.writesStatus)
+        {
+            const uint32_t current = entry.status & 0xFu;
+            m_state.status = (m_state.status & 0xFF0u) | current | ((current | entry.extraSticky) << 6);
+        }
+        if (entry.writesSticky)
+        {
+            m_state.status = (m_state.status & 0x03Fu) | (entry.status & 0xFC0u);
+        }
+        if (entry.writesClip)
+            m_state.clip = entry.clip;
+        entry = {};
+    }]=]
+        [=[    while (m_flagCount != 0u)
+    {
+        FlagPipelineEntry &entry = m_flagPipeline[m_flagHead];
+        if (entry.readyCycle > m_cycle)
+            break;
+
+        if (entry.writesMac)
+            m_state.mac = entry.mac;
+        if (entry.writesStatus)
+        {
+            const uint32_t current = entry.status & 0xFu;
+            m_state.status = (m_state.status & 0xFF0u) | current | ((current | entry.extraSticky) << 6);
+        }
+        if (entry.writesSticky)
+        {
+            m_state.status = (m_state.status & 0x03Fu) | (entry.status & 0xFC0u);
+        }
+        if (entry.writesClip)
+            m_state.clip = entry.clip;
+        entry = {};
+        m_flagHead = static_cast<uint8_t>((m_flagHead + 1u) & 7u);
+        --m_flagCount;
+    }]=]
+        "micro VU flag FIFO retirement")
+    drakengard_replace_pinned(source
+        [=[    for (ScalarPipelineEntry &entry : m_efu)
+    {
+        if (entry.valid && entry.readyCycle <= m_cycle)
+        {
+            m_state.p = entry.value;
+            entry = {};
+        }
+    }]=]
+        [=[    for (uint32_t slots = m_efuSlots; slots != 0u; slots &= slots - 1u)
+    {
+        const uint32_t slot = std::countr_zero(slots);
+        ScalarPipelineEntry &entry = m_efu[slot];
+        if (entry.readyCycle <= m_cycle)
+        {
+            m_state.p = entry.value;
+            m_efuSlots &= static_cast<uint8_t>(~(1u << slot));
+        }
+    }]=]
+        "micro VU EFU slot retirement")
+    drakengard_replace_pinned(source
+        [=[        for (const ScalarPipelineEntry &entry : m_efu)
+            if (entry.valid)
+                ready = std::max(ready, entry.readyCycle);]=]
+        [=[        for (uint32_t slots = m_efuSlots; slots != 0u; slots &= slots - 1u)
+            ready = std::max(ready, m_efu[std::countr_zero(slots)].readyCycle);]=]
+        "micro VU pending EFU dependency slots")
+    drakengard_replace_pinned(source
+        [=[        if (lowerWrite.lanes == 0xFu)
+        {
+            m_vfReady[lowerWrite.reg][0] = m_cycle + latency;
+            m_vfReady[lowerWrite.reg][1] = m_cycle + latency;
+            m_vfReady[lowerWrite.reg][2] = m_cycle + latency;
+            m_vfReady[lowerWrite.reg][3] = m_cycle + latency;
+        }
+        else
+        {
+            for (uint32_t component = 0; component < 4u; ++component)
+                if ((lowerWrite.lanes & laneForComponent(component)) != 0u)
+                    m_vfReady[lowerWrite.reg][component] = m_cycle + latency;
+        }]=]
+        [=[        if (lowerWrite.lanes == 0xFu)
+        {
+            m_vfReady[lowerWrite.reg][0] = m_cycle + latency;
+            m_vfReady[lowerWrite.reg][1] = m_cycle + latency;
+            m_vfReady[lowerWrite.reg][2] = m_cycle + latency;
+            m_vfReady[lowerWrite.reg][3] = m_cycle + latency;
+            m_vfRegReady[lowerWrite.reg] = m_cycle + latency;
+        }
+        else
+        {
+            for (uint32_t component = 0; component < 4u; ++component)
+                if ((lowerWrite.lanes & laneForComponent(component)) != 0u)
+                    m_vfReady[lowerWrite.reg][component] = m_cycle + latency;
+            m_vfRegReady[lowerWrite.reg] = std::max(std::max(m_vfReady[lowerWrite.reg][0], m_vfReady[lowerWrite.reg][1]),
+                                                     std::max(m_vfReady[lowerWrite.reg][2], m_vfReady[lowerWrite.reg][3]));
+        }]=]
+        "micro VU lower full-register readiness")
+    drakengard_replace_pinned(source
+        [=[        if (upperWrite.lanes == 0xFu)
+        {
+            m_vfReady[upperWrite.reg][0] = m_cycle + latency;
+            m_vfReady[upperWrite.reg][1] = m_cycle + latency;
+            m_vfReady[upperWrite.reg][2] = m_cycle + latency;
+            m_vfReady[upperWrite.reg][3] = m_cycle + latency;
+        }
+        else
+        {
+            for (uint32_t component = 0; component < 4u; ++component)
+                if ((upperWrite.lanes & laneForComponent(component)) != 0u)
+                    m_vfReady[upperWrite.reg][component] = m_cycle + latency;
+        }]=]
+        [=[        if (upperWrite.lanes == 0xFu)
+        {
+            m_vfReady[upperWrite.reg][0] = m_cycle + latency;
+            m_vfReady[upperWrite.reg][1] = m_cycle + latency;
+            m_vfReady[upperWrite.reg][2] = m_cycle + latency;
+            m_vfReady[upperWrite.reg][3] = m_cycle + latency;
+            m_vfRegReady[upperWrite.reg] = m_cycle + latency;
+        }
+        else
+        {
+            for (uint32_t component = 0; component < 4u; ++component)
+                if ((upperWrite.lanes & laneForComponent(component)) != 0u)
+                    m_vfReady[upperWrite.reg][component] = m_cycle + latency;
+            m_vfRegReady[upperWrite.reg] = std::max(std::max(m_vfReady[upperWrite.reg][0], m_vfReady[upperWrite.reg][1]),
+                                                     std::max(m_vfReady[upperWrite.reg][2], m_vfReady[upperWrite.reg][3]));
+        }]=]
+        "micro VU upper full-register readiness")
+    drakengard_replace_pinned(source
+        [=[    if (decoded.upperUsage.accWrite == 0xFu)
+    {
+        m_accReady[0] = m_cycle + kAccForwardLatency;
+        m_accReady[1] = m_cycle + kAccForwardLatency;
+        m_accReady[2] = m_cycle + kAccForwardLatency;
+        m_accReady[3] = m_cycle + kAccForwardLatency;
+    }
+    else
+    {
+        for (uint32_t component = 0; component < 4u; ++component)
+            if ((decoded.upperUsage.accWrite & laneForComponent(component)) != 0u)
+                m_accReady[component] = m_cycle + kAccForwardLatency;
+    }]=]
+        [=[    if (decoded.upperUsage.accWrite == 0xFu)
+    {
+        m_accReady[0] = m_cycle + kAccForwardLatency;
+        m_accReady[1] = m_cycle + kAccForwardLatency;
+        m_accReady[2] = m_cycle + kAccForwardLatency;
+        m_accReady[3] = m_cycle + kAccForwardLatency;
+        m_accRegReady = m_cycle + kAccForwardLatency;
+    }
+    else
+    {
+        for (uint32_t component = 0; component < 4u; ++component)
+            if ((decoded.upperUsage.accWrite & laneForComponent(component)) != 0u)
+                m_accReady[component] = m_cycle + kAccForwardLatency;
+        m_accRegReady = std::max(std::max(m_accReady[0], m_accReady[1]),
+                                 std::max(m_accReady[2], m_accReady[3]));
+    }]=]
+        "micro VU full-register ACC readiness")
+    string(FIND "${source}" "uint64_t VU1Interpreter::calculatePairReadyCycle(const DecodedInstructionPair &decoded) const" readyBegin)
+    string(FIND "${source}" "\nvoid VU1Interpreter::markPairWrites" readyEnd)
+    if(readyBegin LESS 0 OR readyEnd LESS readyBegin)
+        message(FATAL_ERROR "Pinned micro VU pair readiness function changed")
+    endif()
+    string(SUBSTRING "${source}" 0 ${readyBegin} readyPrefix)
+    string(SUBSTRING "${source}" ${readyEnd} -1 readySuffix)
+    set(source "${readyPrefix}uint64_t VU1Interpreter::calculatePairReadyCycle(const DecodedInstructionPair &decoded) const
+{
+    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Ready, m_unit == Unit::VU1);
+    uint64_t ready = m_cycle;
+    const auto processUsage = [&](const InstructionUsage &usage) {
+        if ((usage.vfReadCount | usage.viRead | usage.accRead) == 0u)
+            return;
+        for (uint32_t index = 0; index < usage.vfReadCount; ++index)
+        {
+            const VfAccess &access = usage.vfRead[index];
+            if (access.lanes == 0xFu)
+                ready = std::max(ready, m_vfRegReady[access.reg]);
+            else if (access.lanes != 0u)
+            {
+                for (uint32_t component = 0; component < 4u; ++component)
+                    if ((access.lanes & laneForComponent(component)) != 0u)
+                        ready = std::max(ready, m_vfReady[access.reg][component]);
+            }
+        }
+        for (uint32_t reads = usage.viRead & 0xfffeu; reads != 0u; reads &= reads - 1u)
+            ready = std::max(ready, m_viReady[std::countr_zero(reads)]);
+        if (usage.accRead == 0xFu)
+            ready = std::max(ready, m_accRegReady);
+        else if (usage.accRead != 0u)
+        {
+            for (uint32_t component = 0; component < 4u; ++component)
+                if ((usage.accRead & laneForComponent(component)) != 0u)
+                    ready = std::max(ready, m_accReady[component]);
+        }
+    };
+    processUsage(decoded.upperUsage);
+    processUsage(decoded.lowerUsage);
+
+    if (decoded.lowerUsage.pipeline == PipelineFdiv && m_fdiv.valid)
+        ready = std::max(ready, m_fdiv.readyCycle);
+    if (decoded.lowerUsage.pipeline == PipelineEfu)
+        ready = std::max(ready, m_efuResourceReady);
+    if (decoded.lowerUsage.waitQ && m_fdiv.valid)
+        ready = std::max(ready, m_fdiv.readyCycle);
+    if (decoded.lowerUsage.waitP)
+    {
+        for (uint32_t slots = m_efuSlots; slots != 0u; slots &= slots - 1u)
+            ready = std::max(ready, m_efu[std::countr_zero(slots)].readyCycle);
+    }
+    if (decoded.lowerUsage.pipeline == PipelineXgkick && m_xgkick.active)
+        ready = std::max(ready, m_cycle + 1u);
+    return ready;
+}
+${readySuffix}")
+    set(${variable} "${source}" PARENT_SCOPE)
+endfunction()
+
+function(drakengard_adapt_vu_hot_profile variable)
+    set(source "${${variable}}")
+    drakengard_replace_pinned(source
+        "void VU1Interpreter::commitReadyPipelines()\n{"
+        "void VU1Interpreter::commitReadyPipelines()\n{\n    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Commit, m_unit == Unit::VU1);"
+        "VU1 commit profiling")
+    drakengard_replace_pinned(source
+        "uint64_t VU1Interpreter::calculatePairReadyCycle(const DecodedInstructionPair &decoded) const\n{"
+        "uint64_t VU1Interpreter::calculatePairReadyCycle(const DecodedInstructionPair &decoded) const\n{\n    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Ready, m_unit == Unit::VU1);"
+        "VU1 ready profiling")
+    drakengard_replace_pinned(source
+        "void VU1Interpreter::progressXgkick()\n{\n    if (!m_xgkick.active || !m_activeVuData || m_activeVuDataSize == 0u)\n        return;"
+        "void VU1Interpreter::progressXgkick()\n{\n    if (!m_xgkick.active || !m_activeVuData || m_activeVuDataSize == 0u)\n        return;\n    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Xgkick, m_unit == Unit::VU1);"
+        "VU1 active XGKICK profiling")
+    foreach(op Upper Lower)
+        if(op STREQUAL "Upper")
+            set(call "execUpper(decoded.upper);")
+            set(instruction "decoded.upper")
+            set(expected 3)
+            # Special 0x2f returns without arithmetic or writeback. Preserve
+            # execUpper's instruction latch and all surrounding scheduling.
+            set(dispatch "if ((decoded.upper & 0x7ffu) == 0x2ffu)\n                m_currentUpperInstruction = decoded.upper;\n            else\n                ${call}")
+        else()
+            set(call "execLower(decoded.lower, vuData, dataSize, gs, memory, decoded.upper);")
+            set(instruction "decoded.lower")
+            set(expected 2)
+            set(dispatch "${call}")
+        endif()
+        # Literal replacement preserves the existing lower dispatch scope.
+        string(FIND "${source}" "${call}" found)
+        if(found LESS 0)
+            message(FATAL_ERROR "Pinned VU1 ${op} dispatch changed")
+        endif()
+        string(REPLACE "${call}" "__DRK_VU_DISPATCH__" counted "${source}")
+        string(REGEX MATCHALL "__DRK_VU_DISPATCH__" matches "${counted}")
+        list(LENGTH matches count)
+        if(NOT count EQUAL expected)
+            message(FATAL_ERROR "Pinned VU1 ${op} dispatch count changed")
+        endif()
+        string(REPLACE "${call}" "{ const drakengard::VuHotScope hot(drakengard::VuHotPhase::${op}, m_unit == Unit::VU1, ${instruction}); ${dispatch} }" source "${source}")
+    endforeach()
+    set(${variable} "#include \"vu_hot_profile.h\"\n${source}" PARENT_SCOPE)
+endfunction()
+
+function(drakengard_adapt_vu_decode_profile variable)
+    set(source "${${variable}}")
+    drakengard_replace_pinned(source
+        [=[    const uint32_t pairCount = std::min<uint32_t>(codeSize / 8u, kMaxDecodedPairs);
+    for (uint32_t i = 0; i < pairCount; ++i)
+        m_decodedCodeCache[i] = decodeInstructionPair(vuCode, i * 8u);]=]
+        [=[    const uint32_t pairCount = std::min<uint32_t>(codeSize / 8u, kMaxDecodedPairs);
+    const bool comparable = m_decodedCodeCacheValid && m_cachedVuCode == vuCode &&
+        m_cachedMemory == memory && m_cachedCodeSize == codeSize;
+    drakengard::VuDecodeRebuildScope profile(m_unit == Unit::VU1 && drakengard::vuDecodeProfiling(), pairCount);
+    if (profile.enabled && !comparable)
+        profile.cold = pairCount;
+    for (uint32_t i = 0; i < pairCount; ++i)
+    {
+        if (comparable && !drakengard::vuPairChanged(vuCode + i * 8u,
+                m_decodedCodeCache[i].lower, m_decodedCodeCache[i].upper))
+            continue;
+        if (profile.enabled && comparable)
+            ++profile.changed;
+        m_decodedCodeCache[i] = decodeInstructionPair(vuCode, i * 8u);
+    }]=] "VU1 decode rebuild profiling")
+    set(${variable} "#include \"vu_decode_profile.h\"\n${source}" PARENT_SCOPE)
 endfunction()
 
 function(drakengard_adapt_vu_operand_normalizer variable)

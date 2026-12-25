@@ -10,6 +10,7 @@
 #include "pad_rpc.h"
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <mutex>
@@ -277,7 +278,8 @@ bool invokeNativeSifSyscall(uint8_t*, R5900Context* ctx, PS2Runtime* runtime, ui
     if (number==0x77) {
         ensureNativeMcservRoutes(bridge.runtime);
         static unsigned logs{};
-        if (logs++<32) {
+        static const bool verbose=std::getenv("DRAKENGARD_VERBOSE_LOG")!=nullptr;
+        if (logs++<32 && verbose) {
             const uint32_t dmat=getRegU32(ctx,4), count=getRegU32(ctx,5);
             std::array<uint8_t,16> d{};
             std::cerr << "[native-sif-setdma] dmat=0x" << std::hex << dmat << " count=" << std::dec << count;

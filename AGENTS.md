@@ -4,6 +4,10 @@ These rules apply throughout the repository. Terra leads development, Astra advi
 
 ## Roles and workflow
 
+- At task start, check the current branch and working tree, fetch GitHub changes, and synchronize the branch when safe. Preserve local changes and follow branch policy.
+- Monitor time and context limits. Before stopping, when feasible, review and verify progress, then commit and push to the authorized branch. Include clear continuation notes in the commit or handoff, covering remaining work and verification.
+- Follow the publication checks below before pushing. Exclude private data and do not bypass branch protections or publication policy. Report any synchronization or push blocker and leave a local handoff when pushing is unavailable.
+
 1. **Terra** studies the task and affected interfaces, defines expected behavior and verification, makes architectural decisions, assigns work, and owns the final result.
 2. **Astra** advises Terra on disputed decisions, differences from the original, and errors with unknown causes. Before expensive research, Terra gives Astra a specific question and only the necessary code excerpts, traces, and tested hypotheses. Astra briefly reports the conclusion, rationale, remaining uncertainty, and cheapest way to verify it.
 3. **Luna** makes all code changes, including shaders, generators, build scripts, tests, and review fixes. Luna gives Terra the change list, verification instructions, and remaining risks. Terra runs tests and verifies results.

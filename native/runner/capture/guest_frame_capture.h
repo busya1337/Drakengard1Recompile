@@ -43,7 +43,7 @@ public:
             std::cerr << "[guest-frame-capture-config] interval=" << interval
                       << " limit=" << periodicLimit << '\n';
     }
-    void enable(GS& gs) { if (!output.empty()) gs.setDebugHistoryPaused(false); }
+    void enable(GS& gs) { if (!output.empty()) gs.setDebugHistoryPaused(std::getenv("DRAKENGARD_GS_NO_DEBUG_HISTORY") != nullptr); }
     void saveFinal(GS& gs) {
         if (output.empty()) return;
         std::vector<uint8_t> rgba; uint32_t width{},height{};

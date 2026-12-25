@@ -19,6 +19,7 @@ struct MicroVf0Context {
     bool lower{};
 };
 inline thread_local MicroVf0Context microVf0Context;
+inline thread_local bool microVf0Tracing{};
 struct MicroVf0Key {
     uint32_t pc{}, upper{}, lower{}, dest{}, changed{};
     bool lowerPhase{};
@@ -43,10 +44,11 @@ struct MicroVf0Trace {
 inline MicroVf0Trace& microVf0Trace() { static MicroVf0Trace store; return store; }
 class MicroVf0RunScope {
     MicroVf0Context previous=microVf0Context;
+    bool previousTracing=microVf0Tracing;
 public:
     MicroVf0RunScope(unsigned unit,const uint8_t* code,uint32_t bytes) {
         auto& store=microVf0Trace();
-        if (!store.file.is_open()) { microVf0Context={}; return; }
+        if (!store.file.is_open()) { microVf0Tracing=false; microVf0Context={}; return; }
         if (unit>1) throw std::runtime_error("Unsupported micro VU unit identity");
         microVf0Context={code,bytes,unit,false};
         std::lock_guard lock(store.mutex);
@@ -58,14 +60,19 @@ public:
             if (!store.file) throw std::runtime_error("Cannot write micro VF0 observation");
             store.activated[unit]=true;
         }
+        microVf0Tracing=store.file.is_open();
     }
-    ~MicroVf0RunScope() { microVf0Context=previous; }
+    ~MicroVf0RunScope() { microVf0Context=previous; microVf0Tracing=previousTracing; }
 };
 class MicroVf0LowerScope {
-    bool previous=microVf0Context.lower;
+    bool previous{};
 public:
-    MicroVf0LowerScope() { microVf0Context.lower=true; }
-    ~MicroVf0LowerScope() { microVf0Context.lower=previous; }
+    MicroVf0LowerScope() {
+        if (microVf0Tracing) { previous=microVf0Context.lower; microVf0Context.lower=true; }
+    }
+    ~MicroVf0LowerScope() {
+        if (microVf0Tracing) microVf0Context.lower=previous;
+    }
 };
 
 template<class LowerReads>

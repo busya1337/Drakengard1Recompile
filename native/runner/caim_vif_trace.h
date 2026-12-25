@@ -197,6 +197,9 @@ public:
     void relayGif(unsigned gifPath,const uint8_t* from,uint32_t count,const uint8_t* to) {
         if(gifPath==queuedGifPath && gifQueued && from==gifQueued && count==gifBytes)gifQueued=to;
     }
+    bool needsGifRelay(unsigned gifPath,const uint8_t* from,uint32_t count) const {
+        return path && *path && gifPath==queuedGifPath && gifQueued==from && count==gifBytes;
+    }
     bool enterOutputVif(const uint8_t* data,uint32_t count) {
         const bool previous=outputVifActive;
         outputVifActive=vifQueued && data==vifQueued && count==vifBytes;
