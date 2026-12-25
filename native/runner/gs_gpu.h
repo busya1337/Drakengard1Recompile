@@ -1203,7 +1203,7 @@ template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,u
     vram=ram;
     const auto& s=batch.state;const auto& a=s.context;const auto& t=a.tex0;
     Command& c=cmds.emplace_back();
-    c.fill(0);
+    std::fill_n(c.begin(),64,0);
     c[2]=a.frame.fbp*32;c[3]=std::max<U>(a.frame.fbw,1);c[4]=a.frame.psm;c[5]=a.frame.fbmsk;
     c[6]=a.zbuf.zbp*32;c[7]=a.zbuf.psm|48;c[8]=a.test;c[9]=a.alpha&255;c[10]=(a.alpha>>32)&255;c[11]=a.zbuf.zmask;
     c[12]=t.tbp0;c[13]=t.tbw;c[14]=t.psm;c[15]=s.textureWidth;c[16]=s.textureHeight;

@@ -974,18 +974,19 @@ function(drakengard_adapt_vu_hot_profile variable)
         "void VU1Interpreter::progressXgkick()\n{\n    if (!m_xgkick.active || !m_activeVuData || m_activeVuDataSize == 0u)\n        return;\n    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Xgkick, m_unit == Unit::VU1);"
         "VU1 active XGKICK profiling")
     foreach(op Upper Lower)
+        # NOP fast paths skip both the call and the hot scope. The scope is
+        # created only around real execution, so NOPs leave no profile sample.
         if(op STREQUAL "Upper")
             set(call "execUpper(decoded.upper);")
-            set(instruction "decoded.upper")
             set(expected 3)
             # Special 0x2f returns without arithmetic or writeback. Preserve
             # execUpper's instruction latch and all surrounding scheduling.
-            set(dispatch "if ((decoded.upper & 0x7ffu) == 0x2ffu)\n                m_currentUpperInstruction = decoded.upper;\n            else\n                ${call}")
+            set(dispatch "if ((decoded.upper & 0x7ffu) == 0x2ffu)\n                m_currentUpperInstruction = decoded.upper;\n            else\n            {\n                const drakengard::VuHotScope hot(drakengard::VuHotPhase::Upper, m_unit == Unit::VU1, decoded.upper);\n                ${call}\n            }")
         else()
             set(call "execLower(decoded.lower, vuData, dataSize, gs, memory, decoded.upper);")
-            set(instruction "decoded.lower")
             set(expected 2)
-            set(dispatch "${call}")
+            # Lower NOPs (0 and 0x8000033c) return immediately in execLower.
+            set(dispatch "if (decoded.lower != 0u && decoded.lower != 0x8000033Cu)\n            {\n                const drakengard::VuHotScope hot(drakengard::VuHotPhase::Lower, m_unit == Unit::VU1, decoded.lower);\n                ${call}\n            }")
         endif()
         # Literal replacement preserves the existing lower dispatch scope.
         string(FIND "${source}" "${call}" found)
@@ -998,7 +999,7 @@ function(drakengard_adapt_vu_hot_profile variable)
         if(NOT count EQUAL expected)
             message(FATAL_ERROR "Pinned VU1 ${op} dispatch count changed")
         endif()
-        string(REPLACE "${call}" "{ const drakengard::VuHotScope hot(drakengard::VuHotPhase::${op}, m_unit == Unit::VU1, ${instruction}); ${dispatch} }" source "${source}")
+        string(REPLACE "${call}" "${dispatch}" source "${source}")
     endforeach()
     set(${variable} "#include \"vu_hot_profile.h\"\n${source}" PARENT_SCOPE)
 endfunction()
