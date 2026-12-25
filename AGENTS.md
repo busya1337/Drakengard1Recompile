@@ -52,7 +52,7 @@ In the final report, Terra briefly states what changed, which checks passed, whe
 ## Current project structure
 
 - This is an experimental fork of k1gs/Drakengard1Recompile for Russian PAL SLES-52322 1.01. Support for other revisions is unconfirmed.
-- Sources are in source, with the local build and memory card copy in the adjacent run directory. Before investigating, read PROJECT_MAP.md and use the Graphify graph if available and current. If it is missing or stale, inspect the sources and state the limitations.
+- Sources are in source, with the local build and memory card copy in the adjacent run directory. Before investigating, read PROJECT_MAP.md and use the Graphify graph if available and current. If it is missing or stale, inspect the sources and state the limitations. Team/model selection and task workflow: see TEAM.md.
 - Entry points and preparation are in scripts/build_pal.py, scripts/translate_pal.py, scripts/pal_entries.py, and native/runner/overlay.cmake. CMake overlays generate intermediate code in build/native. Fix the source generator or overlay so changes survive rebuilding.
 - The graphics path runs through native/runner/cmake/graphics.cmake, gpu_raster.cmake, and gs_gpu*.h. The GPU implementation is experimental. Verify GS local memory synchronization, texture reads, depth, blending, and visual matching separately. Do not declare the port fully hardware accelerated or fast without a corresponding profile.
 - Video frames, HUD, and camera require separate 16:9 verification. The latches/s counter reflects buffer updates, including repeated frames. It does not measure game FPS.
