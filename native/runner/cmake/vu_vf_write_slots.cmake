@@ -82,7 +82,7 @@ function(drakengard_prepare_vu_writeback_header upstream_root header_dir)
         "micro VU direct store declaration")
     drakengard_replace_pinned(header
         "    void execUpper(uint32_t instr);\n"
-        "    bool execUpperPlanned(uint32_t instr, const drakengard::PairExecPlan &plan);\n    bool execLowerPlanned(uint32_t instr, const drakengard::PairExecPlan &plan, uint8_t *vuData, uint32_t dataSize);\n    void execUpper(uint32_t instr);\n"
+        "    bool execUpperPlanned(uint32_t instr, const drakengard::PairExecPlan &plan);\n    bool execLowerPlanned(const drakengard::PairExecPlan &plan, uint8_t *vuData, uint32_t dataSize);\n    void execUpper(uint32_t instr);\n"
         "micro VU planned executor declarations")
     drakengard_replace_pinned(header
         "    void execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSize, GS &gs, PS2Memory *memory, uint32_t upperInstr);\n"

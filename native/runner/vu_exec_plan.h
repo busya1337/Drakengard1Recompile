@@ -14,6 +14,8 @@ enum class VuUpperOpId : uint8_t {
     Ftoi,
     Itof,
     Clip,
+    Abs,
+    NopSpecial,
     Nop2ff,
 };
 
@@ -40,9 +42,17 @@ enum class VuLowerOpId : uint8_t {
     MoveMasked,
     Lqd,
     Sqd,
+    Div,
+    Sqrt,
+    Rsqrt,
+    Waitq,
+    Mtir,
     Mfir,
     Ilwr,
     Iswr,
+    Rnext,
+    Rget,
+    Rinit,
     B,
     Bal,
     Jr,
@@ -85,6 +95,7 @@ enum : uint8_t {
     VuPlanIsBranch = 1u << 2,
     VuPlanDelaysBranchVi = 1u << 3,
     VuPlanHasReserved = 1u << 4,
+    VuPlanUpperSpecial = 1u << 5,
 };
 
 constexpr VuUpperOpId vuUpperOpId(uint32_t upper) noexcept {
@@ -100,6 +111,10 @@ constexpr VuUpperOpId vuUpperOpId(uint32_t upper) noexcept {
             return VuUpperOpId::Ftoi;
         if (special == 0x1Fu)
             return VuUpperOpId::Clip;
+        if (special == 0x1Du)
+            return VuUpperOpId::Abs;
+        if (special == 0x2Fu || special == 0x30u)
+            return VuUpperOpId::NopSpecial;
         if ((special <= 0x0Fu) ||
             (special >= 0x18u && special <= 0x1Cu) ||
             special == 0x1Eu ||
@@ -162,9 +177,17 @@ constexpr VuLowerOpId vuLowerOpId(uint32_t lower) noexcept {
             case 0x35: return VuLowerOpId::SqiFull;
             case 0x36: return VuLowerOpId::Lqd;
             case 0x37: return VuLowerOpId::Sqd;
+            case 0x38: return VuLowerOpId::Div;
+            case 0x39: return VuLowerOpId::Sqrt;
+            case 0x3A: return VuLowerOpId::Rsqrt;
+            case 0x3B: return VuLowerOpId::Waitq;
+            case 0x3C: return VuLowerOpId::Mtir;
             case 0x3D: return VuLowerOpId::Mfir;
             case 0x3E: return VuLowerOpId::Ilwr;
             case 0x3F: return VuLowerOpId::Iswr;
+            case 0x40: return VuLowerOpId::Rnext;
+            case 0x41: return VuLowerOpId::Rget;
+            case 0x42: return VuLowerOpId::Rinit;
             default: break;
             }
         }
@@ -181,6 +204,9 @@ constexpr PairExecPlan makePairExecPlan(uint32_t lower, uint32_t upper, bool iBi
                                         bool hasReserved, uint16_t viWrites) noexcept {
     PairExecPlan plan{};
     const uint8_t op = static_cast<uint8_t>((lower >> 25) & 0x7Fu);
+    const uint8_t rawUpperOpcode = static_cast<uint8_t>(upper & 0x3Fu);
+    const bool upperSpecial = rawUpperOpcode >= 0x3Cu;
+    const uint8_t upperSpecialOpcode = static_cast<uint8_t>((upper & 3u) | ((upper >> 4) & 0x7Cu));
     plan.immI = iBit ? lower : 0u;
     const uint16_t rawImm = static_cast<uint16_t>(lower & 0x7FFu);
     const uint8_t funct = static_cast<uint8_t>(lower & 0x3Fu);
@@ -191,9 +217,10 @@ constexpr PairExecPlan makePairExecPlan(uint32_t lower, uint32_t upper, bool iBi
                          : static_cast<int16_t>((rawImm & 0x400u) != 0u ? rawImm | 0xF800u : rawImm);
     plan.byteOffset = static_cast<int16_t>(plan.imm * 8);
     plan.flags = static_cast<uint8_t>((iBit ? VuPlanIBit : 0u) |
-                                      (hasShadow ? VuPlanHasShadow : 0u) |
-                                      (delaysBranchVi ? VuPlanDelaysBranchVi : 0u) |
-                                      (hasReserved ? VuPlanHasReserved : 0u));
+                                       (hasShadow ? VuPlanHasShadow : 0u) |
+                                       (delaysBranchVi ? VuPlanDelaysBranchVi : 0u) |
+                                       (hasReserved ? VuPlanHasReserved : 0u) |
+                                       (upperSpecial ? VuPlanUpperSpecial : 0u));
     const uint16_t writableVi = viWrites & 0xFFFEu;
     plan.writtenVi = writableVi != 0u
                          ? static_cast<uint8_t>(std::countr_zero(writableVi))
@@ -204,12 +231,13 @@ constexpr PairExecPlan makePairExecPlan(uint32_t lower, uint32_t upper, bool iBi
     plan.fs = static_cast<uint8_t>((upper >> 11) & 0x1Fu);
     plan.ft = static_cast<uint8_t>((upper >> 16) & 0x1Fu);
     plan.dest = static_cast<uint8_t>((upper >> 21) & 0xFu);
-    plan.bcLane = static_cast<uint8_t>((upper >> 21) & 3u);
+    plan.bcLane = upperSpecial ? static_cast<uint8_t>(upperSpecialOpcode & 3u)
+                               : static_cast<uint8_t>(rawUpperOpcode & 3u);
     plan.dst = static_cast<uint8_t>((lower >> 16) & 0x1Fu);
     plan.src1 = static_cast<uint8_t>((lower >> 11) & 0x1Fu);
     plan.src2 = static_cast<uint8_t>(plan.dst & 0xFu);
     plan.destMask = static_cast<uint8_t>((lower >> 21) & 0xFu);
-    plan.upperOpcode = static_cast<uint8_t>(upper & 0x3Fu);
+    plan.upperOpcode = upperSpecial ? upperSpecialOpcode : rawUpperOpcode;
     plan.viD = static_cast<uint8_t>((lower >> 6) & 0xFu);
     plan.comp = (plan.destMask & 8u) != 0u ? 0u :
                 (plan.destMask & 4u) != 0u ? 1u :
@@ -236,5 +264,21 @@ static_assert(vuLowerOpId((0x40u << 25) | 0x3Fu | (0x37u << 4)) == VuLowerOpId::
 static_assert(vuLowerOpId((0x40u << 25) | 0x3Du | (0x3Du << 4)) == VuLowerOpId::Mfir);
 static_assert(vuLowerOpId((0x40u << 25) | 0x3Eu | (0x3Eu << 4)) == VuLowerOpId::Ilwr);
 static_assert(vuLowerOpId((0x40u << 25) | 0x3Fu | (0x3Fu << 4)) == VuLowerOpId::Iswr);
+static_assert(vuLowerOpId((0x40u << 25) | 0x3Cu | (0x38u << 4)) == VuLowerOpId::Div);
+static_assert(vuLowerOpId((0x40u << 25) | 0x3Du | (0x39u << 4)) == VuLowerOpId::Sqrt);
+static_assert(vuLowerOpId((0x40u << 25) | 0x3Eu | (0x3Au << 4)) == VuLowerOpId::Rsqrt);
+static_assert(vuLowerOpId((0x40u << 25) | 0x3Fu | (0x3Bu << 4)) == VuLowerOpId::Waitq);
+static_assert(vuLowerOpId((0x40u << 25) | 0x3Cu | (0x3Cu << 4)) == VuLowerOpId::Mtir);
+static_assert(vuLowerOpId((0x40u << 25) | 0x3Cu | (0x40u << 4)) == VuLowerOpId::Rnext);
+static_assert(vuLowerOpId((0x40u << 25) | 0x3Du | (0x41u << 4)) == VuLowerOpId::Rget);
+static_assert(vuLowerOpId((0x40u << 25) | 0x3Eu | (0x42u << 4)) == VuLowerOpId::Rinit);
+constexpr PairExecPlan kVuUpperSpecialCheck =
+    makePairExecPlan(0u, 0x3Cu | (0x10u << 4), false, false, false, false, 0u);
+static_assert(kVuUpperSpecialCheck.upperOpId == VuUpperOpId::Itof &&
+              kVuUpperSpecialCheck.upperOpcode == 0x10u &&
+              (kVuUpperSpecialCheck.flags & VuPlanUpperSpecial) != 0u);
+constexpr PairExecPlan kVuUpperBroadcastCheck =
+    makePairExecPlan(0u, 0x02u | (0x01u << 21), false, false, false, false, 0u);
+static_assert(kVuUpperBroadcastCheck.bcLane == 2u);
 
 } // namespace drakengard
