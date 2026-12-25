@@ -28,7 +28,7 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
         message(FATAL_ERROR "Unreviewed micro VU destination writeback body")
     endif()
     set(anchor "void VU1Interpreter::applyDest(float *dst, const float *result, uint8_t dest)\n{")
-    string(REPLACE "${anchor}" "${anchor}\n    if (dst == m_state.vf[0]) {\n        drakengard::observeMicroVf0Discard(m_state.pc,dest,result,[this](uint32_t lower) { return vfReadLanes(decodeLowerUsage(lower),0u); });\n        return;\n    }" prepared "${source}")
+    string(REPLACE "${anchor}" "${anchor}\n    if (dst == m_state.vf[0]) {\n        drakengard::observeMicroVf0Discard(m_state.pc,dest,result,[this](uint32_t lower) { return vfReadLanes(decodeLowerUsage(lower),0u); });\n        return;\n    }\n    if (dest == 0u)\n        return;\n    if (dest == 0xFu) {\n        std::memcpy(dst, result, 16u);\n        return;\n    }" prepared "${source}")
     if(prepared STREQUAL source)
         message(FATAL_ERROR "Pinned micro VU destination writeback changed")
     endif()
@@ -336,8 +336,7 @@ function(drakengard_adapt_vu_pipeline_masks variable)
     drakengard_replace_pinned(source
         [=[        long double exactResult = 0.0L;
         if (calculateFmacExactResult(component, exactResult))]=]
-        [=[        uint32_t bits = 0u;
-        std::memcpy(&bits, &result[component], sizeof(bits));
+        [=[        const uint32_t bits = std::bit_cast<uint32_t>(result[component]);
         const uint32_t exponent = (bits >> 23) & 0xFFu;
         if (exponent >= 1u && exponent <= 253u)
         {
@@ -364,6 +363,135 @@ function(drakengard_adapt_vu_pipeline_masks variable)
         const long double exactProduct = static_cast<long double>(left) * static_cast<long double>(right);
         const uint8_t productFlags = normalizeFmacExactResult(product, exactProduct);]=]
         "micro VU normal FMAC product sticky fast path")
+    drakengard_replace_pinned(source
+        [=[void VU1Interpreter::applyFmacDest(float *dst, float *result, uint8_t dest)
+{
+    if (dest == 0u)
+        return;
+    uint8_t laneFlags[4]{};
+    normalizeFmacResult(result, dest, laneFlags);
+    updateFmacFlags(laneFlags, dest, calculateFmacProductSticky(dest));
+    applyDest(dst, result, dest);
+}]=]
+        [=[void VU1Interpreter::applyFmacDest(float *dst, float *result, uint8_t dest)
+{
+    if (dest == 0u)
+        return;
+
+    uint8_t laneFlags[4]{};
+    normalizeFmacResult(result, dest, laneFlags);
+
+    const uint32_t upper = m_currentUpperInstruction;
+    const uint8_t op = static_cast<uint8_t>(upper & 0x3Fu);
+    const uint8_t special = op >= 0x3Cu
+                                ? static_cast<uint8_t>((upper & 3u) | ((upper >> 4) & 0x7Cu))
+                                : 0xFFu;
+    const bool opVectorProductSum = op >= 0x08u && op <= 0x0Fu;
+    const bool specialVectorProductSum = special >= 0x08u && special <= 0x0Fu;
+    const bool opQProductSum = op == 0x21u || op == 0x25u;
+    const bool specialQProductSum = special == 0x21u || special == 0x25u;
+    const bool opIProductSum = op == 0x23u || op == 0x27u;
+    const bool specialIProductSum = special == 0x23u || special == 0x27u;
+    const bool productSum =
+        opVectorProductSum || opQProductSum || opIProductSum ||
+        op == 0x29u || op == 0x2Du || op == 0x2Eu ||
+        specialVectorProductSum || specialQProductSum || specialIProductSum ||
+        special == 0x29u || special == 0x2Du;
+    uint32_t extraSticky = 0u;
+    const uint8_t fs = FS(upper);
+    const uint8_t ft = FT(upper);
+    static constexpr uint8_t crossLeft[4] = {1u, 2u, 0u, 3u};
+    static constexpr uint8_t crossRight[4] = {2u, 0u, 1u, 3u};
+
+    uint32_t mac = 0u;
+    uint32_t status = 0u;
+    for (uint32_t component = 0; component < 4u; ++component)
+    {
+        const uint8_t lane = laneForComponent(component);
+        if ((dest & lane) == 0u)
+            continue;
+
+        const uint32_t flags = laneFlags[component];
+        if ((flags & 0x1u) != 0u)
+            mac |= lane;
+        if ((flags & 0x2u) != 0u)
+            mac |= static_cast<uint32_t>(lane) << 4;
+        if ((flags & 0x4u) != 0u)
+            mac |= static_cast<uint32_t>(lane) << 8;
+        if ((flags & 0x8u) != 0u)
+            mac |= static_cast<uint32_t>(lane) << 12;
+        status |= flags;
+
+        if (!productSum)
+            continue;
+        const uint8_t leftComponent = op == 0x2Eu ? crossLeft[component] : static_cast<uint8_t>(component);
+        const float left = normalizeOperand(m_state.vf[fs][leftComponent]);
+        float right = 0.0f;
+        if (opVectorProductSum || specialVectorProductSum)
+            right = normalizeOperand(m_state.vf[ft][(opVectorProductSum ? op : special) & 3u]);
+        else if (opQProductSum || specialQProductSum)
+            right = normalizeOperand(m_state.q);
+        else if (opIProductSum || specialIProductSum)
+            right = normalizeOperand(m_state.i);
+        else if (op == 0x2Eu)
+            right = normalizeOperand(m_state.vf[ft][crossRight[component]]);
+        else
+            right = normalizeOperand(m_state.vf[ft][component]);
+
+        float product = left * right;
+        uint32_t productBits = 0u;
+        std::memcpy(&productBits, &product, sizeof(productBits));
+        const uint32_t exponent = (productBits >> 23) & 0xFFu;
+        if (exponent >= 1u && exponent <= 253u)
+            extraSticky |= (productBits & 0x80000000u) != 0u ? 0x2u : 0u;
+        else
+        {
+            const long double exactProduct = static_cast<long double>(left) * static_cast<long double>(right);
+            extraSticky |= normalizeFmacExactResult(product, exactProduct) & 0xFu;
+        }
+    }
+
+    const uint32_t slot = (m_flagHead + m_flagCount) & 7u;
+    if (m_flagCount < kMaxFlagEntries)
+    {
+        FlagPipelineEntry &entry = m_flagPipeline[slot];
+        entry = {};
+        entry.valid = true;
+        entry.issueCycle = m_cycle;
+        entry.readyCycle = m_cycle + kFmacLatency;
+        entry.mac = mac;
+        entry.status = status;
+        entry.extraSticky = extraSticky;
+        entry.clip = 0u;
+        entry.writesMac = true;
+        entry.writesStatus = true;
+        entry.writesSticky = false;
+        entry.writesClip = false;
+        ++m_flagCount;
+    }
+    else
+        reportReservedInstruction(true, 0xFFFFFFFFu);
+
+    applyDest(dst, result, dest);
+}]=]
+        "micro VU fused FMAC flags and writeback")
+    drakengard_replace_pinned(source
+        [=[void VU1Interpreter::applyFmacDestAcc(float *result, uint8_t dest)
+{
+    if (dest == 0u)
+        return;
+    uint8_t laneFlags[4]{};
+    normalizeFmacResult(result, dest, laneFlags);
+    updateFmacFlags(laneFlags, dest, calculateFmacProductSticky(dest));
+    applyDestAcc(result, dest);
+}]=]
+        [=[void VU1Interpreter::applyFmacDestAcc(float *result, uint8_t dest)
+{
+    if (dest == 0u)
+        return;
+    applyFmacDest(m_state.acc, result, dest);
+}]=]
+        "micro VU FMAC ACC shared writeback")
 
     drakengard_replace_pinned(source
         "    m_flagPipeline = {};\n    m_fdiv = {};\n    m_efu = {};\n"
