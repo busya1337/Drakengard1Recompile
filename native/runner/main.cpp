@@ -5,6 +5,7 @@
 #include "capture/guest_frame_capture.h"
 #include "gs_production_metrics.h"
 #include "host_pad_input.h"
+#include "ConfigManager.h"
 #include "host_audio_output.h"
 #include "test_menu.h"
 #include "DrakengardConfig.h"
@@ -153,8 +154,8 @@ int main(int argc, char** argv) {
     const auto base = std::filesystem::absolute(argv[0]).parent_path();
     const auto configPath = base / "config" / "Drakengard.ini";
     drakengard::config::setActiveConfigPath(configPath);
-    configureHostPadControls(configPath.string());
     const bool iniMode = argc == 1;
+    drakengard::config::ConfigManager configManager;
     int volume = 0;
     std::filesystem::path elfPath;
     std::filesystem::path isoPath;
@@ -162,14 +163,11 @@ int main(int argc, char** argv) {
 
     if (iniMode) {
         std::string error;
-        if (!drakengard::config::ensureConfig(base, &error)) {
-            std::cerr << "Could not create unified configuration: " << error << '\n';
-            return 2;
-        }
-        if (!drakengard::config::loadConfig(base, &config, nullptr, &error)) {
+        if (!configManager.load(base, true, &error)) {
             std::cerr << "Could not load config/Drakengard.ini: " << error << '\n';
             return 2;
         }
+        config = configManager.snapshot();
         if (!drakengard::config::hasValidFirmwareShape(config)) {
             std::cerr << "Invalid or incomplete firmware entries in config/Drakengard.ini\n";
             return 2;
@@ -191,9 +189,8 @@ int main(int argc, char** argv) {
             }
         }
     } else if (argc == 2 || argc == 3) {
-        std::error_code configError;
-        if (std::filesystem::is_regular_file(configPath, configError))
-            drakengard::config::loadConfig(base, &config);
+        configManager.load(base, false);
+        config = configManager.snapshot();
         elfPath = argv[1];
         isoPath = argc == 3 ? std::filesystem::path(argv[2]) : PS2Runtime::getIoPaths().cdImage;
         if (isoPath.empty()) {
@@ -204,9 +201,15 @@ int main(int argc, char** argv) {
         std::cerr << "Native HLE runner takes ELF and optional ISO (no firmware/BIOS arguments)\n";
         return 2;
     }
+    configManager.addListener([](const drakengard::config::DrakengardConfig& cfg) {
+        drakengard::configureDirectInput({cfg.mouse.sensitivity, cfg.mouse.invertX,
+                                          cfg.mouse.invertY, cfg.mouse.centerRate});
+        applyHostPadControls(cfg.controls);
+    });
     drakengard::configureDirectInput({config.mouse.sensitivity, config.mouse.invertX,
                                       config.mouse.invertY, config.mouse.centerRate});
-    drakengard::configureTestMenu(config.debug.testMenu);
+    applyHostPadControls(config.controls);
+    drakengard::configureTestMenu(config.debug.testMenu, &configManager);
     setDefaultEnvironment(iniMode);
 
     try {
@@ -245,9 +248,9 @@ int main(int argc, char** argv) {
             [](PS2Runtime&, void*) {},
             [](PS2Runtime& rt, void* data) {
                 auto& state = *static_cast<Diagnostics*>(data);
+                drakengard::testMenuDrawOverlay();
                 pollVirtualPadInput();
                 pollDirectMouseCapture();
-                drakengard::testMenuDrawOverlay();
                 state.capture.observe(rt.gs());
                 drakengard::pollGsProductionMetrics();
                 auto& ticks = state.frames;

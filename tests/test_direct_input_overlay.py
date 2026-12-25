@@ -37,7 +37,8 @@ class DirectInputOverlayTests(unittest.TestCase):
         self.assertIn("if (!freeze) mousePitch = std::clamp(mousePitch +", source)
         self.assertIn("tickPending = false;\n    }\n    if (freeze) mousePitch = 0;", source)
         self.assertIn("directInputCameraControlActive()", source)
-        self.assertIn("decayMouseOffset(mouseYaw, settings.mouseCenterRate, elapsed)", source)
+        self.assertIn("decayMouseOffset(mouseYaw, current.mouseCenterRate, elapsed)", source)
+        self.assertIn("DirectInputSettings current;", source)
         self.assertIn("camera + 0x140", source)
         self.assertIn("if (!scripted)", source)
 

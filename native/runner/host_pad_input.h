@@ -1,7 +1,8 @@
 #pragma once
 #include <cstdint>
 #include <string>
-void configureHostPadControls(const std::string& controlsIniPath);
+#include "ControlSettings.h"
+void applyHostPadControls(const drakengard::ControlSettings& controls);
 void pollVirtualPadInput();
 void pollDirectMouseCapture();
 void releaseDirectMouseCapture();
@@ -10,4 +11,8 @@ bool hostPadWindowRunsAlways();
 bool hostPadWindowHiddenRequested();
 bool hostPadWindowIsHidden();
 void finishHostPadWindowConfiguration();
+void restoreHostPadExitKey();
 uint16_t pollHostArrowInput(bool focused);
+namespace drakengard {
+ControlKey hostControlKeyFromRaylibKey(int key);
+}

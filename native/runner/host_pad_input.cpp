@@ -8,6 +8,7 @@
 #include <cstring>
 #include <iostream>
 #include <chrono>
+#include <cmath>
 #include "pad_control_file.h"
 #include "direct_input.h"
 #include "test_menu.h"
@@ -59,6 +60,13 @@ int raylibKey(drakengard::ControlKey key) {
     }
 }
 
+drakengard::ControlKey reverseRaylibKey(int key) {
+    for (int i = 1; i < static_cast<int>(drakengard::ControlKey::Count); ++i)
+        if (raylibKey(static_cast<drakengard::ControlKey>(i)) == key)
+            return static_cast<drakengard::ControlKey>(i);
+    return drakengard::ControlKey::None;
+}
+
 bool escapeBound() {
     const auto& profile=controlSettings.activeProfile();
     for (const auto& binding:profile.buttons)
@@ -77,10 +85,14 @@ void configureEscapeExitKey() {
 }
 }
 
+namespace drakengard {
+ControlKey hostControlKeyFromRaylibKey(int key) { return reverseRaylibKey(key); }
+}
+
 // UI thread samples raylib; bridge serializes immutable snapshots to the IOP owner.
 // Keyboard is an explicit virtual device, even without a physical gamepad.
-void configureHostPadControls(const std::string& controlsIniPath) {
-    controlSettings.loadFile(controlsIniPath);
+void applyHostPadControls(const drakengard::ControlSettings& controls) {
+    controlSettings = controls;
 }
 
 bool configureHostPadWindow() {
@@ -101,9 +113,41 @@ void finishHostPadWindowConfiguration() {
     // diagnostic has no keyboard control; its process runner owns the stop cap.
     if(hostPadWindowHiddenRequested())SetExitKey(KEY_NULL);
 }
+void restoreHostPadExitKey() {
+    if (IsWindowReady())
+        SetExitKey(hostPadWindowHiddenRequested() || escapeBound() ? KEY_NULL : KEY_ESCAPE);
+}
 namespace {
 bool mouseCaptured{};
 bool discardMouseSample{};
+bool captureSuppressed{};
+bool physicalControlsReleased(const drakengard::ControlProfile& profile) {
+    for (int i=1;i<static_cast<int>(drakengard::ControlKey::Count);++i) {
+        const int key=raylibKey(static_cast<drakengard::ControlKey>(i));
+        if (key!=KEY_NULL && IsKeyDown(key)) return false;
+    }
+    for (int key=GetKeyPressed();key;key=GetKeyPressed())
+        if (reverseRaylibKey(key)!=drakengard::ControlKey::None) return false;
+    if (!IsGamepadAvailable(profile.device)) return true;
+    constexpr int buttons[]{GAMEPAD_BUTTON_RIGHT_FACE_DOWN,GAMEPAD_BUTTON_RIGHT_FACE_RIGHT,
+        GAMEPAD_BUTTON_RIGHT_FACE_UP,GAMEPAD_BUTTON_RIGHT_FACE_LEFT,GAMEPAD_BUTTON_LEFT_FACE_UP,
+        GAMEPAD_BUTTON_LEFT_FACE_DOWN,GAMEPAD_BUTTON_LEFT_FACE_LEFT,GAMEPAD_BUTTON_LEFT_FACE_RIGHT,
+        GAMEPAD_BUTTON_MIDDLE_RIGHT,GAMEPAD_BUTTON_MIDDLE_LEFT,GAMEPAD_BUTTON_LEFT_TRIGGER_1,
+        GAMEPAD_BUTTON_RIGHT_TRIGGER_1,GAMEPAD_BUTTON_LEFT_TRIGGER_2,GAMEPAD_BUTTON_RIGHT_TRIGGER_2,
+        GAMEPAD_BUTTON_LEFT_THUMB,GAMEPAD_BUTTON_RIGHT_THUMB};
+    for (int button : buttons) if (IsGamepadButtonDown(profile.device, button)) return false;
+    constexpr int axes[]{GAMEPAD_AXIS_LEFT_X,GAMEPAD_AXIS_LEFT_Y,GAMEPAD_AXIS_RIGHT_X,GAMEPAD_AXIS_RIGHT_Y};
+    for (int axis : axes) if (std::abs(GetGamepadAxisMovement(profile.device, axis)) > .4f) return false;
+    return true;
+}
+void publishCaptureNeutral() {
+    VirtualPadInput input;
+    input.connected = true;
+    input.buttons = 0xffff;
+    input.axes = {127,127,127,127};
+    input.pressure.fill(255);
+    drakengard::publishVirtualPadInput(input);
+}
 bool directMouseAllowed() {
     const char* legacy=std::getenv("DRAKENGARD_LEGACY_PAD");
     const char* hidden=std::getenv("DRAKENGARD_DIAGNOSTIC_HIDDEN");
@@ -143,7 +187,14 @@ void pollDirectMouseCapture() {
 }
 void pollVirtualPadInput() {
     if (!std::getenv("DRAKENGARD_VIRTUAL_PAD")) return;
+    const bool captureNow=drakengard::testMenuBindingCaptureActive();
+    if (!drakengard::testMenuEnabled()) captureSuppressed=false;
+    else if (captureNow) captureSuppressed=true;
     if (const char* commandPath=std::getenv("DRAKENGARD_PAD_CONTROL")) {
+        if (captureSuppressed) {
+            if (!captureNow && physicalControlsReleased(controlSettings.activeProfile())) captureSuppressed=false;
+            if (captureSuppressed) { publishCaptureNeutral(); return; }
+        }
         static bool wasMinimized=false;
         const bool minimized=IsWindowState(FLAG_WINDOW_MINIMIZED);
         if (minimized!=wasMinimized) {
@@ -215,6 +266,14 @@ void pollVirtualPadInput() {
             for (std::size_t i=0;i<raw.padAxes.size();++i)
                 raw.padAxes[i]=GetGamepadAxisMovement(device,axes[i]);
         }
+    }
+    if (captureSuppressed) {
+        const bool active = std::any_of(raw.keyDown.begin(), raw.keyDown.end(), [](bool down){return down;}) ||
+            std::any_of(raw.keyTapped.begin(), raw.keyTapped.end(), [](bool tapped){return tapped;}) ||
+            std::any_of(raw.padButtons.begin(), raw.padButtons.end(), [](bool down){return down;}) ||
+            std::any_of(raw.padAxes.begin(), raw.padAxes.end(), [](float axis){return std::abs(axis) > .4f;});
+        if (!captureNow && !active && physicalControlsReleased(controlSettings.activeProfile())) captureSuppressed=false;
+        if (captureSuppressed) { publishCaptureNeutral(); return; }
     }
     const auto mapped=drakengard::mapInput(controlSettings.activeProfile(),raw);
     VirtualPadInput input; input.connected=true; input.cancelPending=!focused;

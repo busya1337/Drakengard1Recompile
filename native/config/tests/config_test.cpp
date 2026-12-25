@@ -1,4 +1,5 @@
 #include "DrakengardConfig.h"
+#include "ConfigManager.h"
 #include "IniFile.h"
 
 #include <cstdlib>
@@ -50,6 +51,30 @@ int main() {
     const auto temp=std::filesystem::temp_directory_path()/"drakengard-config-test";
     std::error_code ec;std::filesystem::remove_all(temp,ec);std::filesystem::create_directories(temp);
     CHECK(ensureConfig(temp));std::string raw;CHECK(loadConfig(temp,&c,&raw));CHECK(hasValidFirmwareShape(c));
+    {
+        ConfigManager manager;
+        const auto managerDir=temp/"manager";
+        std::filesystem::path missing=managerDir/"missing";
+        CHECK(manager.load(missing,false));CHECK(!manager.loaded());
+        int notifications=0;manager.addListener([&](const auto&){++notifications;});
+        CHECK(manager.updateMouse(Mouse{.125f,true,false,.2f}));
+        CHECK(manager.snapshot().mouse.sensitivity==.125f&&notifications==1);
+        CHECK(!std::filesystem::exists(missing/"config"/"Drakengard.ini"));
+        ConfigManager created;
+        CHECK(created.load(missing,true));CHECK(created.loaded());
+        CHECK(std::filesystem::is_regular_file(missing/"config"/"Drakengard.ini"));
+        CHECK(manager.load(managerDir,true));CHECK(manager.loaded());
+        CHECK(manager.updateMouse(Mouse{.25f,false,true,.3f}));
+        DrakengardConfig reloaded;CHECK(loadConfig(managerDir,&reloaded));
+        CHECK(reloaded.mouse.sensitivity==.25f&&reloaded.mouse.invertY);
+        CHECK(!manager.updateMouse(Mouse{2.f,false,false,.1f}));
+        CHECK(manager.snapshot().mouse.sensitivity==.25f);
+        auto invalidControls=manager.snapshot().controls;
+        invalidControls.profiles.at(invalidControls.active).buttons[0].key=static_cast<drakengard::ControlKey>(999);
+        CHECK(!manager.updateControls(invalidControls));
+        CHECK(manager.snapshot().controls.validate().empty());
+        CHECK(notifications==2);
+    }
     CHECK(std::filesystem::exists(temp/"config"/"Drakengard.ini.lock"));
     const auto atomicTarget=temp/"atomic.ini", victim=temp/"victim";
     {std::ofstream f(victim);f<<"victim";}

@@ -59,6 +59,7 @@ function(drakengard_configure_runner)
         "${REPO_ROOT}/native/runner/host_pad_input.cpp"
         "${REPO_ROOT}/native/config/IniFile.cpp"
         "${REPO_ROOT}/native/config/DrakengardConfig.cpp"
+        "${REPO_ROOT}/native/config/ConfigManager.cpp"
         "${REPO_ROOT}/native/controls/ControlSettings.cpp"
         "${REPO_ROOT}/native/controls/ControlMapper.cpp"
         "${REPO_ROOT}/native/runner/host_audio_output.cpp"

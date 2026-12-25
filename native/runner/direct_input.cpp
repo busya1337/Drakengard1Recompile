@@ -31,6 +31,7 @@ bool tickPending{};
 uint64_t mouseTick{};
 uint64_t lastDecayTick{};
 DirectInputSettings settings;
+std::mutex settingsMutex;
 std::atomic<int64_t> lastGroundCameraApplyNs{};
 std::atomic<bool> groundCameraControlActive{};
 
@@ -66,9 +67,10 @@ void fillPacket(uint8_t* packet, const VirtualPadInput& input) {
 }
 
 void configureDirectInput(const DirectInputSettings& configured) {
+    std::lock_guard lock(settingsMutex);
     settings.mouseSensitivity = std::isfinite(configured.mouseSensitivity) &&
         configured.mouseSensitivity > 0.0f
-        ? std::clamp(configured.mouseSensitivity, 0.00001f, 1.0f) : 0.003f;
+        ? std::clamp(configured.mouseSensitivity, 0.0001f, 1.0f) : 0.003f;
     settings.mouseInvertX = configured.mouseInvertX;
     settings.mouseInvertY = configured.mouseInvertY;
     settings.mouseCenterRate = std::isfinite(configured.mouseCenterRate)
@@ -108,6 +110,8 @@ void directInputMouseTick(uint8_t* rdram, R5900Context* ctx) {
 
 void directInputApplyMouseLook(uint8_t* rdram, R5900Context* ctx) {
     if (!enabled() || !rdram || !ctx) return;
+    DirectInputSettings current;
+    { std::lock_guard lock(settingsMutex); current = settings; }
     constexpr uint32_t suppression = 0x00346f90u;
     if (!directInputRamRangeValid(suppression, 4)) return;
     uint32_t camera = GPR_U32(ctx, 17);
@@ -124,16 +128,16 @@ void directInputApplyMouseLook(uint8_t* rdram, R5900Context* ctx) {
     lastGroundCameraApplyNs.store(steadyNowNs(), std::memory_order_relaxed);
     const uint64_t elapsed = mouseTick - lastDecayTick;
     if (elapsed) {
-        mouseYaw = decayMouseOffset(mouseYaw, settings.mouseCenterRate, elapsed);
-        mousePitch = decayMouseOffset(mousePitch, settings.mouseCenterRate, elapsed);
+        mouseYaw = decayMouseOffset(mouseYaw, current.mouseCenterRate, elapsed);
+        mousePitch = decayMouseOffset(mousePitch, current.mouseCenterRate, elapsed);
         lastDecayTick = mouseTick;
     }
     const uint32_t freeze = readLe32(rdram, camera + 0x170);
     if (tickPending) {
         if (!scripted) {
-            mouseYaw += tickDx * settings.mouseSensitivity * (settings.mouseInvertX ? -1.0f : 1.0f);
+            mouseYaw += tickDx * current.mouseSensitivity * (current.mouseInvertX ? -1.0f : 1.0f);
             if (!freeze) mousePitch = std::clamp(mousePitch +
-                tickDy * settings.mouseSensitivity * (settings.mouseInvertY ? -1.0f : 1.0f), -0.6f, 0.6f);
+                tickDy * current.mouseSensitivity * (current.mouseInvertY ? -1.0f : 1.0f), -0.6f, 0.6f);
         }
         tickDx = tickDy = 0;
         tickPending = false;
