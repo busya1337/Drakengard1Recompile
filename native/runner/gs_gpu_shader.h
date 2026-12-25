@@ -185,22 +185,20 @@ void main(){
     uint colorAddr=addr(fp,fbBase,int(fbw),xy),depthAddr=addr(zp,zBase,int(fbw),xy);
     bool loaded=false,touchedColor=false,touchedDepth=false;
     uint rawColor=0,rawDepth=0;
-    uint drkListOff,drkListCnt;
-    if((tileInfo&0x80000000u)!=0u){
-        uint drkEntry=tileTableBase*2u;
-        drkListOff=tiles[drkEntry];
-        drkListCnt=tiles[drkEntry+1u];
-    }else{
+    uint drkListOff=0u,drkListCnt=count;
+    bool drkSequential=(tileInfo&0x80000000u)!=0u;
+    if(!drkSequential){
         int drkTx=int(xy.x>>5)-int(tileInfo&0xFFu);
         int drkTy=int(xy.y>>5)-int((tileInfo>>8u)&0xFFu);
         uint drkCellsW=(tileInfo>>16u)&0xFFu;
         uint drkEntry=(tileTableBase+uint(drkTy)*drkCellsW+uint(drkTx))*2u;
         drkListOff=tiles[drkEntry];
         drkListCnt=tiles[drkEntry+1u];
+        drkListCnt=min(drkListCnt,count);
     }
-    drkListCnt=min(drkListCnt,count);
     for(uint j=0;j<drkListCnt;j++){
-        uint b=start+indices[drkListOff+j]*320u;
+        uint drkIndex=drkSequential?j:indices[drkListOff+j];
+        uint b=start+drkIndex*320u;
         if(xy.x<K(b,0)||xy.y<K(b,1)||xy.x>K(b,30)||xy.y>K(b,31))continue;
         if(!loaded){
             uint cv=mem[colorAddr>>5],dv=mem[depthAddr>>5];
@@ -388,22 +386,20 @@ void main(){
     uint colorAddr=addr(fp,fbBase,int(fbw),xy),depthAddr=addr(zp,zBase,int(fbw),xy);
     uint rawColor=0,rawDepth=0;
     bool touchedColor=false,touchedDepth=false,depthLoaded=false;
-    uint drkListOff,drkListCnt;
-    if((tileInfo&0x80000000u)!=0u){
-        uint drkEntry=tileTableBase*2u;
-        drkListOff=tiles[drkEntry];
-        drkListCnt=tiles[drkEntry+1u];
-    }else{
+    uint drkListOff=0u,drkListCnt=count;
+    bool drkSequential=(tileInfo&0x80000000u)!=0u;
+    if(!drkSequential){
         int drkTx=int(xy.x>>5)-int(tileInfo&0xFFu);
         int drkTy=int(xy.y>>5)-int((tileInfo>>8u)&0xFFu);
         uint drkCellsW=(tileInfo>>16u)&0xFFu;
         uint drkEntry=(tileTableBase+uint(drkTy)*drkCellsW+uint(drkTx))*2u;
         drkListOff=tiles[drkEntry];
         drkListCnt=tiles[drkEntry+1u];
+        drkListCnt=min(drkListCnt,count);
     }
-    drkListCnt=min(drkListCnt,count);
     for(uint j=0;j<drkListCnt;j++){
-        uint b=start+indices[drkListOff+j]*320u;
+        uint drkIndex=drkSequential?j:indices[drkListOff+j];
+        uint b=start+drkIndex*320u;
         if(xy.x<K(b,0)||xy.y<K(b,1)||xy.x>K(b,30)||xy.y>K(b,31))continue;
         vec2 a=pos(b,32),v1=pos(b,40),v2=pos(b,48),p=vec2(xy)+0.5;
         float den=(v1.y-v2.y)*(a.x-v2.x)+(v2.x-v1.x)*(a.y-v2.y);
@@ -635,22 +631,20 @@ void main(){
     uint colorAddr=addr(fp,fbBase,int(fbw),xy),depthAddr=addr(zp,zBase,int(fbw),xy);
     uint rawColor=0,rawDepth=0;
     bool colorLoaded=false,depthLoaded=false,touchedColor=false,touchedDepth=false;
-    uint drkListOff,drkListCnt;
-    if((tileInfo&0x80000000u)!=0u){
-        uint drkEntry=tileTableBase*2u;
-        drkListOff=tiles[drkEntry];
-        drkListCnt=tiles[drkEntry+1u];
-    }else{
+    uint drkListOff=0u,drkListCnt=count;
+    bool drkSequential=(tileInfo&0x80000000u)!=0u;
+    if(!drkSequential){
         int drkTx=int(xy.x>>5)-int(tileInfo&0xFFu);
         int drkTy=int(xy.y>>5)-int((tileInfo>>8u)&0xFFu);
         uint drkCellsW=(tileInfo>>16u)&0xFFu;
         uint drkEntry=(tileTableBase+uint(drkTy)*drkCellsW+uint(drkTx))*2u;
         drkListOff=tiles[drkEntry];
         drkListCnt=tiles[drkEntry+1u];
+        drkListCnt=min(drkListCnt,count);
     }
-    drkListCnt=min(drkListCnt,count);
     for(uint j=0;j<drkListCnt;j++){
-        uint b=start+indices[drkListOff+j]*320u;
+        uint drkIndex=drkSequential?j:indices[drkListOff+j];
+        uint b=start+drkIndex*320u;
         if(xy.x<K(b,0)||xy.y<K(b,1)||xy.x>K(b,30)||xy.y>K(b,31))continue;
         vec2 a=pos(b,32),v1=pos(b,40),v2=pos(b,48),p=vec2(xy)+0.5;
         float den=(v1.y-v2.y)*(a.x-v2.x)+(v2.x-v1.x)*(a.y-v2.y);
@@ -872,22 +866,20 @@ void main(){
     uint colorAddr=addr(fp,fbBase,int(fbw),xy),depthAddr=addr(zp,zBase,int(fbw),xy);
     uint rawColor=0,rawDepth=0;
     bool colorLoaded=false,depthLoaded=false,touchedColor=false,touchedDepth=false;
-    uint drkListOff,drkListCnt;
-    if((tileInfo&0x80000000u)!=0u){
-        uint drkEntry=tileTableBase*2u;
-        drkListOff=tiles[drkEntry];
-        drkListCnt=tiles[drkEntry+1u];
-    }else{
+    uint drkListOff=0u,drkListCnt=count;
+    bool drkSequential=(tileInfo&0x80000000u)!=0u;
+    if(!drkSequential){
         int drkTx=int(xy.x>>5)-int(tileInfo&0xFFu);
         int drkTy=int(xy.y>>5)-int((tileInfo>>8u)&0xFFu);
         uint drkCellsW=(tileInfo>>16u)&0xFFu;
         uint drkEntry=(tileTableBase+uint(drkTy)*drkCellsW+uint(drkTx))*2u;
         drkListOff=tiles[drkEntry];
         drkListCnt=tiles[drkEntry+1u];
+        drkListCnt=min(drkListCnt,count);
     }
-    drkListCnt=min(drkListCnt,count);
     for(uint j=0;j<drkListCnt;j++){
-        uint b=start+indices[drkListOff+j]*320u;
+        uint drkIndex=drkSequential?j:indices[drkListOff+j];
+        uint b=start+drkIndex*320u;
         if(xy.x<K(b,0)||xy.y<K(b,1)||xy.x>K(b,30)||xy.y>K(b,31))continue;
         vec2 a=pos(b,32),v1=pos(b,40),p=vec2(xy)+0.5;
         vec2 t=(p-min(a,v1))/max(abs(v1-a),vec2(1));

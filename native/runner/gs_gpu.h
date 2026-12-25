@@ -767,19 +767,20 @@ template<class Signature> auto load(const char* name) {
             return pages;
         };
         auto buildSegmentTiles=[&](PlannedSegment& seg){
+            if(seg.end-seg.i<=2u){
+                seg.tileInfo=0x80000000u;
+                seg.tableBase=0;
+                return;
+            }
             const U paddedW=((seg.maxX-seg.minX+8u)/8u)*8u;
             const U paddedH=((seg.maxY-seg.minY+8u)/8u)*8u;
             const U gx0=seg.minX>>5,gy0=seg.minY>>5;
             const U gx1=(seg.minX+paddedW-1u)>>5,gy1=(seg.minY+paddedH-1u)>>5;
             const U tilesW=gx1-gx0+1u,tilesH=gy1-gy0+1u;
             if(gx0>255u||gy0>255u||gx1<gx0||gy1<gy0||tilesW>255u||tilesH>255u||
-               uint64_t(tilesW)*tilesH>4096u){
+               uint64_t(tilesW)*tilesH>4096u||uint64_t(tilesW)*tilesH==1u){
                 seg.tileInfo=0x80000000u;
-                seg.tableBase=U(tileTable.size()/2u);
-                tileTable.push_back(U(tileIndices.size()));
-                tileTable.push_back(U(seg.end-seg.i));
-                for(std::size_t k=seg.i;k<seg.end;++k)
-                    tileIndices.push_back(U(k-seg.i));
+                seg.tableBase=0;
                 return;
             }
             seg.tileInfo=gx0|(gy0<<8u)|(tilesW<<16u);
