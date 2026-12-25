@@ -5,6 +5,8 @@
 #include <cmath>
 #include <iostream>
 #include <mutex>
+#include <atomic>
+#include <chrono>
 
 #include "iop_bridge.h"
 #include "pad_rpc.h"
@@ -26,6 +28,20 @@ uint32_t mouseCamera{};
 float mouseYaw{}, mousePitch{};
 float tickDx{}, tickDy{};
 bool tickPending{};
+uint64_t mouseTick{};
+uint64_t lastDecayTick{};
+DirectInputSettings settings;
+std::atomic<int64_t> lastGroundCameraApplyNs{};
+std::atomic<bool> groundCameraControlActive{};
+
+float decayMouseOffset(float value, float rate, uint64_t ticks) {
+    return value * std::pow(1.0f - rate, static_cast<float>(ticks));
+}
+
+int64_t steadyNowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 bool enabled() {
     static const bool result = [] {
@@ -33,14 +49,6 @@ bool enabled() {
         return !value || value[0] != '1' || value[1] != '\0';
     }();
     return result;
-}
-
-float envFloat(const char* name, float fallback) {
-    const char* text = std::getenv(name);
-    if (!text || !*text) return fallback;
-    char* end{};
-    const float value = std::strtof(text, &end);
-    return end != text && !*end && std::isfinite(value) ? value : fallback;
 }
 
 void fillPacket(uint8_t* packet, const VirtualPadInput& input) {
@@ -57,6 +65,16 @@ void fillPacket(uint8_t* packet, const VirtualPadInput& input) {
 }
 }
 
+void configureDirectInput(const DirectInputSettings& configured) {
+    settings.mouseSensitivity = std::isfinite(configured.mouseSensitivity) &&
+        configured.mouseSensitivity > 0.0f
+        ? std::clamp(configured.mouseSensitivity, 0.00001f, 1.0f) : 0.003f;
+    settings.mouseInvertX = configured.mouseInvertX;
+    settings.mouseInvertY = configured.mouseInvertY;
+    settings.mouseCenterRate = std::isfinite(configured.mouseCenterRate)
+        ? std::clamp(configured.mouseCenterRate, 0.0f, 1.0f) : 0.01f;
+}
+
 void directInputAccumulateMouse(float dx, float dy) {
     if (!enabled()) return;
     std::lock_guard lock(mouseMutex);
@@ -69,6 +87,13 @@ void directInputResetMouseAccumulation() {
     mouseDx = mouseDy = 0;
 }
 
+bool directInputCameraControlActive() {
+    constexpr int64_t timeoutNs = 750'000'000;
+    const int64_t last = lastGroundCameraApplyNs.load(std::memory_order_relaxed);
+    return enabled() && groundCameraControlActive.load(std::memory_order_relaxed) &&
+        last != 0 && steadyNowNs() - last <= timeoutNs;
+}
+
 void directInputMouseTick(uint8_t* rdram, R5900Context* ctx) {
     if (!enabled() || !rdram || !ctx) return;
     {
@@ -77,13 +102,7 @@ void directInputMouseTick(uint8_t* rdram, R5900Context* ctx) {
         tickDy = mouseDy;
         mouseDx = mouseDy = 0;
         tickPending = true;
-    }
-    constexpr uint32_t suppression = 0x00346f90u;
-    if (!directInputRamRangeValid(suppression, 4)) return;
-    if (readLe32(rdram, suppression)) {
-        mouseYaw = mousePitch = 0;
-        tickDx = tickDy = 0;
-        tickPending = false;
+        ++mouseTick;
     }
 }
 
@@ -91,34 +110,39 @@ void directInputApplyMouseLook(uint8_t* rdram, R5900Context* ctx) {
     if (!enabled() || !rdram || !ctx) return;
     constexpr uint32_t suppression = 0x00346f90u;
     if (!directInputRamRangeValid(suppression, 4)) return;
-    if (readLe32(rdram, suppression)) {
-        mouseYaw = mousePitch = 0;
-        tickDx = tickDy = 0;
-        tickPending = false;
-        return;
-    }
-    const uint32_t camera = GPR_U32(ctx, 17);
-    if (!directInputRamRangeValid(camera, 0x188)) return;
+    uint32_t camera = GPR_U32(ctx, 17);
+    if (!camera) camera = mouseCamera ? mouseCamera : 0x003b1ad0u;
+    if (!directInputRamRangeValid(camera, 0x174)) return;
     if (camera != mouseCamera) {
         mouseCamera = camera;
         mouseYaw = mousePitch = 0;
+        lastDecayTick = mouseTick;
+    }
+    const bool scripted = readLe32(rdram, suppression) != 0 ||
+        readLe32(rdram, camera + 0x140) != 0;
+    groundCameraControlActive.store(!scripted, std::memory_order_relaxed);
+    lastGroundCameraApplyNs.store(steadyNowNs(), std::memory_order_relaxed);
+    const uint64_t elapsed = mouseTick - lastDecayTick;
+    if (elapsed) {
+        mouseYaw = decayMouseOffset(mouseYaw, settings.mouseCenterRate, elapsed);
+        mousePitch = decayMouseOffset(mousePitch, settings.mouseCenterRate, elapsed);
+        lastDecayTick = mouseTick;
     }
     const uint32_t freeze = readLe32(rdram, camera + 0x170);
     if (tickPending) {
-        const float sensitivity = envFloat("DRAKENGARD_MOUSE_SENSITIVITY", 0.003f);
-        const char* invertX = std::getenv("DRAKENGARD_MOUSE_INVERT_X");
-        const char* invertY = std::getenv("DRAKENGARD_MOUSE_INVERT_Y");
-        mouseYaw += tickDx * sensitivity * (invertX && invertX[0] == '1' ? -1.0f : 1.0f);
-        if (freeze) mousePitch = 0;
-        else mousePitch = std::clamp(mousePitch +
-            tickDy * sensitivity * (invertY && invertY[0] == '1' ? -1.0f : 1.0f), -0.6f, 0.6f);
+        if (!scripted) {
+            mouseYaw += tickDx * settings.mouseSensitivity * (settings.mouseInvertX ? -1.0f : 1.0f);
+            if (!freeze) mousePitch = std::clamp(mousePitch +
+                tickDy * settings.mouseSensitivity * (settings.mouseInvertY ? -1.0f : 1.0f), -0.6f, 0.6f);
+        }
         tickDx = tickDy = 0;
         tickPending = false;
-    } else if (freeze) {
-        mousePitch = 0;
     }
-    ctx->f[21] += mouseYaw;
-    if (!freeze) ctx->f[20] += mousePitch;
+    if (freeze) mousePitch = 0;
+    if (!scripted) {
+        ctx->f[21] += mouseYaw;
+        if (!freeze) ctx->f[20] += mousePitch;
+    }
 }
 
 bool directInputBypassPadRead(uint8_t* rdram, R5900Context* ctx) {

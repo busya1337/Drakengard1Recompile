@@ -8,6 +8,7 @@
 #include "host_audio_output.h"
 #include "test_menu.h"
 #include "DrakengardConfig.h"
+#include "direct_input.h"
 #include "runtime/ee_scheduler.h"
 #include "ee_write_watch.h"
 #include "reference_trace.h"
@@ -157,6 +158,7 @@ int main(int argc, char** argv) {
     int volume = 0;
     std::filesystem::path elfPath;
     std::filesystem::path isoPath;
+    drakengard::config::DrakengardConfig config;
 
     if (iniMode) {
         std::string error;
@@ -164,7 +166,6 @@ int main(int argc, char** argv) {
             std::cerr << "Could not create unified configuration: " << error << '\n';
             return 2;
         }
-        drakengard::config::DrakengardConfig config;
         if (!drakengard::config::loadConfig(base, &config, nullptr, &error)) {
             std::cerr << "Could not load config/Drakengard.ini: " << error << '\n';
             return 2;
@@ -190,6 +191,9 @@ int main(int argc, char** argv) {
             }
         }
     } else if (argc == 2 || argc == 3) {
+        std::error_code configError;
+        if (std::filesystem::is_regular_file(configPath, configError))
+            drakengard::config::loadConfig(base, &config);
         elfPath = argv[1];
         isoPath = argc == 3 ? std::filesystem::path(argv[2]) : PS2Runtime::getIoPaths().cdImage;
         if (isoPath.empty()) {
@@ -200,6 +204,9 @@ int main(int argc, char** argv) {
         std::cerr << "Native HLE runner takes ELF and optional ISO (no firmware/BIOS arguments)\n";
         return 2;
     }
+    drakengard::configureDirectInput({config.mouse.sensitivity, config.mouse.invertX,
+                                      config.mouse.invertY, config.mouse.centerRate});
+    drakengard::configureTestMenu(config.debug.testMenu);
     setDefaultEnvironment(iniMode);
 
     try {

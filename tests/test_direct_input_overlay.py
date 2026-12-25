@@ -30,12 +30,32 @@ class DirectInputOverlayTests(unittest.TestCase):
         self.assertIn("directInputMouseTick(rdram, ctx)", overlay)
         self.assertIn("0x00346f90u", source)
         self.assertIn("-0.6f, 0.6f)", source)
-        self.assertIn("DRAKENGARD_MOUSE_SENSITIVITY", source)
         self.assertIn("mouseDx = mouseDy = 0", source)
         self.assertIn("tickPending = true", source)
-        self.assertIn("if (readLe32(rdram, suppression))", source)
+        self.assertIn("readLe32(rdram, suppression) != 0", source)
         self.assertIn("if (freeze) mousePitch = 0;", source)
-        self.assertIn("else mousePitch = std::clamp(mousePitch +", source)
+        self.assertIn("if (!freeze) mousePitch = std::clamp(mousePitch +", source)
+        self.assertIn("tickPending = false;\n    }\n    if (freeze) mousePitch = 0;", source)
+        self.assertIn("directInputCameraControlActive()", source)
+        self.assertIn("decayMouseOffset(mouseYaw, settings.mouseCenterRate, elapsed)", source)
+        self.assertIn("camera + 0x140", source)
+        self.assertIn("if (!scripted)", source)
+
+    def test_mouse_capture_requires_active_ground_camera(self):
+        source = (ROOT / "native/runner/host_pad_input.cpp").read_text()
+        header = (ROOT / "native/runner/direct_input.h").read_text()
+        self.assertIn("bool directInputCameraControlActive();", header)
+        self.assertIn("drakengard::directInputCameraControlActive()", source)
+
+    def test_mouse_settings_are_configured_not_environment_driven(self):
+        source = (ROOT / "native/runner/direct_input.cpp").read_text()
+        header = (ROOT / "native/runner/direct_input.h").read_text()
+        self.assertIn("struct DirectInputSettings", header)
+        self.assertIn("void configureDirectInput(const DirectInputSettings& settings);", header)
+        for name in ("DRAKENGARD_MOUSE_SENSITIVITY", "DRAKENGARD_MOUSE_INVERT_X",
+                     "DRAKENGARD_MOUSE_INVERT_Y", "DRAKENGARD_MOUSE_CENTER_RATE"):
+            self.assertNotIn(name, source)
+        self.assertIn("std::clamp(configured.mouseCenterRate, 0.0f, 1.0f)", source)
 
     def test_ee_ram_range_accepts_generic_input_objects_and_packets(self):
         compiler = shutil.which("g++") or shutil.which("c++")

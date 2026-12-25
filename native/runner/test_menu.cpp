@@ -5,7 +5,6 @@
 #include "raylib.h"
 #include <algorithm>
 #include <array>
-#include <cstdlib>
 #include <cstring>
 #include <iomanip>
 #include <iostream>
@@ -25,10 +24,7 @@ struct Snapshot {
 };
 std::mutex mutex;
 Snapshot latest;
-bool enabled() {
-    static const bool value = [] { const char* e = std::getenv("DRAKENGARD_TEST_MENU"); return e && (!std::strcmp(e, "1") || !std::strcmp(e, "enabled")); }();
-    return value;
-}
+bool enabled{};
 bool paused;
 unsigned steps;
 bool loggedEntry;
@@ -77,8 +73,16 @@ bool button(Rectangle r, const char* label) {
 }
 }
 
+void configureTestMenu(bool value) {
+    enabled = value;
+}
+
+bool testMenuEnabled() {
+    return enabled;
+}
+
 bool testMenuGameTick(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
-    if (!enabled() || !ctx || ctx->pc != 0x13ff00u) return false;
+    if (!testMenuEnabled() || !ctx || ctx->pc != 0x13ff00u) return false;
     Snapshot snap;
     read(rdram, 0x3aa100, snap.gameplay.data(), snap.gameplay.size());
     read(rdram, 0x3b0c54, snap.embedded.data(), snap.embedded.size());
@@ -113,7 +117,7 @@ bool testMenuGameTick(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
 }
 
 void testMenuDrawOverlay() {
-    if (!enabled() || !IsWindowReady()) return;
+    if (!testMenuEnabled() || !IsWindowReady()) return;
     static bool exitKeyDisabled;
     if (!exitKeyDisabled) {
         SetExitKey(KEY_NULL);

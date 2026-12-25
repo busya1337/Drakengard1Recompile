@@ -10,6 +10,7 @@
 #include <chrono>
 #include "pad_control_file.h"
 #include "direct_input.h"
+#include "test_menu.h"
 
 namespace {
 drakengard::ControlSettings controlSettings = drakengard::ControlSettings::defaults();
@@ -109,7 +110,7 @@ bool directMouseAllowed() {
     return !(legacy && legacy[0]=='1' && legacy[1]=='\0') &&
         !std::getenv("DRAKENGARD_PAD_CONTROL") &&
         !(hidden && std::strcmp(hidden,"1")==0) &&
-        !std::getenv("DRAKENGARD_TEST_MENU");
+        !drakengard::testMenuEnabled();
 }
 }
 void releaseDirectMouseCapture() {
@@ -121,7 +122,8 @@ void releaseDirectMouseCapture() {
 void pollDirectMouseCapture() {
     if (!IsWindowReady()) return;
     const bool active=directMouseAllowed() && IsWindowFocused() &&
-        !IsWindowState(FLAG_WINDOW_HIDDEN) && !IsWindowState(FLAG_WINDOW_MINIMIZED);
+        !IsWindowState(FLAG_WINDOW_HIDDEN) && !IsWindowState(FLAG_WINDOW_MINIMIZED) &&
+        drakengard::directInputCameraControlActive();
     if (!active) {
         releaseDirectMouseCapture();
         return;

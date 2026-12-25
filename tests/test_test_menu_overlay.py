@@ -16,7 +16,11 @@ class TestMenuOverlayTests(unittest.TestCase):
         self.assertIn("if(NOT matches EQUAL 1)", overlay)
         self.assertIn(call, overlay)
         self.assertIn("ctx->pc != 0x13ff00u", source)
-        self.assertIn("if (!enabled() || !ctx || ctx->pc != 0x13ff00u) return false;", source)
+        self.assertIn("if (!testMenuEnabled() || !ctx || ctx->pc != 0x13ff00u) return false;", source)
+        header = (ROOT / "native/runner/test_menu.h").read_text()
+        self.assertIn("void configureTestMenu(bool enabled);", header)
+        self.assertIn("bool testMenuEnabled();", header)
+        self.assertNotIn("DRAKENGARD_TEST_MENU", source)
 
 
 if __name__ == "__main__":
