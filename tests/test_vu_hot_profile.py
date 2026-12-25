@@ -73,7 +73,8 @@ int main(int argc, char**) {
             cpp = pathlib.Path(directory) / 'profile.cpp'
             exe = pathlib.Path(directory) / 'profile.exe'
             cpp.write_text(source, encoding='utf-8')
-            subprocess.run([compiler, '-std=c++20', str(cpp), '-o', str(exe)], check=True)
+            subprocess.run([compiler, '-std=c++20', '-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH',
+                            str(cpp), '-o', str(exe)], check=True)
             env = os.environ.copy()
             env.pop('DRAKENGARD_PROFILE', None)
             env.pop('DRAKENGARD_VU_DECODE_PROFILE', None)

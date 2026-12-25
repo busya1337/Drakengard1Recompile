@@ -27,7 +27,8 @@ def compiler():
                 src = pathlib.Path(tmp) / "probe.cpp"
                 exe = pathlib.Path(tmp) / ("probe.exe" if os.name == "nt" else "probe")
                 src.write_text(probe, encoding="utf-8")
-                result = subprocess.run([candidate, "-std=c++20", str(src), "-o", str(exe)],
+                result = subprocess.run([candidate, "-std=c++20", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
+                                         str(src), "-o", str(exe)],
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if result.returncode == 0:
                 return candidate
@@ -450,7 +451,8 @@ class GpuBridgeOwnershipTests(unittest.TestCase):
             cpp = tmp / "bridge.cpp"
             exe = tmp / "bridge.exe"
             cpp.write_text(HARNESS, encoding="utf-8")
-            subprocess.run([cxx, "-std=c++20", "-I", str(tmp), "-I", str(RUNNER),
+            subprocess.run([cxx, "-std=c++20", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
+                            "-I", str(tmp), "-I", str(RUNNER),
                             str(cpp), "-o", str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
 

@@ -146,7 +146,8 @@ int main() {
             cpp = pathlib.Path(tmp) / "profile.cpp"
             exe = pathlib.Path(tmp) / "profile.exe"
             cpp.write_text(harness, encoding="utf-8")
-            subprocess.run([compiler, "-std=c++20", str(cpp), "-o", str(exe)], check=True)
+            subprocess.run([compiler, "-std=c++20", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
+                            str(cpp), "-o", str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
 
     def test_synthetic_model(self):
@@ -157,7 +158,8 @@ int main() {
             cpp = pathlib.Path(tmp) / "ownership.cpp"
             exe = pathlib.Path(tmp) / "ownership.exe"
             cpp.write_text(HARNESS, encoding="utf-8")
-            subprocess.run([compiler, "-std=c++20", "-I", str(ROOT / "native/runner"),
+            subprocess.run([compiler, "-std=c++20", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
+                            "-I", str(ROOT / "native/runner"),
                             str(cpp), "-o", str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
 
