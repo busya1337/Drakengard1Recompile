@@ -206,29 +206,40 @@ function(drakengard_gpu_raster variable)
             if(NOT body MATCHES "m_clutDirtyPages")
                 string(REPLACE [=[    drakengard::gpuBridge.beforeClut(this, tex0, texclut);
     LoadClutUnlocked(tex0, texclut);
-    drakengard::gsSnapshotCache.onClutLoad(this, m_clut);]=] [=[    std::bitset<512> clutSourcePages;
-    const bool clutGpuRaster = drakengard::useGpuRaster();
+    drakengard::gsSnapshotCache.onClutLoad(this, m_clut);]=] [=[    const bool clutGpuRaster = drakengard::useGpuRaster();
     const bool clutCacheEligible = clutGpuRaster &&
         !drakengard::gsFrameReplayCapture.active() && !drakengard::GsTextureSnapshotScope::active &&
         !drakengard::gsFragmentProbe && !drakengard::caimVifTrace.capturesCurrentGifDraw() &&
         !drakengard::gsMetricPath();
-    const bool clutSourceChanged = drakengard::gpuBridge.beforeClut(
-        this, tex0, texclut, clutGpuRaster ? &clutSourcePages : nullptr);
     const std::array<uint32_t, 9> clutKey{tex0.psm, tex0.cpsm, tex0.csm, tex0.csa, tex0.cbp,
                                           tex0.cld, texclut.cbw, texclut.cou, texclut.cov};
+    std::bitset<512> clutSourcePages;
+    if (clutGpuRaster)
+        clutSourcePages = drakengard::gpuBridge.clutSourcePages(
+            tex0.csm, tex0.cbp, tex0.cpsm, texclut.cou, texclut.cov, texclut.cbw);
     m_clutPaletteLoadKey = clutKey;
-    const bool clutCacheHit = clutCacheEligible && !clutSourceChanged && m_clutCacheValid &&
-        m_clutCacheKey == clutKey &&
-        m_clutCacheGpuGeneration == drakengard::gpuBridge.publishGeneration() &&
-        (m_clutDirtyPages & clutSourcePages).none();
+    bool clutCacheHit = clutCacheEligible && m_clutCacheValid &&
+        m_clutCacheKey == clutKey && m_clutCacheSourcePages == clutSourcePages &&
+        (m_clutDirtyPages & clutSourcePages).none() &&
+        drakengard::gpuBridge.clutSourceCacheClean(this, m_clutCacheSourcePages,
+                                                    m_clutCacheGpuGeneration);
     if (!clutCacheHit) {
-        LoadClutUnlocked(tex0, texclut);
-        m_clutDirtyPages &= ~clutSourcePages;
-        if (clutCacheEligible) {
-            m_clutCacheKey = clutKey;
-            m_clutCacheGpuGeneration = drakengard::gpuBridge.publishGeneration();
-            m_clutCacheValid = true;
-        } else m_clutCacheValid = false;
+        const bool clutSourceChanged = drakengard::gpuBridge.beforeClut(
+            this, tex0, texclut, clutGpuRaster ? &clutSourcePages : nullptr);
+        clutCacheHit = clutCacheEligible && !clutSourceChanged && m_clutCacheValid &&
+            m_clutCacheKey == clutKey && m_clutCacheSourcePages == clutSourcePages &&
+            m_clutCacheGpuGeneration == drakengard::gpuBridge.publishGeneration() &&
+            (m_clutDirtyPages & clutSourcePages).none();
+        if (!clutCacheHit) {
+            LoadClutUnlocked(tex0, texclut);
+            m_clutDirtyPages &= ~clutSourcePages;
+            if (clutCacheEligible) {
+                m_clutCacheKey = clutKey;
+                m_clutCacheSourcePages = clutSourcePages;
+                m_clutCacheGpuGeneration = drakengard::gpuBridge.publishGeneration();
+                m_clutCacheValid = true;
+            } else m_clutCacheValid = false;
+        }
     }
     static const bool clutProfile = [] {
         const char* value = std::getenv("DRAKENGARD_GS_CLUT_PROFILE");

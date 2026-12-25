@@ -649,6 +649,12 @@ drakengard_replace_pinned(frontend_source
     "void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)\n{"
     "void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::WriteUnlocked);\n    drakengard::GsFeNoteUnlocked(regAddr);"
     "GS frontend writeRegisterUnlocked timer and register count")
+# TEX0/TEX2 with cld 0/6/7 are no-ops in GSCpuBackend::LoadClut; skip the FIFO
+# submit and GPU publish they would otherwise cost on every rewrite.
+drakengard_replace_pinned(frontend_source
+    "        m_backend->LoadClut(t, m_texclut);"
+    "        if (t.cld != 0u && t.cld != 6u && t.cld != 7u) m_backend->LoadClut(t, m_texclut);"
+    "GS frontend TEX0/TEX2 no-op CLUT load skip")
 drakengard_replace_pinned(frontend_source
     "void GS::vertexKick(bool drawing)\n{"
     "void GS::vertexKick(bool drawing)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::VertexKick);"
@@ -763,6 +769,7 @@ drakengard_replace_pinned(frontend_source
     "GS reglist GIF bounds")
 # Valid packed tags skip per-entry bounds checks; malformed tags retain the
 # original per-entry truncation behavior, including writes before truncation.
+# A+D (descriptor 0xE) dominates complete tags; bypass its packed-register switch.
 drakengard_replace_pinned(frontend_source
     [=[            for (uint32_t loop = 0; loop < nloop; ++loop)
             {
@@ -788,7 +795,14 @@ drakengard_replace_pinned(frontend_source
                         uint64_t hi = loadLE64(data + offset + 8);
                         offset += 16;
                         drakengard::gsCurrentGifDataOffset=offset-16u;
-                        writeRegisterPacked(regs[r], lo, hi);
+                        if (regs[r] == 0x0Eu)
+                        {
+                            const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::WritePacked);
+                            drakengard::GsFeNotePacked(regs[r]);
+                            writeRegisterUnlocked(static_cast<uint8_t>(hi), lo);
+                        }
+                        else
+                            writeRegisterPacked(regs[r], lo, hi);
                     }
                 }
             }
@@ -877,7 +891,7 @@ target_sources(ps2_runtime PRIVATE "${frontend_file}")
 file(READ "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp" arbiter_source)
 drakengard_replace_pinned(arbiter_source
     "void GifArbiter::submit(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool path2DirectHl)\n{"
-    "void GifArbiter::submit(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool path2DirectHl)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::ArbiterSubmit);\n    if (data && sizeBytes >= 16u && m_processFn && pathId == GifPathId::Path1 && !path2DirectHl && m_queue.empty() &&\n        !drakengard::gsPath1CaptureNeedsCopiedIdentity() &&\n        !drakengard::caimVifTrace.needsGifRelay(unsigned(pathId), data, sizeBytes)) {\n        drakengard::GsGifPacketScope packetScope(1u, data, sizeBytes);\n        drakengard::CaimGifConsumerScope caimPacket(data, sizeBytes);\n        { const drakengard::GsFeTimeScope feProcess(drakengard::GsFeCat::GifProcess); m_processFn(data, sizeBytes); }\n        return;\n    }"
+    "void GifArbiter::submit(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool path2DirectHl)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::ArbiterSubmit);\n    if (data && sizeBytes >= 16u && m_processFn && ((pathId == GifPathId::Path1 && !path2DirectHl) || pathId == GifPathId::Path2) && m_queue.empty() &&\n        !drakengard::gsPath1CaptureNeedsCopiedIdentity() &&\n        !drakengard::caimVifTrace.needsGifRelay(unsigned(pathId), data, sizeBytes)) {\n        drakengard::GsGifPacketScope packetScope(unsigned(pathId), data, sizeBytes);\n        drakengard::CaimGifConsumerScope caimPacket(data, sizeBytes);\n        { const drakengard::GsFeTimeScope feProcess(drakengard::GsFeCat::GifProcess); m_processFn(data, sizeBytes); }\n        return;\n    }"
     "GIF arbiter submit timer")
 drakengard_replace_pinned(arbiter_source
     "            m_processFn(pkt.data.data(), static_cast<uint32_t>(pkt.data.size()));"

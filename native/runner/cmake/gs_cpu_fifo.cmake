@@ -19,6 +19,7 @@ function(drakengard_fifo_declaration variable header)
     mutable uint64_t m_confirmedTinyTicket{};
     bool m_tinyExpectingImage{};
     std::bitset<512> m_clutDirtyPages;
+    std::bitset<512> m_clutCacheSourcePages;
     std::array<uint32_t, 9> m_clutCacheKey{};
     uint64_t m_clutCacheGpuGeneration{};
     bool m_clutCacheValid{};

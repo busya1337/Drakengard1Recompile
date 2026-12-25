@@ -147,6 +147,17 @@ struct GpuBridge {
         all.set();
         publishPages(all);
     }
+    bool clutSourceCacheClean(const void* backend, const std::bitset<512>& pages,
+                              uint64_t expectedGeneration) {
+        std::lock_guard lock(queue);
+        if (gpu_detail::ownershipProfileEnabled()) return false;
+        if (owner.load(std::memory_order_relaxed) == backend) {
+            if ((gpu_detail::pendingWriteFootprint.bits & pages).any()) return false;
+            auto* device = gpu_detail::gpuDeviceIfCreated();
+            if (device && (device->gpuNewer & pages).any()) return false;
+        }
+        return publishGeneration() == expectedGeneration;
+    }
 
     // Shutdown joins the FIFO first. Avoid dereferencing guest memory if a
     // worker failed or the runtime has already begun releasing its backing.
@@ -340,34 +351,40 @@ struct GpuBridge {
         const bool activeOwner = owner.load(std::memory_order_acquire) == backend;
         const bool profileEnabled = gpu_detail::ownershipProfileEnabled();
         if (!activeOwner && !profileEnabled && !sourcePages) return false;
-        gpu_detail::Footprint source;
-        if (tex.csm == 0)
-            source.rectangle(tex.cbp, 1, tex.cpsm, 0, 0, 15, 15);
-        else {
-            const uint32_t x = uint32_t(clut.cou) << 4;
-            const uint32_t y = uint32_t(clut.cov);
-            // Cover all 256 entries, including the 16-entry indexed case.
-            source.rectangle(tex.cbp, std::max(uint32_t(clut.cbw), 1u), tex.cpsm,
-                             x, y, x + 255u, y);
-        }
-        if (sourcePages) *sourcePages = source.bits;
+        const auto pages = clutSourcePages(tex.csm, tex.cbp, tex.cpsm,
+                                           clut.cou, clut.cov, clut.cbw);
+        if (sourcePages) *sourcePages = pages;
         if (!activeOwner && !profileEnabled) return false;
         std::lock_guard lock(queue);
         if (owner.load(std::memory_order_relaxed) != backend &&
             (!gpu_detail::ownershipProfileEnabled() || profileOwner != backend)) return false;
         bool changed = false;
         if (owner.load(std::memory_order_relaxed) == backend &&
-            (source.bits & gpu_detail::pendingWriteFootprint.bits).any()) {
+            (pages & gpu_detail::pendingWriteFootprint.bits).any()) {
             flushPending();
             changed = true;
         }
         const auto generationBeforePublish = publishGeneration();
         if (owner.load(std::memory_order_relaxed) == backend)
-            publishPages(source.bits);
+            publishPages(pages);
         changed = changed || publishGeneration() != generationBeforePublish;
         if (gpu_detail::ownershipProfileEnabled() && profileOwner == backend)
-            gpu_detail::ownershipProfile.cpuAccess(source.bits,false);
+            gpu_detail::ownershipProfile.cpuAccess(pages,false);
         return changed;
+    }
+    std::bitset<512> clutSourcePages(uint32_t csm, uint32_t cbp, uint32_t cpsm,
+                                     uint32_t cou, uint32_t cov, uint32_t cbw) const {
+        gpu_detail::Footprint source;
+        if (csm == 0)
+            source.rectangle(cbp, 1, cpsm, 0, 0, 15, 15);
+        else {
+            const uint32_t x = cou << 4;
+            const uint32_t y = cov;
+            // Cover all 256 entries, including the 16-entry indexed case.
+            source.rectangle(cbp, std::max(cbw, 1u), cpsm,
+                             x, y, x + 255u, y);
+        }
+        return source.bits;
     }
     // Host uploads can pass queued commands when they do not overlap pending writes.
     void beforeUpload(const void* backend, uint32_t base, uint32_t bw, uint32_t psm,
