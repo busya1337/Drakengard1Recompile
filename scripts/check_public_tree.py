@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 ROOT_FILES = {"README.md", "LICENSE", "AGENTS.md", "PROJECT_MAP.md", "ROADMAP.md",
-              ".gitignore", ".gitattributes"}
+              ".gitignore", ".gitattributes", "TEAM.md"}
 EXACT_SOURCE_FILES = {".agents/skills/graphify/SKILL.md"}
 EXACT_CONFIG_FILES = {"config/profile.json", "config/Drakengard.ini"}
 EXACT_NATIVE_FILES = {"native/config/DefaultConfigText.h.in"}
