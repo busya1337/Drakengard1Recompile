@@ -9,6 +9,18 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     if(begin LESS 0 OR end LESS begin)
         message(FATAL_ERROR "Pinned micro VU writeback boundaries changed")
     endif()
+    drakengard_replace_pinned(source
+        "uint32_t VU1Interpreter::calculateFmacProductSticky(uint8_t dest) const\n{\n"
+        "uint32_t VU1Interpreter::calculateFmacProductSticky(uint8_t dest) const\n{\n    if (dest == 0u)\n        return 0u;\n"
+        "micro VU empty FMAC sticky destination")
+    drakengard_replace_pinned(source
+        "void VU1Interpreter::applyFmacDest(float *dst, float *result, uint8_t dest)\n{\n"
+        "void VU1Interpreter::applyFmacDest(float *dst, float *result, uint8_t dest)\n{\n    if (dest == 0u)\n        return;\n"
+        "micro VU empty FMAC destination")
+    drakengard_replace_pinned(source
+        "void VU1Interpreter::applyFmacDestAcc(float *result, uint8_t dest)\n{\n"
+        "void VU1Interpreter::applyFmacDestAcc(float *result, uint8_t dest)\n{\n    if (dest == 0u)\n        return;\n"
+        "micro VU empty FMAC ACC destination")
     math(EXPR length "${end}-${begin}")
     string(SUBSTRING "${source}" ${begin} ${length} body)
     string(SHA256 digest "${body}")
@@ -758,16 +770,12 @@ function(drakengard_adapt_vu_pipeline_masks variable)
 {
     const drakengard::VuHotScope hot(drakengard::VuHotPhase::Ready, m_unit == Unit::VU1);
     uint64_t ready = m_cycle;
-    const InstructionUsage *usages[2] = {
-        &decoded.upperUsage,
-        &decoded.lowerUsage};
-    for (const InstructionUsage *usage : usages)
-    {
-        if (!usage)
-            continue;
-        for (uint32_t index = 0; index < usage->vfReadCount; ++index)
+    const auto processUsage = [&](const InstructionUsage &usage) {
+        if ((usage.vfReadCount | usage.viRead | usage.accRead) == 0u)
+            return;
+        for (uint32_t index = 0; index < usage.vfReadCount; ++index)
         {
-            const VfAccess &access = usage->vfRead[index];
+            const VfAccess &access = usage.vfRead[index];
             if (access.lanes == 0xFu)
                 ready = std::max(ready, m_vfRegReady[access.reg]);
             else if (access.lanes != 0u)
@@ -777,20 +785,19 @@ function(drakengard_adapt_vu_pipeline_masks variable)
                         ready = std::max(ready, m_vfReady[access.reg][component]);
             }
         }
-        for (uint32_t reg = 1; reg < m_viReady.size(); ++reg)
-        {
-            if ((usage->viRead & (1u << reg)) != 0u)
-                ready = std::max(ready, m_viReady[reg]);
-        }
-        if (usage->accRead == 0xFu)
+        for (uint32_t reads = usage.viRead & 0xfffeu; reads != 0u; reads &= reads - 1u)
+            ready = std::max(ready, m_viReady[std::countr_zero(reads)]);
+        if (usage.accRead == 0xFu)
             ready = std::max(ready, m_accRegReady);
-        else if (usage->accRead != 0u)
+        else if (usage.accRead != 0u)
         {
             for (uint32_t component = 0; component < 4u; ++component)
-                if ((usage->accRead & laneForComponent(component)) != 0u)
+                if ((usage.accRead & laneForComponent(component)) != 0u)
                     ready = std::max(ready, m_accReady[component]);
         }
-    }
+    };
+    processUsage(decoded.upperUsage);
+    processUsage(decoded.lowerUsage);
 
     if (decoded.lowerUsage.pipeline == PipelineFdiv && m_fdiv.valid)
         ready = std::max(ready, m_fdiv.readyCycle);
@@ -862,24 +869,19 @@ function(drakengard_adapt_vu_decode_profile variable)
     for (uint32_t i = 0; i < pairCount; ++i)
         m_decodedCodeCache[i] = decodeInstructionPair(vuCode, i * 8u);]=]
         [=[    const uint32_t pairCount = std::min<uint32_t>(codeSize / 8u, kMaxDecodedPairs);
+    const bool comparable = m_decodedCodeCacheValid && m_cachedVuCode == vuCode &&
+        m_cachedMemory == memory && m_cachedCodeSize == codeSize;
     drakengard::VuDecodeRebuildScope profile(m_unit == Unit::VU1 && drakengard::vuDecodeProfiling(), pairCount);
-    if (profile.enabled)
+    if (profile.enabled && !comparable)
+        profile.cold = pairCount;
+    for (uint32_t i = 0; i < pairCount; ++i)
     {
-        const bool comparable = m_decodedCodeCacheValid && m_cachedVuCode == vuCode &&
-            m_cachedMemory == memory && m_cachedCodeSize == codeSize;
-        if (!comparable) profile.cold = pairCount;
-        for (uint32_t i = 0; i < pairCount; ++i)
-        {
-            if (comparable && drakengard::vuPairChanged(vuCode + i * 8u,
-                    m_decodedCodeCache[i].lower, m_decodedCodeCache[i].upper))
-                ++profile.changed;
-            m_decodedCodeCache[i] = decodeInstructionPair(vuCode, i * 8u);
-        }
-    }
-    else
-    {
-        for (uint32_t i = 0; i < pairCount; ++i)
-            m_decodedCodeCache[i] = decodeInstructionPair(vuCode, i * 8u);
+        if (comparable && !drakengard::vuPairChanged(vuCode + i * 8u,
+                m_decodedCodeCache[i].lower, m_decodedCodeCache[i].upper))
+            continue;
+        if (profile.enabled && comparable)
+            ++profile.changed;
+        m_decodedCodeCache[i] = decodeInstructionPair(vuCode, i * 8u);
     }]=] "VU1 decode rebuild profiling")
     set(${variable} "#include \"vu_decode_profile.h\"\n${source}" PARENT_SCOPE)
 endfunction()
