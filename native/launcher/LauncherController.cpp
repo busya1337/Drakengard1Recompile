@@ -1,4 +1,5 @@
 #include "LauncherController.h"
+#include "saves/SaveDataParser.h"
 #include "Logging.h"
 #include <QDir>
 #include <QDirIterator>
@@ -144,7 +145,7 @@ LauncherController::LauncherController(QString gameDir, ExpectedHashes hashes, Q
         logEvent(QString("Game finished exitCode=%1 crashed=%2").arg(code).arg(state == QProcess::CrashExit));
         launching=false; launchAfter=false; pad.setEnabled(true);
         status = state == QProcess::CrashExit ? QString("Игра завершилась с ошибкой (код %1)").arg(code) : QString("Игра завершена. Код выхода: %1").arg(code);
-        emit statusChanged(); emit gameRunningChanged(); emit savesChanged(); emit gameFinished(code, state == QProcess::CrashExit);
+        emit statusChanged(); emit gameRunningChanged(); refreshSaves(); emit gameFinished(code, state == QProcess::CrashExit);
     });
     connect(&game, &Launcher::errorOccurred, this, [this](const QString& e) { finishLaunchError(e); });
     connect(&pad, &drakengard::GamepadInput::statusChanged, this, &LauncherController::gamepadStatusChanged);
@@ -911,6 +912,23 @@ void LauncherController::refreshSaves() {
     cardIsValid = check.ok;
     cardErrorText = check.error;
     cardIsLocked = SavesManager::isCardInUse(activeCard);
+    savePlayTimeText.clear();
+    savePlayTimeSecondsValue = 0;
+    const auto data = SaveDataParser::parseSavesDirectory(QDir(dir).filePath("saves"));
+    if (data.valid) {
+        const quint32 seconds = data.playTimeSeconds;
+        savePlayTimeSecondsValue = seconds;
+        savePlayTimeText = QStringLiteral("%1:%2:%3")
+            .arg(seconds / 3600)
+            .arg(seconds % 3600 / 60, 2, 10, QChar('0'))
+            .arg(seconds % 60, 2, 10, QChar('0'));
+        saveDataMessageText.clear();
+    } else if (data.found) {
+        saveDataMessageText = QStringLiteral("сохранение повреждено");
+    } else {
+        saveDataMessageText = data.error.isEmpty()
+            ? QStringLiteral("сохранение не найдено") : data.error;
+    }
     if (!QFileInfo::exists(activeCard)) cardInfoText = QStringLiteral("Карта не найдена");
     else if (check.ok) {
         const QFileInfo info(activeCard);

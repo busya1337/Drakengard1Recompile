@@ -1,4 +1,5 @@
 #include "LauncherController.h"
+#include "../saves/tests/save_fixture.h"
 #include <QtTest>
 #include <QCryptographicHash>
 #include <QDir>
@@ -799,6 +800,59 @@ private slots:
         QCOMPARE(hash(exportDir+"/nested/"+files.first()),hash(importFolder+"/folder-card.ps2"));
         QVERIFY2(qmlProblems.isEmpty(),qPrintable(qmlProblems.join("\n")));
         engine.rootObjects().clear();
+    }
+    void homeShowsParsedSavePlayTime() {
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(launcher_test::writeTestSlotFile(f.root + "/saves/slot01.dat",
+                                                 launcher_test::testGameSaveBlob()));
+        QVERIFY(launcher_test::writeTestSlotFile(f.root + "/saves/slot02.dat",
+                                                 launcher_test::testGameSaveBlobLonger()));
+        QByteArray corrupt = launcher_test::testGameSaveBlob();
+        corrupt[0x30] = static_cast<char>(corrupt[0x30] ^ 1);
+        QVERIFY(launcher_test::writeTestSlotFile(f.root + "/saves/slot03.dat", corrupt));
+        QVERIFY(f.install(f.iso, {}, {}));
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QCOMPARE(controller.savePlayTime(), QString("2:02:05"));
+        QCOMPARE(controller.savePlayTimeSeconds(), 7325u);
+        QVERIFY(controller.saveDataMessage().isEmpty());
+        QQmlApplicationEngine engine;
+        qmlProblems.clear();
+        auto* root = loadUi(engine, controller);
+        QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
+        auto* value = root->findChild<QObject*>("homePlayTimeValue");
+        QVERIFY(value);
+        QCOMPARE(value->property("text").toString(), QString("2:02:05"));
+        engine.rootObjects().clear();
+        QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
+    }
+    void homeReportsCorruptAndMissingSaves() {
+        for (bool corrupt : {true, false}) {
+            Fixture f;
+            QVERIFY(f.create());
+            QByteArray blob = corrupt ? launcher_test::testGameSaveBlob() : QByteArray();
+            if (corrupt) blob[0x30] = static_cast<char>(blob[0x30] ^ 1);
+            if (corrupt)
+                QVERIFY(launcher_test::writeTestSlotFile(f.root + "/saves/slot01.dat", blob));
+            QVERIFY(f.install(f.iso, {}, {}));
+            launcher::LauncherController controller(f.root, f.expected);
+            QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+            QVERIFY(controller.savePlayTime().isEmpty());
+            QCOMPARE(controller.savePlayTimeSeconds(), 0u);
+            const QString message = corrupt ? QStringLiteral("сохранение повреждено")
+                                            : QStringLiteral("сохранение не найдено");
+            QCOMPARE(controller.saveDataMessage(), message);
+            QQmlApplicationEngine engine;
+            qmlProblems.clear();
+            auto* root = loadUi(engine, controller);
+            QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
+            auto* value = root->findChild<QObject*>("homePlayTimeValue");
+            QVERIFY(value);
+            QVERIFY(value->property("text").toString().contains(message));
+            engine.rootObjects().clear();
+            QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
+        }
     }
     void saveCardLeaseRejectsControllerMutations() {
 #if defined(Q_OS_WIN)

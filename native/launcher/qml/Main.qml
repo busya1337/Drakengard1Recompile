@@ -505,7 +505,14 @@ ApplicationWindow {
                                     ColumnLayout {
                                         anchors.fill: parent; anchors.margins: 10; spacing: 3
                                         Text { text: "Время в игре"; color: "#e0c47e"; font.pixelSize: 14 }
-                                        Text { text: "— · учёт пока не реализован"; color: "#d8cfc0"; font.pixelSize: 12; wrapMode: Text.WordWrap }
+                                        Text {
+                                            objectName: "homePlayTimeValue"
+                                            text: controller.savePlayTime.length > 0 ? controller.savePlayTime
+                                                : "— · " + (controller.saveDataMessage.length > 0
+                                                    ? controller.saveDataMessage : "сохранение не найдено")
+                                            color: "#d8cfc0"; font.pixelSize: 12; wrapMode: Text.WordWrap
+                                            Layout.fillWidth: true
+                                        }
                                     }
                                 }
                                 GPanel {

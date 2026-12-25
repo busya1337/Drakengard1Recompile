@@ -69,6 +69,9 @@ class LauncherController : public QObject {
     Q_PROPERTY(QString savesError READ savesError NOTIFY savesChanged)
     Q_PROPERTY(QString savesMessage READ savesMessage NOTIFY savesChanged)
     Q_PROPERTY(QString savesFolderPath READ savesFolderPath NOTIFY savesChanged)
+    Q_PROPERTY(QString savePlayTime READ savePlayTime NOTIFY savesChanged)
+    Q_PROPERTY(quint32 savePlayTimeSeconds READ savePlayTimeSeconds NOTIFY savesChanged)
+    Q_PROPERTY(QString saveDataMessage READ saveDataMessage NOTIFY savesChanged)
 public:
     explicit LauncherController(QString gameDir, ExpectedHashes expected = defaultExpectedHashes(), QObject* parent = nullptr);
     QString gameDir() const { return dir; }
@@ -123,6 +126,9 @@ public:
     QString savesError() const { return savesErrorText; }
     QString savesMessage() const { return savesMessageText; }
     QString savesFolderPath() const { return savesFolder; }
+    QString savePlayTime() const { return savePlayTimeText; }
+    quint32 savePlayTimeSeconds() const { return savePlayTimeSecondsValue; }
+    QString saveDataMessage() const { return saveDataMessageText; }
     Q_INVOKABLE void setIsoPath(const QString& path);
     Q_INVOKABLE void verifyNow();
     Q_INVOKABLE bool saveConfig();
@@ -237,6 +243,8 @@ private:
     bool pickerOpen = false;
     QString pickerMode;
     QString activeCard, cardInfoText, cardErrorText, savesErrorText, savesMessageText, savesFolder;
+    QString savePlayTimeText, saveDataMessageText;
+    quint32 savePlayTimeSecondsValue = 0;
     bool cardIsValid = false, cardIsLocked = false;
     QVariantList backupRows;
     QStringList backupWarningRows;

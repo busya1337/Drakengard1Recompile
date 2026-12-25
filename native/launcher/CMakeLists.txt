@@ -14,6 +14,9 @@ add_executable(saves_test saves/tests/saves_test.cpp)
 set_target_properties(saves_test PROPERTIES AUTOMOC ON)
 target_link_libraries(saves_test PRIVATE drakengard_saves Qt6::Test)
 add_test(NAME saves_test COMMAND saves_test)
+add_executable(save_parser_test saves/tests/save_parser_test.cpp)
+target_link_libraries(save_parser_test PRIVATE drakengard_saves Qt6::Test)
+add_test(NAME save_parser_test COMMAND save_parser_test)
 
 set(DRAKENGARD_PROFILE_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/../../config/profile.json" CACHE FILEPATH
     "Reviewed public launcher profile manifest")
