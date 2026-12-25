@@ -250,11 +250,34 @@ SaveGameData SaveDataParser::parseGameSave(const QByteArray& blob)
         const QByteArray plain=Blowfish(key).decrypt(encrypted);
         if(u64(plain,0)!=kMagic) { result.error=QStringLiteral("Не удалось расшифровать сохранение"); return result; }
         result.valid=true; result.playTimeSeconds=u32(plain,0x10);
+        result.storyGroup=u32(plain,0x34); result.storySlot=u32(plain,0x38);
+        result.characterExp=u32(plain,0x4ac); result.characterLevel=u32(plain,0x4b0);
+        result.dragonExp=u32(plain,0x4b4); result.dragonLevel=u32(plain,0x4b8);
+        result.weaponCount=static_cast<quint8>(plain.at(0xd6));
         const quint32 fractionBits=u32(plain,0x2c);
         float fraction; std::memcpy(&fraction,&fractionBits,sizeof(fraction));
         if(std::isfinite(fraction)) result.playTimeFraction=fraction;
     } catch(...) { result.error=QStringLiteral("Не удалось расшифровать сохранение"); }
     return result;
+}
+
+bool SaveDataParser::validateSystemSave(const QByteArray& blob, QString* error)
+{
+    auto fail = [error](const QString& message) {
+        if (error) *error = message;
+        return false;
+    };
+    if (blob.size() != 0x80)
+        return fail(QStringLiteral("Размер системного сохранения должен быть 128 байт"));
+    if (u64(blob, 0) != kMagic)
+        return fail(QStringLiteral("Неверная сигнатура системного сохранения"));
+    if (QCryptographicHash::hash(blob.mid(0x20, 0x58), QCryptographicHash::Md5) != blob.mid(0x10, 16))
+        return fail(QStringLiteral("Контрольная сумма системного сохранения не совпадает"));
+    const QByteArray plain = Blowfish(blob.mid(0x20, 8)).decrypt(blob.mid(0x28, 0x50));
+    if (u64(plain, 0) != kMagic)
+        return fail(QStringLiteral("Не удалось расшифровать системное сохранение"));
+    if (error) error->clear();
+    return true;
 }
 
 SaveGameData SaveDataParser::parseSlotFile(const QString& path)

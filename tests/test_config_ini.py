@@ -13,6 +13,14 @@ TEMPLATE = (Path(__file__).resolve().parents[1] / "config/Drakengard.ini").read_
 
 
 class IniDuplicateSectionTests(unittest.TestCase):
+    def test_active_slot_validation(self):
+        Ini(TEMPLATE).validate()
+        for slot in ("1", "2", "10", "999", "2147483647"):
+            Ini(TEMPLATE.replace("active_slot=1", f"active_slot={slot}")).validate()
+        for slot in ("0", "-1", "2147483648", "garbage"):
+            with self.assertRaisesRegex(ValueError, "invalid Saves/active_slot"):
+                Ini(TEMPLATE.replace("active_slot=1", f"active_slot={slot}")).validate()
+
     def test_get_set_and_validate_across_duplicate_sections(self):
         ini = Ini(TEMPLATE + "\n[Audio]\nvolume=17\n[Audio]\nlast_volume=42\n")
         self.assertEqual(ini.get("Audio", "volume"), "17")

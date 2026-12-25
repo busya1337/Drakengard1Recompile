@@ -11,7 +11,7 @@ This source fork of [k1gs/Drakengard1Recompile](https://github.com/k1gs/Drakenga
 | Presentation | Title screen and Chapter 3 save loading observed in earlier tests | Mission transition, visual accuracy and sustained execution |
 | Graphics | Experimental OpenGL compute backend processes GS commands; raylib handles presentation | GS memory synchronization, textures, depth, blending, video and HUD |
 | Audio and input | Host audio and controller paths are implemented | Continuous audio and broader in-game input verification |
-| Saves | A copied card has loaded successfully | New save and subsequent reload on an isolated copy |
+| Saves | Native slot loading observed | New save and subsequent reload on an isolated copy |
 | Launcher | Stages 1–3: standalone Qt 6 launcher, shared controls, sound, Big Picture and save management | Real Windows build/launch, Qt Quick rendering, physical gamepad and real save/gameplay behavior |
 | Checks | 214 Python tests; launcher CTest suite | Full runtime and visual validation remain ongoing |
 
@@ -31,15 +31,15 @@ ctest --test-dir build/launcher -C Release --output-on-failure
 
 The executable is normally `build/launcher/bin/DrakengardLauncher`; multi-config generators add a configuration directory, for example `build/launcher/bin/Release/DrakengardLauncher.exe`. On Windows it uses the GUI subsystem.
 
-The shared `config/Drakengard.ini` `[Firmware]` section contains only `boot_elf=data/boot.elf` and `iso=...`. Versioned controller profiles live in `[Input]`/`[Input.profile.*]`, volume and mute state in `[Audio]`, live scale in `[Graphics]`, window size in `[Launcher]`, and the selected card in `[Saves]`. Launcher, runner, packaging and setup preserve other sections on update and validate the final config. C++ and Python readers align on strict INI syntax and duplicate rejection.
+The shared `config/Drakengard.ini` `[Firmware]` section contains only `boot_elf=data/boot.elf` and `iso=...`. Versioned controller profiles live in `[Input]`/`[Input.profile.*]`, volume and mute state in `[Audio]`, live scale in `[Graphics]`, window size in `[Launcher]`, and the active native save slot in `[Saves] active_slot` (a positive slot number, default 1). Launcher, runner, packaging and setup preserve other sections on update and validate the final config. C++ and Python readers align on strict INI syntax and duplicate rejection.
 
 Controls use the dependency-free shared `native/controls/` mapper in both launcher and runner. `config/Drakengard.ini` stores versioned named profiles, a selected device, key/gamepad bindings, axis directions, deadzones, sensitivity and inversion. Invalid values fall back safely; conflicts prevent saving. The launcher can create/reset profiles, select devices and capture inputs, with atomic saves and protection against unreadable or externally changed files. The runner merges keyboard and gamepad input, handles device disconnect/reconnect, and retains arrow polling. Keyboard and gamepad capture behavior is tested; real gameplay input is not verified.
 
 `[Audio] volume` is the game-volume setting (0–100, default 5); mute stores the previous nonzero value in `last_volume`. It never changes system volume. Sound controls are unavailable while the game is active. Big Picture toggles fullscreen with Start/F11 and restores the previous `[Launcher]` window dimensions when leaving it.
 
-Save management handles raw 8,650,752-byte PS2 cards, accepts formatted cards or erased all-`0xFF` blanks, and can create a blank card for the game to format. It supports card selection, import/export, manual backups, restore and delete. Backups are hash-deduplicated, manual backups are retained, and automatic backups are capped at ten. Operations use locks, atomic writes and safety backups; cards in use are protected. A valid selected card is automatically backed up before launch, and backup failure aborts launch. The selected card is passed to the runner through `DRAKENGARD_MEMORY_CARD`. Folder import supports raw `.ps2`/`.mcd` images, not PCSX2 folder-memory-card layouts.
+Save management uses native `saves/slotNN.dat` files plus `system.dat`. There may be any positive number of slots; `[Saves] active_slot` selects the current slot, which may have no file yet. The launcher lists existing slots, shows a non-creating placeholder for a missing active slot, and shows its chapter/verse, character and dragon levels, and weapon count when valid. Import into a missing active slot goes directly there; when it already exists, the launcher asks whether to replace it or import into the next new slot. New-slot imports never overwrite a file that appears during the prompt. No other empty slots are created. Export is available for an existing valid slot. The runner receives `DRAKENGARD_NATIVE_SAVE_DIR` and `DRAKENGARD_SAVE_SLOT`; active-slot leases prevent concurrent use.
 
-The home screen scans native `saves/slot*.dat` files (not the raw PS2 card) and displays the largest valid play time after MD5 verification and Blowfish-ECB decryption. Missing or corrupt slot files are reported; `system.dat` is not used for play time.
+The home screen displays the largest valid play time across native slots after MD5 verification and Blowfish-ECB decryption. On first launch, absent saves are shown as “сохранений пока нет”; corrupt saves are reported separately. `system.dat` is not used for play time.
 
 Launcher CTest and the Python suite use synthetic fixtures/stubs; real save formatting and reload, gameplay input/runtime, Windows-native runtime, physical gamepads and Qt Quick GPU rendering remain unverified. The full Linux runner build (`cmake --build build/linux/native --target ps2EntryRunner`) succeeded; a real-game runtime check was skipped.
 
@@ -94,7 +94,7 @@ The local package lives in `out/Drakengard`. Keep it private. Launch `Drakengard
 
 Press Enter during the intro and again at the title screen. The game stream starts at 5% volume. Set `[Audio] volume` to an integer from 0 to 100 before launch. Zero and automated controller tests keep the audio device closed. Audio may break up when the guest runs slowly.
 
-Controls include Enter for Start, WASD for movement, arrows for the D-pad and X/Z/C/V for Cross/Square/Circle/Triangle. Use a copy of an 8 MiB raw PS2 card (8,650,752 bytes including spare data) in `saves/Slot1.ps2` beside the executable. Keep backups and do not rely on this build for save progress. Never run two processes with the same writable card.
+Controls include Enter for Start, WASD for movement, arrows for the D-pad and X/Z/C/V for Cross/Square/Circle/Triangle. Native slot files live in `saves/slotNN.dat`; import a `.ps2` image from the launcher or keep a separate copy of your saves. Never run two processes with the same writable slot.
 
 ## Graphics and measurement
 

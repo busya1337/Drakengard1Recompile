@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cwctype>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <sstream>
 
@@ -85,6 +86,7 @@ bool parseText(std::string_view text, DrakengardConfig* out, std::string* err) {
     c.windowHeight=readRange("Launcher","window_height",800,1,100000);
     c.activeCard=i.get("Saves","active_card","saves/Slot1.ps2");
     if (!safePath(c.activeCard)) c.activeCard="saves/Slot1.ps2";
+    c.activeSlot=readRange("Saves","active_slot",1,1,std::numeric_limits<int>::max());
     if (out) *out=std::move(c);
     return true;
 }
@@ -165,6 +167,7 @@ bool ensureConfig(const std::filesystem::path& gameDir, std::string* err) {
     doc.set("Graphics","live_scale",std::to_string(c.liveScale));
     doc.set("Launcher","window_width",std::to_string(c.windowWidth)); doc.set("Launcher","window_height",std::to_string(c.windowHeight));
     doc.set("Saves","active_card",c.activeCard);
+    doc.set("Saves","active_slot",std::to_string(c.activeSlot));
     std::string text=c.controls.serialize();
     IniFile controls; if(IniFile::parse(text,&controls,err)) {
         doc.set("Input","version",controls.get("Input","version","1"));
@@ -196,7 +199,7 @@ bool updateConfig(const std::filesystem::path& gameDir,const std::string& expect
     const auto controlsBefore=c.controls.serialize();
     if(!mutate(c)){error(err,"config update rejected");return false;}
     const bool controlsChanged=c.controls.serialize()!=controlsBefore;
-    if(!hasValidFirmwareShape(c)||(controlsChanged&&!c.controls.validate().empty())){error(err,"invalid config update");return false;}
+    if(!hasValidFirmwareShape(c)||c.activeSlot<1||(controlsChanged&&!c.controls.validate().empty())){error(err,"invalid config update");return false;}
     IniFile doc;if(!IniFile::parse(raw,&doc,err))return false;
     setFirmware(doc,c.firmware);
     doc.set("Config","version",std::to_string(c.configVersion));
@@ -210,6 +213,7 @@ bool updateConfig(const std::filesystem::path& gameDir,const std::string& expect
     doc.set("Graphics","live_scale",std::to_string(c.liveScale));
     doc.set("Launcher","window_width",std::to_string(c.windowWidth));doc.set("Launcher","window_height",std::to_string(c.windowHeight));
     doc.set("Saves","active_card",c.activeCard);
+    doc.set("Saves","active_slot",std::to_string(c.activeSlot));
     auto output=doc.serialize();if(!writeAtomic(path,output,err))return false;if(newRaw)*newRaw=output;return true;
 }
 void setActiveConfigPath(const std::filesystem::path& path) { std::lock_guard lock(activeMutex);activePath=path; }

@@ -18,6 +18,7 @@ public:
     int windowWidth() const { return value.windowWidth; }
     int windowHeight() const { return value.windowHeight; }
     QString activeCard() const;
+    int activeSlot() const { return value.activeSlot; }
     const drakengard::ControlSettings& controls() const { return value.controls; }
     const QByteArray& rawBytes() const { return originalBytes; }
     bool initialized() const { return initializedState; }

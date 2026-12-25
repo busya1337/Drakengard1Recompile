@@ -4,7 +4,7 @@
 #include "Verification.h"
 #include "ControlSettings.h"
 #include "input/GamepadInput.h"
-#include "saves/SavesManager.h"
+#include "saves/SaveManager.h"
 #include <QObject>
 #include <QFutureWatcher>
 #include <QByteArray>
@@ -58,17 +58,20 @@ class LauncherController : public QObject {
     Q_PROPERTY(int volume READ volume NOTIFY audioChanged)
     Q_PROPERTY(bool muted READ muted NOTIFY audioChanged)
     Q_PROPERTY(QString audioError READ audioError NOTIFY audioChanged)
-    Q_PROPERTY(QString activeCardPath READ activeCardPath NOTIFY savesChanged)
-    Q_PROPERTY(QString activeCardName READ activeCardName NOTIFY savesChanged)
-    Q_PROPERTY(QString activeCardInfo READ activeCardInfo NOTIFY savesChanged)
-    Q_PROPERTY(bool cardValid READ cardValid NOTIFY savesChanged)
-    Q_PROPERTY(QString cardError READ cardError NOTIFY savesChanged)
-    Q_PROPERTY(bool cardInUse READ cardInUse NOTIFY savesChanged)
-    Q_PROPERTY(QVariantList backupEntries READ backupEntries NOTIFY savesChanged)
-    Q_PROPERTY(QStringList backupWarnings READ backupWarnings NOTIFY savesChanged)
+    Q_PROPERTY(int activeSaveSlot READ activeSaveSlot NOTIFY savesChanged)
+    Q_PROPERTY(QString activeSaveSlotName READ activeSaveSlotName NOTIFY savesChanged)
+    Q_PROPERTY(QString activeSaveSlotInfo READ activeSaveSlotInfo NOTIFY savesChanged)
+    Q_PROPERTY(bool activeSaveSlotValid READ activeSaveSlotValid NOTIFY savesChanged)
+    Q_PROPERTY(QString activeSaveSlotProgress READ activeSaveSlotProgress NOTIFY savesChanged)
+    Q_PROPERTY(QString activeSaveSlotDetails READ activeSaveSlotDetails NOTIFY savesChanged)
+    Q_PROPERTY(QVariantList saveSlots READ saveSlots NOTIFY savesChanged)
     Q_PROPERTY(QString savesError READ savesError NOTIFY savesChanged)
     Q_PROPERTY(QString savesMessage READ savesMessage NOTIFY savesChanged)
     Q_PROPERTY(QString savesFolderPath READ savesFolderPath NOTIFY savesChanged)
+    Q_PROPERTY(bool importChoiceOpen READ importChoiceOpen NOTIFY savesChanged)
+    Q_PROPERTY(bool importChoiceCanCreateNew READ importChoiceCanCreateNew NOTIFY savesChanged)
+    Q_PROPERTY(int importChoiceCurrentSlot READ activeSaveSlot NOTIFY savesChanged)
+    Q_PROPERTY(int importChoiceNewSlot READ importChoiceNewSlot NOTIFY savesChanged)
     Q_PROPERTY(QString savePlayTime READ savePlayTime NOTIFY savesChanged)
     Q_PROPERTY(quint32 savePlayTimeSeconds READ savePlayTimeSeconds NOTIFY savesChanged)
     Q_PROPERTY(QString saveDataMessage READ saveDataMessage NOTIFY savesChanged)
@@ -115,17 +118,19 @@ public:
     int volume() const { return gameVolume; }
     bool muted() const { return gameVolume == 0; }
     QString audioError() const { return audioErrorText; }
-    QString activeCardPath() const { return activeCard; }
-    QString activeCardName() const;
-    QString activeCardInfo() const { return cardInfoText; }
-    bool cardValid() const { return cardIsValid; }
-    QString cardError() const { return cardErrorText; }
-    bool cardInUse() const { return gameActive() || cardIsLocked; }
-    QVariantList backupEntries() const { return backupRows; }
-    QStringList backupWarnings() const { return backupWarningRows; }
+    int activeSaveSlot() const { return activeSaveSlotValue; }
+    QString activeSaveSlotName() const;
+    QString activeSaveSlotInfo() const { return activeSaveSlotInfoText; }
+    bool activeSaveSlotValid() const { return activeSaveSlotValidValue; }
+    QString activeSaveSlotProgress() const { return activeSaveSlotProgressText; }
+    QString activeSaveSlotDetails() const { return activeSaveSlotDetailsText; }
+    QVariantList saveSlots() const { return saveSlotRows; }
     QString savesError() const { return savesErrorText; }
     QString savesMessage() const { return savesMessageText; }
     QString savesFolderPath() const { return savesFolder; }
+    bool importChoiceOpen() const { return importChoiceOpenValue; }
+    bool importChoiceCanCreateNew() const { return importChoiceCanCreateNewValue; }
+    int importChoiceNewSlot() const { return importChoiceNewSlotValue; }
     QString savePlayTime() const { return savePlayTimeText; }
     quint32 savePlayTimeSeconds() const { return savePlayTimeSecondsValue; }
     QString saveDataMessage() const { return saveDataMessageText; }
@@ -158,13 +163,11 @@ public:
     Q_INVOKABLE void setVolume(int value);
     Q_INVOKABLE void setMuted(bool muted);
     Q_INVOKABLE void refreshSaves();
-    Q_INVOKABLE bool setActiveCard(QString path);
-    Q_INVOKABLE bool createNewCard();
-    Q_INVOKABLE bool createManualBackup(QString name);
-    Q_INVOKABLE bool restoreBackup(QString id);
-    Q_INVOKABLE bool deleteBackup(QString id);
-    Q_INVOKABLE bool importCardFromPath(QString source);
-    Q_INVOKABLE bool exportCardToFolder(QString folder);
+    Q_INVOKABLE bool setActiveSaveSlot(int slot);
+    Q_INVOKABLE bool importPs2Save(QString sourcePath);
+    Q_INVOKABLE bool acceptImportChoice(bool newSlot);
+    Q_INVOKABLE void cancelImportChoice();
+    Q_INVOKABLE bool exportActiveSlotToPs2(QString folder);
     Q_INVOKABLE bool openSavesFolder();
 signals:
     void configChanged();
@@ -201,10 +204,7 @@ private:
     void cancelLaunchIntent();
     void setSelection(QString* target, const QString& path);
     bool persistLastVolume(int value);
-    bool savesMutationAllowed();
-    bool persistActiveCard(const QString& path);
-    bool isManagedBackupPath(const QString& path) const;
-    SavesManager savesManager() const;
+    SaveManager savesManager() const;
     void maybeStartKitBuild();
     void failKitBuild(const QString& reason);
     void handleKitBuildOutput(const QByteArray& output);
@@ -242,11 +242,16 @@ private:
     drakengard::GamepadInput pad;
     bool pickerOpen = false;
     QString pickerMode;
-    QString activeCard, cardInfoText, cardErrorText, savesErrorText, savesMessageText, savesFolder;
+    QString savesErrorText, savesMessageText, savesFolder, activeSaveSlotInfoText;
+    QString activeSaveSlotProgressText, activeSaveSlotDetailsText;
     QString savePlayTimeText, saveDataMessageText;
     quint32 savePlayTimeSecondsValue = 0;
-    bool cardIsValid = false, cardIsLocked = false;
-    QVariantList backupRows;
-    QStringList backupWarningRows;
+    int activeSaveSlotValue = 1;
+    bool importChoiceOpenValue = false;
+    bool importChoiceCanCreateNewValue = false;
+    int importChoiceNewSlotValue = 0;
+    QString importChoiceSourcePath;
+    bool activeSaveSlotValidValue = false;
+    QVariantList saveSlotRows;
 };
 }

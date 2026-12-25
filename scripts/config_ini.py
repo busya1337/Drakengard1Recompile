@@ -115,7 +115,8 @@ class Ini:
                 raise ValueError(f"invalid Firmware/{key}")
         bounds = {"Audio": {"volume": (0, 100), "last_volume": (1, 100)},
                   "Graphics": {"live_scale": (1, 4)},
-                  "Launcher": {"window_width": (1, 100000), "window_height": (1, 100000)}}
+                  "Launcher": {"window_width": (1, 100000), "window_height": (1, 100000)},
+                  "Saves": {"active_slot": (1, 2147483647)}}
         for section, keys in bounds.items():
             for key, (low, high) in keys.items():
                 value = self.get(section, key)

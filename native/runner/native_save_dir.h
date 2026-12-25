@@ -163,8 +163,6 @@ private:
         }
         lease = -1;
 #endif
-        std::error_code ec;
-        std::filesystem::remove(leaseFile, ec);
         leaseHeld = false;
     }
 

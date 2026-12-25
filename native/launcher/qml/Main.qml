@@ -22,14 +22,12 @@ ApplicationWindow {
     property int wizardStep: 0
     property int wizardControlIndex: 0
     property string pickerMode: ""
+    property int importChoiceIndex: 0
+    property bool importChoiceWasOpen: false
     property bool wizardOpen: controller.configValid && !controller.ready && !controller.busy
     property bool initialSetupChecked: false
     property bool pathEditing: false
     property bool nameEditing: false
-    property bool confirmOpen: false
-    property string confirmAction: ""
-    property string confirmBackupId: ""
-    property int confirmIndex: 0
     property bool suppressNextKey: false
     property bool committingInlinePath: false
     property bool bigPicture: false
@@ -80,21 +78,15 @@ ApplicationWindow {
                     {label:"Громче", kind:"volume-up", enabled:!controller.gameActive},
                     {label:controller.muted ? "Включить звук" : "Выключить звук", kind:"mute", enabled:!controller.gameActive}]
         if (currentPage === "Сохранения") {
-            const allowed = !controller.gameActive && !controller.cardInUse
-            const list = [
-                {label:"Выбрать карту",kind:"save-card",enabled:true},
-                {label:"Новая карта",kind:"new-card",enabled:allowed},
-                {label:"Открыть папку",kind:"open-saves",enabled:true},
-                {label:"Создать копию",kind:"manual-backup",enabled:allowed&&controller.cardValid},
-                {label:"Импортировать файл",kind:"import-file",enabled:allowed},
-                {label:"Импортировать из папки",kind:"import-folder",enabled:allowed},
-                {label:"Экспортировать в папку",kind:"export-folder",enabled:allowed&&controller.cardValid}
-            ]
-            for(let i=0;i<controller.backupEntries.length;++i) {
-                const entry=controller.backupEntries[i]
-                list.push({label:"Восстановить · "+entry.name,kind:"restore",id:entry.id,enabled:allowed&&entry.validCard})
-                list.push({label:"Удалить · "+entry.name,kind:"delete",id:entry.id,enabled:allowed})
+            const list = []
+            for (let i=0; i<controller.saveSlots.length; ++i) {
+                const slot = controller.saveSlots[i]
+                list.push({label:slot.fileName+" · "+slot.stateText,kind:"save-slot",
+                           slot:slot.slot,enabled:!slot.active&&!controller.gameActive})
             }
+            list.push({label:"Импортировать .ps2",kind:"import-ps2",enabled:!controller.gameActive})
+            list.push({label:"Экспортировать .ps2",kind:"export-ps2",enabled:controller.activeSaveSlotValid&&!controller.gameActive})
+            list.push({label:"Открыть папку",kind:"open-saves",enabled:true})
             return list
         }
         return []
@@ -124,7 +116,12 @@ ApplicationWindow {
         contentIndex = 0
         if (currentPage === "Сохранения") controller.refreshSaves()
     }
-    onCurrentPageChanged: { if (currentPage === "Сохранения") controller.refreshSaves(); if (currentPage === "Debug") refreshDebugLog() }
+    onCurrentPageChanged: {
+        const pageIndex = pages.indexOf(currentPage)
+        if (pageIndex >= 0) navIndex = pageIndex
+        if (currentPage === "Сохранения") controller.refreshSaves()
+        if (currentPage === "Debug") refreshDebugLog()
+    }
     Timer { interval: 500; repeat: true; running: window.currentPage === "Debug"; onTriggered: window.refreshDebugLog() }
     function setBigPicture(on) {
         if (bigPicture === on) return
@@ -160,16 +157,10 @@ ApplicationWindow {
         } else if (item.kind === "volume-down") controller.setVolume(controller.volume - 5)
         else if (item.kind === "volume-up") controller.setVolume(controller.volume + 5)
         else if (item.kind === "mute") controller.setMuted(!controller.muted)
-        else if (item.kind === "save-card") controller.openBrowser("card",controller.activeCardPath)
-        else if (item.kind === "new-card") controller.createNewCard()
+        else if (item.kind === "save-slot") controller.setActiveSaveSlot(item.slot)
         else if (item.kind === "open-saves") controller.openSavesFolder()
-        else if (item.kind === "manual-backup") createManualBackupFromField()
-        else if (item.kind === "import-file") controller.openBrowser("cardImportFile",controller.savesFolderPath)
-        else if (item.kind === "import-folder") controller.openBrowser("cardImportFolder",controller.savesFolderPath)
-        else if (item.kind === "export-folder") controller.openBrowser("cardExportFolder",controller.savesFolderPath)
-        else if (item.kind === "restore" || item.kind === "delete") {
-            confirmAction=item.kind; confirmBackupId=item.id; confirmIndex=0; confirmOpen=true
-        }
+        else if (item.kind === "import-ps2") controller.openBrowser("importPs2",controller.savesFolderPath)
+        else if (item.kind === "export-ps2") controller.openBrowser("exportPs2Folder",controller.savesFolderPath)
     }
     function openSetupWizard() {
         if (controller.gameActive) return
@@ -192,10 +183,6 @@ ApplicationWindow {
         pathEditing = false
         nameEditing = false
         mainColumn.forceActiveFocus()
-    }
-    function createManualBackupFromField() {
-        restoreKeyboardFocus()
-        controller.createManualBackup(savesPage.backupNameText)
     }
     function activateMainControl(index) {
         const controls = pageControls()
@@ -228,16 +215,12 @@ ApplicationWindow {
             } else if (action === 2 || action === 5) focusZone = 0
             return
         }
-        if (confirmOpen) {
-            if (action===0||action===2) confirmIndex=0
-            else if (action===1||action===3) confirmIndex=1
-            else if (action===4) {
-                if(confirmIndex===0) {
-                    if(confirmAction==="restore") controller.restoreBackup(confirmBackupId)
-                    else controller.deleteBackup(confirmBackupId)
-                }
-                confirmOpen=false
-            } else if(action===5) confirmOpen=false
+        if (controller.importChoiceOpen) {
+            if (action === 0 || action === 2) importChoiceIndex = 0
+            else if (action === 1 || action === 3)
+                importChoiceIndex = controller.importChoiceCanCreateNew ? 1 : 0
+            else if (action === 4) controller.acceptImportChoice(importChoiceIndex === 1)
+            else if (action === 5) controller.cancelImportChoice()
             return
         }
         if (controller.capturing) {
@@ -305,6 +288,13 @@ ApplicationWindow {
         target: controller
         function onGamepadAction(action) { window.handleGamepadAction(action) }
         function onSavesChanged() {
+            if (controller.importChoiceOpen) {
+                window.importChoiceIndex = 0
+                window.importChoiceWasOpen = true
+            } else if (window.importChoiceWasOpen) {
+                window.importChoiceWasOpen = false
+                mainColumn.forceActiveFocus()
+            }
             const controls = window.pageControls()
             if (window.currentPage==="Сохранения" && controls.length &&
                     (window.contentIndex>=controls.length || !controls[window.contentIndex].enabled))
@@ -360,7 +350,7 @@ ApplicationWindow {
         spacing: 0
         RowLayout {
             objectName: "mainInteractive"
-            enabled: !(window.wizardOpen || window.confirmOpen || controller.browserOpen || controller.capturing)
+            enabled: !(window.wizardOpen || controller.importChoiceOpen || controller.browserOpen || controller.capturing)
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
@@ -380,12 +370,15 @@ ApplicationWindow {
                         Layout.bottomMargin: 17
                     }
                     Repeater {
+                        objectName: "navRepeater"
                         model: window.pages
                         delegate: GButton {
                             required property string modelData
                             required property int index
+                            objectName: "navButton-" + index
                             Layout.fillWidth: true
                             text: modelData
+                            current: window.currentPage === modelData
                             selected: window.navIndex === index && window.focusZone === 0
                             onClicked: { window.navIndex = index; window.activateSidebar() }
                         }
@@ -501,7 +494,7 @@ ApplicationWindow {
                                 rowSpacing: 8
                                 GPanel {
                                     objectName: "homePlayTimeCard"
-                                    Layout.fillWidth: true; Layout.preferredHeight: 82
+                                    Layout.fillWidth: true; Layout.preferredHeight: 112
                                     ColumnLayout {
                                         anchors.fill: parent; anchors.margins: 10; spacing: 3
                                         Text { text: "Время в игре"; color: "#e0c47e"; font.pixelSize: 14 }
@@ -517,17 +510,29 @@ ApplicationWindow {
                                 }
                                 GPanel {
                                     objectName: "homeSaveCard"
-                                    Layout.fillWidth: true; Layout.preferredHeight: 82
+                                    Layout.fillWidth: true; Layout.preferredHeight: 112
                                     ColumnLayout {
                                         anchors.fill: parent; anchors.margins: 10; spacing: 3
-                                        Text { text: "Карта памяти"; color: "#e0c47e"; font.pixelSize: 14 }
+                            Text { text: "Слот сохранения"; color: "#e0c47e"; font.pixelSize: 14 }
                                         Text {
-                                            text: controller.activeCardName + " · " +
-                                                  (controller.cardInUse ? "используется" :
-                                                   controller.cardValid ? controller.activeCardInfo :
-                                                   controller.cardError.length ? controller.cardError : "не проверена")
-                                            color: controller.cardValid ? "#d8cfc0" : "#d58a81"
+                                            objectName: "homeSaveSlotSummary"
+                                            text: controller.activeSaveSlotName + " · " + controller.activeSaveSlotInfo
+                                            color: controller.activeSaveSlotValid ? "#d8cfc0" : "#d58a81"
                                             font.pixelSize: 12; wrapMode: Text.WordWrap; Layout.fillWidth: true
+                                        }
+                                        Text {
+                                            objectName: "homeSaveProgress"
+                                            text: controller.activeSaveSlotProgress
+                                            visible: text.length > 0
+                                            color: "#d8cfc0"; font.pixelSize: 11
+                                            elide: Text.ElideRight; Layout.fillWidth: true
+                                        }
+                                        Text {
+                                            objectName: "homeSaveDetails"
+                                            text: controller.activeSaveSlotDetails
+                                            visible: text.length > 0
+                                            color: "#a99e8e"; font.pixelSize: 10
+                                            wrapMode: Text.WordWrap; Layout.fillWidth: true
                                         }
                                     }
                                 }
@@ -898,12 +903,6 @@ ApplicationWindow {
                             anchors.fill: parent
                             enabled: !(controller.gameActive || controller.buildActive)
                             visible: window.currentPage === "Сохранения"
-                            onConfirmRequested: function(actionName,id,name) {
-                                window.confirmAction=actionName
-                                window.confirmBackupId=id
-                                window.confirmIndex=0
-                                window.confirmOpen=true
-                            }
                         }
                         ColumnLayout {
                             objectName: "debugPage"
@@ -933,7 +932,7 @@ ApplicationWindow {
         }
         GPanel {
             objectName: "bottomBar"
-            enabled: !(window.wizardOpen || controller.browserOpen || controller.capturing)
+            enabled: !(window.wizardOpen || controller.importChoiceOpen || controller.browserOpen || controller.capturing)
             Layout.fillWidth: true
             Layout.preferredHeight: window.bigPicture ? 84 : 72
             RowLayout {
@@ -975,7 +974,7 @@ ApplicationWindow {
 
     Rectangle {
         anchors.fill: parent
-        visible: window.wizardOpen && !window.confirmOpen
+        visible: window.wizardOpen
         color: "#e00b0708"
         z: 10
         MouseArea {
@@ -1063,6 +1062,7 @@ ApplicationWindow {
         function onPickerRequested(mode, startFolder, title, nameFilters, folderMode) {
             window.pickerMode = mode
             if (folderMode) {
+                fileDialog.nameFilters = nameFilters
                 folderDialog.title = title
                 folderDialog.currentFolder = startFolder
                 folderDialog.open()
@@ -1118,24 +1118,48 @@ ApplicationWindow {
     }
 
     Rectangle {
-        objectName:"savesConfirmOverlay"
-        anchors.fill:parent
-        visible:window.confirmOpen
-        z:40
-        color:"#e00b0708"
-        MouseArea { anchors.fill:parent; onPressed:function(mouse){mouse.accepted=true} }
+        objectName: "importChoiceOverlay"
+        anchors.fill: parent
+        visible: controller.importChoiceOpen
+        z: 25
+        color: "#e00b0708"
+        MouseArea { anchors.fill: parent; onPressed: function(mouse) { mouse.accepted = true } }
         GPanel {
-            anchors.centerIn:parent
-            width:Math.min(parent.width-40,560); height:260
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 40, 620)
+            height: 245
             ColumnLayout {
-                anchors.fill:parent; anchors.margins:24; spacing:14
-                Text { text:window.confirmAction==="restore"?"Восстановить копию?":"Удалить копию?"; color:"#e0c47e"; font.family:window.serif; font.pixelSize:23 }
-                Text { text:window.confirmAction==="restore"?"Активная карта будет заменена. Перед заменой будет создана защитная копия.":"Резервная копия и её метаданные будут удалены."; color:"#d8cfc0"; wrapMode:Text.WordWrap; Layout.fillWidth:true }
-                Item { Layout.fillHeight:true }
+                anchors.fill: parent
+                anchors.margins: 24
+                spacing: 12
+                Text { text: "Куда импортировать сохранение?"; color: "#e0c47e"; font.family: window.serif; font.pixelSize: 22 }
+                Text { text: "Выберите, какой слот заменить или использовать для импорта."; color: "#d8cfc0"; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                Item { Layout.fillHeight: true }
                 RowLayout {
-                    Layout.alignment:Qt.AlignRight
-                    GButton { objectName:"confirmSavesAction"; text:"Подтвердить"; selected:window.confirmIndex===0; onClicked:{window.confirmIndex=0;window.handleGamepadAction(4)} }
-                    GButton { objectName:"cancelSavesAction"; text:"Отмена"; selected:window.confirmIndex===1; onClicked:{window.confirmIndex=1;window.handleGamepadAction(4)} }
+                    Layout.alignment: Qt.AlignRight
+                    GButton {
+                        objectName: "importCurrentSlotButton"
+                        text: "В текущий слот (" + controller.activeSaveSlotName + ")"
+                        selected: window.importChoiceIndex === 0
+                        onClicked: controller.acceptImportChoice(false)
+                    }
+                    GButton {
+                        objectName: "importNewSlotButton"
+                        text: controller.importChoiceCanCreateNew
+                            ? "В новый слот (slot" +
+                              (controller.importChoiceNewSlot < 10 ? "0" : "") +
+                              controller.importChoiceNewSlot + ".dat)"
+                            : "Новый слот недоступен"
+                        enabled: controller.importChoiceCanCreateNew
+                        selected: window.importChoiceIndex === 1
+                        onClicked: controller.acceptImportChoice(true)
+                    }
+                    GButton {
+                        objectName: "cancelImportChoiceButton"
+                        text: "Отмена"
+                        selected: false
+                        onClicked: controller.cancelImportChoice()
+                    }
                 }
             }
         }

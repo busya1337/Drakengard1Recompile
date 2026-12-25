@@ -20,6 +20,7 @@ struct DrakengardConfig {
     int volume{5}, lastVolume{5}, liveScale{1};
     int windowWidth{1280}, windowHeight{800};
     std::string activeCard{"saves/Slot1.ps2"};
+    int activeSlot{1};
 };
 
 const char* defaultTemplateText();

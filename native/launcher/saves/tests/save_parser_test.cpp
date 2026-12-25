@@ -15,6 +15,10 @@ private slots:
         const auto result=SaveDataParser::parseGameSave(launcher_test::testGameSaveBlob());
         QVERIFY(result.found); QVERIFY(result.valid);
         QCOMPARE(result.playTimeSeconds,3723u); QCOMPARE(result.playTimeFraction,0.25);
+        QCOMPARE(result.storyGroup,2u); QCOMPARE(result.storySlot,15u);
+        QCOMPARE(result.characterExp,1234u); QCOMPARE(result.characterLevel,7u);
+        QCOMPARE(result.dragonExp,5678u); QCOMPARE(result.dragonLevel,12u);
+        QCOMPARE(result.weaponCount,3u);
         auto bad=launcher_test::testGameSaveBlob(); bad[0x10]^=1;
         QVERIFY(!SaveDataParser::parseGameSave(bad).valid);
         bad=launcher_test::testGameSaveBlob(); bad[0x28]^=1;
@@ -61,6 +65,10 @@ private slots:
         QVERIFY(launcher_test::writeTestSlotFile(saves+"/slot02.dat",launcher_test::testGameSaveBlobLonger()));
         result=SaveDataParser::parseSavesDirectory(saves);
         QVERIFY(result.valid); QCOMPARE(result.playTimeSeconds,7325u); QCOMPARE(result.playTimeFraction,0.5);
+        QCOMPARE(result.storyGroup,3u); QCOMPARE(result.storySlot,16u);
+        QCOMPARE(result.characterExp,20000u); QCOMPARE(result.characterLevel,15u);
+        QCOMPARE(result.dragonExp,30000u); QCOMPARE(result.dragonLevel,25u);
+        QCOMPARE(result.weaponCount,5u);
         QVERIFY(launcher_test::writeTestSlotFile(saves+"/slot03.dat",QByteArray("corrupt")));
         result=SaveDataParser::parseSavesDirectory(saves);
         QVERIFY(result.valid); QCOMPARE(result.playTimeSeconds,7325u);

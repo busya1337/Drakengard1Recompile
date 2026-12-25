@@ -16,6 +16,26 @@ int main() {
     auto c=defaults();
     CHECK(parseText(defaultTemplateText(),&c));
     CHECK(hasValidFirmwareShape(c));
+    CHECK(c.activeSlot==1);
+    for (const int slot : {1,2,10,999}) {
+        auto text=std::string(defaultTemplateText());
+        const auto at=text.find("active_slot=1");
+        CHECK(at!=std::string::npos);
+        text.replace(at,13,"active_slot="+std::to_string(slot));
+        CHECK(parseText(text,&c)&&c.activeSlot==slot);
+    }
+    for (const auto& slot : {"0","-1","garbage"}) {
+        auto text=std::string(defaultTemplateText());
+        const auto at=text.find("active_slot=1");
+        CHECK(at!=std::string::npos);
+        text.replace(at,13,"active_slot="+std::string(slot));
+        CHECK(parseText(text,&c)&&c.activeSlot==1);
+    }
+    auto oldTemplate=std::string(defaultTemplateText());
+    const auto activeSlotAt=oldTemplate.find("active_slot=1");
+    CHECK(activeSlotAt!=std::string::npos);
+    oldTemplate.erase(activeSlotAt,std::string("active_slot=1\n").size());
+    CHECK(parseText(oldTemplate,&c)&&c.activeSlot==1);
     IniFile doc; CHECK(IniFile::parse("; keep\n[Unknown]\nx=one\nx=two\n",&doc));
     CHECK(doc.get("Unknown","x")=="two"); doc.set("Unknown","x","three");
     CHECK(doc.serialize().find("; keep")!=std::string::npos && doc.serialize().find("[Unknown]")!=std::string::npos);
@@ -41,9 +61,11 @@ int main() {
     {std::ifstream f(victim);std::string value;f>>value;CHECK(value=="victim");}
     CHECK(!std::filesystem::is_symlink(link));
 #endif
-    CHECK(updateConfig(temp,raw,[](auto& v){v.volume=33;return true;}));
+    CHECK(updateConfig(temp,raw,[](auto& v){v.volume=33;v.activeSlot=3;return true;}));
+    CHECK(!updateConfig(temp,{},[](auto& v){v.activeSlot=0;return true;}));
+    CHECK(!updateConfig(temp,{},[](auto& v){v.activeSlot=-1;return true;}));
     CHECK(!updateConfig(temp,raw,[](auto&){return true;}));
-    CHECK(loadConfig(temp,&c));CHECK(c.volume==33);
+    CHECK(loadConfig(temp,&c));CHECK(c.volume==33&&c.activeSlot==3);
     {std::ofstream f(temp/"config"/"Drakengard.ini",std::ios::app);f<<"\n[Unknown]\nx=kept\n; user comment\n";}
     CHECK(loadConfig(temp,&c,&raw));
     CHECK(updateConfig(temp,raw,[](auto& v){v.volume=34;return true;}));

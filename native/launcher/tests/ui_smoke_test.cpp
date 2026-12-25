@@ -1,5 +1,6 @@
 #include "LauncherController.h"
 #include "../saves/tests/save_fixture.h"
+#include "../saves/Ps2MemoryCard.h"
 #include <QtTest>
 #include <QCryptographicHash>
 #include <QDir>
@@ -11,6 +12,7 @@
 #include <QQuickStyle>
 #include <QFileInfo>
 #include <utility>
+#include <limits>
 #ifndef Q_OS_WIN
 #include <sys/file.h>
 #include <fcntl.h>
@@ -45,12 +47,6 @@ bool writeFile(const QString& path, const QByteArray& data) {
 QString hash(const QString& path) {
     QString error;
     return launcher::sha256File(path, &error);
-}
-bool writeValidCard(const QString& path, char tail = 'a') {
-    QByteArray image(static_cast<qsizetype>(launcher::SavesManager::cardBytes()), tail);
-    const QByteArray signature("Sony PS2 Memory Card Format");
-    image.replace(0, signature.size(), signature);
-    return writeFile(path, image);
 }
 struct Fixture {
     QTemporaryDir temp;
@@ -100,29 +96,23 @@ class UiSmokeTest : public QObject {
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Basic"); qInstallMessageHandler(messageHandler); }
     void cleanupTestCase() { qInstallMessageHandler(nullptr); }
-    void pickerAcceptedResponsesAlwaysClose() {
-        QTemporaryDir temp;
-        QVERIFY(temp.isValid());
+    void ps2PickerAndInvalidResponseClose() {
+        QTemporaryDir temp; QVERIFY(temp.isValid());
         launcher::LauncherController controller(temp.path(), {});
         QSignalSpy picker(&controller, &launcher::LauncherController::pickerRequested);
-
-        const QString originalCard = controller.activeCardPath();
-        const QString invalidCard = temp.path() + "/missing.ps2";
-        controller.openBrowser("card", invalidCard);
-        controller.applyPickedPath("card", QUrl::fromLocalFile(invalidCard));
+        controller.openBrowser("importPs2", temp.path());
+        const auto request = picker.takeFirst();
+        QCOMPARE(request[0].toString(), QString("importPs2"));
+        QCOMPARE(request[2].toString(), QString("Импорт сохранения из .ps2"));
+        QCOMPARE(request[3].toStringList(), QStringList{"*.ps2 *.PS2"});
+        QVERIFY(!request[4].toBool());
+        controller.applyPickedPath("importPs2", QUrl("https://example.invalid/card"));
         QVERIFY(!controller.browserOpen());
-        QCOMPARE(controller.activeCardPath(), originalCard);
-        QVERIFY(!controller.savesError().isEmpty());
-
-        controller.openBrowser("cardImportFolder", temp.path());
-        const auto request = picker.takeLast();
-        QCOMPARE(request[0].toString(), QString("cardImportFolder"));
-        QCOMPARE(request[1].toUrl(), QUrl::fromLocalFile(temp.path()));
-        QVERIFY(request[3].toStringList().isEmpty());
-        QVERIFY(request[4].toBool());
-        controller.applyPickedPath("cardImportFolder", QUrl("https://example.invalid/card"));
-        QVERIFY(!controller.browserOpen());
-        QCOMPARE(controller.activeCardPath(), originalCard);
+        controller.openBrowser("exportPs2Folder", temp.path());
+        const auto folderRequest = picker.takeLast();
+        QCOMPARE(folderRequest[2].toString(), QString("Экспорт .ps2 в папку"));
+        QVERIFY(folderRequest[3].toStringList().isEmpty());
+        QVERIFY(folderRequest[4].toBool());
     }
     void missingAndMalformedConfigRefuseLaunch() {
         for (bool malformed : {false, true}) {
@@ -256,11 +246,11 @@ private slots:
         controller.applyPickedPath("iso", QUrl::fromLocalFile(f.iso));
         QVERIFY(!controller.browserOpen());
         QCOMPARE(controller.isoPath(), f.iso);
-        controller.openBrowser("cardImportFolder", f.root);
-        QCOMPARE(folderDialog->property("title").toString(), QString("Импорт карты из папки"));
+        controller.openBrowser("exportPs2Folder", f.root);
+        QCOMPARE(folderDialog->property("title").toString(), QString("Экспорт .ps2 в папку"));
         QCOMPARE(folderDialog->property("currentFolder").toUrl(), QUrl::fromLocalFile(f.root));
         QVERIFY(folderDialog->property("visible").toBool());
-        QVERIFY(fileDialog->property("nameFilters").toStringList().size() == 1);
+        QVERIFY(fileDialog->property("nameFilters").toStringList().isEmpty());
         controller.browserCancel();
         QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
 
@@ -692,114 +682,252 @@ private slots:
         controller.setMuted(false);
         QCOMPARE(controller.volume(), 63);
     }
-    void savesControllerAndPageSmoke() {
-        QTemporaryDir temp;
-        QVERIFY(temp.isValid());
-        const QString root=temp.path();
-        launcher::LauncherController controller(root,{});
-        QCOMPARE(controller.activeCardPath(),root+"/saves/Slot1.ps2");
-        QVERIFY(!controller.cardValid());
-        QVERIFY(controller.createNewCard());
-        QCOMPARE(QFileInfo(controller.activeCardPath()).fileName(),QString("Slot1.ps2"));
-        QCOMPARE(QFileInfo(controller.activeCardPath()).size(),launcher::SavesManager::cardBytes());
-        QVERIFY(controller.cardValid());
-        QVERIFY(controller.createNewCard());
-        QCOMPARE(QFileInfo(controller.activeCardPath()).fileName(),QString("Slot2.ps2"));
-        launcher::LauncherController restartedCard(root,{});
-        QCOMPARE(restartedCard.activeCardPath(),controller.activeCardPath());
-        QVERIFY(controller.setActiveCard(root+"/saves/Slot1.ps2"));
-        QVERIFY(controller.createManualBackup("Перед боссом"));
-        QCOMPARE(controller.backupEntries().size(),1);
-        const auto backup=controller.backupEntries().first().toMap();
-        QCOMPARE(backup["name"].toString(),QString("Перед боссом"));
-        QCOMPARE(backup["reasonLabel"].toString(),QString("Ручная копия"));
-        QVERIFY(backup["manual"].toBool());
-        QVERIFY(controller.createManualBackup("Перед боссом"));
-        QVERIFY(controller.savesMessage().contains("Такая резервная копия"));
+    void nativeSlotsImportExportAndUiNavigation() {
+        Fixture f; QVERIFY(f.create()); QVERIFY(f.install(f.iso, {}, {}));
+        QVERIFY(launcher_test::writeTestSlotFile(f.root + "/saves/slot01.dat", launcher_test::testGameSaveBlob()));
+        QVERIFY(launcher_test::writeTestSlotFile(f.root + "/saves/slot02.dat", launcher_test::testGameSaveBlobLonger()));
+        QVERIFY(launcher_test::writeTestSlotFile(f.root + "/saves/slot12.dat", launcher_test::testGameSaveBlob()));
+        QVERIFY(writeFile(f.root + "/saves/system.dat", launcher_test::testSystemSaveBlob()));
+        launcher::LauncherController controller(f.root, f.expected);
+        QCOMPARE(controller.activeSaveSlot(), 1);
+        QCOMPARE(controller.activeSaveSlotName(), QString("slot01.dat"));
+        QCOMPARE(controller.activeSaveSlotInfo(), QString("1:02:03"));
+        QCOMPARE(controller.savePlayTime(), QString("2:02:05"));
+        QCOMPARE(controller.saveSlots()[0].toMap()["progressText"].toString(), QString("Глава 2 · Стих XIV"));
+        QCOMPARE(controller.saveSlots()[0].toMap()["detailsText"].toString(),
+                 QString("Персонаж ур. 7 · Дракон ур. 12 · Оружие: 3"));
+        QCOMPARE(controller.saveSlots()[1].toMap()["progressText"].toString(), QString("Глава 3 · Стих XV"));
+        QCOMPARE(controller.saveSlots()[1].toMap()["detailsText"].toString(),
+                 QString("Персонаж ур. 15 · Дракон ур. 25 · Оружие: 5"));
+        QCOMPARE(controller.saveSlots().size(), 3);
+        QCOMPARE(controller.saveSlots().last().toMap()["fileName"].toString(), QString("slot12.dat"));
+        QVERIFY(controller.setActiveSaveSlot(2));
+        QCOMPARE(controller.activeSaveSlotInfo(), QString("2:02:05"));
+        QFile cfg(launcher::GameConfig::configPath(f.root));
+        QVERIFY(cfg.open(QIODevice::ReadOnly));
+        QVERIFY(cfg.readAll().contains("active_slot=2"));
+        launcher::LauncherController restarted(f.root, f.expected);
+        QCOMPARE(restarted.activeSaveSlot(), 2);
 
-        QQmlApplicationEngine engine;
-        qmlProblems.clear();
-        auto* rootObject=loadUi(engine,controller);
-        QVERIFY2(rootObject,qPrintable(qmlProblems.join("\n")));
-        rootObject->setProperty("wizardOpen", false);
-        auto qmlAction = [&](int value) {
-            return QMetaObject::invokeMethod(rootObject, "handleGamepadAction", Q_ARG(QVariant, value));
-        };
-        rootObject->setProperty("navIndex",5);
-        rootObject->setProperty("focusZone",0);
-        QVERIFY(qmlAction(4));
-        QCOMPARE(rootObject->property("currentPage").toString(),QString("Сохранения"));
-        QVERIFY(rootObject->findChild<QObject*>("savesPage"));
-        QVERIFY(rootObject->findChild<QObject*>("backupsList"));
-        QVERIFY(rootObject->findChild<QObject*>("chooseCardButton"));
-        QVERIFY(writeValidCard(controller.activeCardPath(),'x'));
-        controller.refreshSaves();
-        QCoreApplication::processEvents();
-        if(auto* window=qobject_cast<QQuickWindow*>(rootObject)) {
-            window->showNormal();
-            QCoreApplication::processEvents();
-            window->grabWindow().save(screenshotPath("launcher-ui-saves.png"));
-        }
-        auto* window=qobject_cast<QQuickWindow*>(rootObject);
+        const QString card = f.root + "/input.ps2";
+        QVERIFY(launcher_test::writeTestPs2Card(card, launcher_test::testGameSaveBlob(), launcher_test::testSystemSaveBlob()));
+        QVERIFY(controller.setActiveSaveSlot(1));
+        QSignalSpy picker(&controller, &launcher::LauncherController::pickerRequested);
+        controller.openBrowser("importPs2", f.root);
+        QCOMPARE(picker.takeFirst()[2].toString(), QString("Импорт сохранения из .ps2"));
+        controller.applyPickedPath("importPs2", QUrl::fromLocalFile(card));
+        QVERIFY(!controller.browserOpen());
+        QVERIFY(controller.importChoiceOpen());
+        QCOMPARE(controller.importChoiceNewSlot(), 13);
+        QQmlApplicationEngine engine; qmlProblems.clear(); auto* root = loadUi(engine, controller);
+        QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
+        QVERIFY(root->findChild<QObject*>("importChoiceOverlay")->property("visible").toBool());
+        QVERIFY(root->findChild<QObject*>("importCurrentSlotButton"));
+        QVERIFY(root->findChild<QObject*>("importNewSlotButton"));
+        QVERIFY(root->findChild<QObject*>("cancelImportChoiceButton"));
+        controller.cancelImportChoice();
+        QVERIFY(!controller.importChoiceOpen());
+        QFile originalSlot(f.root + "/saves/slot01.dat");
+        QVERIFY(originalSlot.open(QIODevice::ReadOnly));
+        QCOMPARE(originalSlot.readAll(), launcher_test::testGameSaveBlob());
+        controller.openBrowser("importPs2", f.root);
+        controller.applyPickedPath("importPs2", QUrl::fromLocalFile(card));
+        QVERIFY(controller.importChoiceOpen());
+        root->setProperty("importChoiceIndex", 0);
+        action(controller, 3);
+        QCOMPARE(root->property("importChoiceIndex").toInt(), 1);
+        action(controller, 4);
+        QVERIFY(!controller.importChoiceOpen());
+        QCOMPARE(controller.activeSaveSlot(), 1);
+        QFile newSlot(f.root + "/saves/slot13.dat");
+        QVERIFY(newSlot.open(QIODevice::ReadOnly));
+        QCOMPARE(newSlot.readAll(), launcher_test::testGameSaveBlob());
+        controller.openBrowser("importPs2", f.root);
+        controller.applyPickedPath("importPs2", QUrl::fromLocalFile(card));
+        QVERIFY(controller.acceptImportChoice(false));
+        QFile slot(f.root + "/saves/slot01.dat");
+        QVERIFY(slot.open(QIODevice::ReadOnly));
+        QCOMPARE(slot.readAll(), launcher_test::testGameSaveBlob());
+        QFile sys(f.root + "/saves/system.dat");
+        QVERIFY(sys.open(QIODevice::ReadOnly));
+        QCOMPARE(sys.readAll(), launcher_test::testSystemSaveBlob());
+        controller.openBrowser("importPs2", f.root);
+        controller.applyPickedPath("importPs2", QUrl::fromLocalFile(card));
+        QVERIFY(controller.importChoiceOpen());
+        const QByteArray raceBytes = launcher_test::testGameSaveBlobLonger();
+        QVERIFY(launcher_test::writeTestSlotFile(f.root + "/saves/slot14.dat", raceBytes));
+        QVERIFY(!controller.acceptImportChoice(true));
+        QVERIFY(!controller.importChoiceOpen());
+        QFile racedSlot(f.root + "/saves/slot14.dat");
+        QVERIFY(racedSlot.open(QIODevice::ReadOnly));
+        QCOMPARE(racedSlot.readAll(), raceBytes);
+
+        root->setProperty("wizardOpen", false);
+        root->setProperty("currentPage", "Сохранения");
+        root->setProperty("focusZone", 1);
+        auto* window = qobject_cast<QQuickWindow*>(root);
         QVERIFY(window);
-        auto* nameInput=rootObject->findChild<QObject*>("backupNameInput");
-        QVERIFY(nameInput);
-        nameInput->setProperty("text", "My copy");
-        QCOMPARE(nameInput->property("text").toString(),QString("My copy"));
-        QVERIFY(QMetaObject::invokeMethod(rootObject,"restoreKeyboardFocus"));
-        QVERIFY(rootObject->findChild<QObject*>("mainColumn")->property("activeFocus").toBool());
-        rootObject->setProperty("focusZone",1);
-        rootObject->setProperty("contentIndex",3);
-        QCOMPARE(rootObject->property("contentIndex").toInt(),3);
-        QVERIFY(QMetaObject::invokeMethod(rootObject,"createManualBackupFromField"));
-        bool customNameFound=false;
-        for(const auto& item:controller.backupEntries())
-            customNameFound=customNameFound||item.toMap()["name"].toString()=="My copy";
-        QVERIFY(customNameFound);
-        QVERIFY(writeFile(root+"/saves/Slot1.ps2",QByteArray(static_cast<qsizetype>(launcher::SavesManager::cardBytes()),'z')));
-        rootObject->setProperty("focusZone",1);
-        QVERIFY(QMetaObject::invokeMethod(rootObject,"activateControl",Q_ARG(QVariant,7)));
-        QVERIFY(rootObject->property("confirmOpen").toBool());
-        QCOMPARE(rootObject->property("confirmAction").toString(),QString("restore"));
-        QVERIFY(qmlAction(5));
-        QVERIFY(!rootObject->property("confirmOpen").toBool());
-        QVERIFY(controller.restoreBackup(backup["id"].toString()));
-        QCOMPARE(controller.backupEntries().size(),3);
-        int backupRow=-1;
-        for(int i=0;i<controller.backupEntries().size();++i)
-            if(controller.backupEntries()[i].toMap()["id"].toString()==backup["id"].toString()) backupRow=i;
-        QVERIFY(backupRow>=0);
-        QVERIFY(QMetaObject::invokeMethod(rootObject,"activateControl",Q_ARG(QVariant,7+backupRow*2+1)));
-        QCOMPARE(rootObject->property("confirmAction").toString(),QString("delete"));
-        QVERIFY(qmlAction(4));
-        QCOMPARE(controller.backupEntries().size(),2);
-        for(const auto& item:controller.backupEntries())
-            QVERIFY(item.toMap()["id"].toString()!=backup["id"].toString());
-        bool safetyFound=false;
-        for(const auto& item:controller.backupEntries())
-            safetyFound=safetyFound||item.toMap()["reasonLabel"].toString()==QString("Перед восстановлением");
-        QVERIFY(safetyFound);
-        const QString source=root+"/external/card.ps2";
-        QVERIFY(writeValidCard(source,'q'));
-        QVERIFY(controller.importCardFromPath(source));
-        QCOMPARE(hash(controller.activeCardPath()),hash(source));
-        const QString importFolder=root+"/import-folder";
-        QVERIFY(writeValidCard(importFolder+"/folder-card.ps2",'r'));
-        controller.openBrowser("cardImportFolder",importFolder);
-        controller.applyPickedPath("cardImportFolder",QUrl::fromLocalFile(importFolder));
+        window->showNormal();
+        QCoreApplication::processEvents();
+        QVERIFY(root->findChild<QObject*>("savesPage"));
+        auto* navRepeater = root->findChild<QObject*>("navRepeater");
+        QVERIFY(navRepeater);
+        QQuickItem* savesNav = nullptr;
+        QVERIFY(QMetaObject::invokeMethod(navRepeater, "itemAt",
+            Q_RETURN_ARG(QQuickItem*, savesNav), Q_ARG(int, 5)));
+        QVERIFY(savesNav);
+        QVERIFY(savesNav->property("current").toBool());
+        QVERIFY(!savesNav->property("selected").toBool());
+        root->setProperty("currentPage", "Звук");
+        QCoreApplication::processEvents();
+        QQuickItem* soundNav = nullptr;
+        QVERIFY(QMetaObject::invokeMethod(navRepeater, "itemAt",
+            Q_RETURN_ARG(QQuickItem*, soundNav), Q_ARG(int, 4)));
+        QVERIFY(soundNav && soundNav->property("current").toBool());
+        QVERIFY(!savesNav->property("current").toBool());
+        root->setProperty("currentPage", "Сохранения");
+        QCoreApplication::processEvents();
+        auto* slotsRepeater = root->findChild<QObject*>("saveSlotsRepeater");
+        QVERIFY(slotsRepeater);
+        QQuickItem* firstSlot = nullptr;
+        QVERIFY(QMetaObject::invokeMethod(slotsRepeater, "itemAt",
+            Q_RETURN_ARG(QQuickItem*, firstSlot), Q_ARG(int, 0)));
+        QVERIFY(firstSlot);
+        auto* slotDetails = firstSlot->findChild<QObject*>("slotDetails-1");
+        QVERIFY(slotDetails);
+        QCOMPARE(slotDetails->property("text").toString(),
+                 QString("Глава 2 · Стих XIV · Персонаж ур. 7 · Дракон ур. 12 · Оружие: 3"));
+        QVERIFY(root->findChild<QObject*>("importPs2Button"));
+        QVERIFY(root->findChild<QObject*>("exportPs2Button"));
+        QVERIFY(QMetaObject::invokeMethod(root, "activateControl", Q_ARG(QVariant, 1)));
+        QCOMPARE(controller.activeSaveSlot(), 2);
+        QVERIFY(QMetaObject::invokeMethod(root, "activateControl", Q_ARG(QVariant, 0)));
+        QCOMPARE(controller.activeSaveSlot(), 1);
+
+        const QString exportDir = f.root + "/exports";
+        QVERIFY(QDir().mkpath(exportDir));
+        controller.openBrowser("exportPs2Folder", exportDir);
+        const auto request = picker.takeLast();
+        QCOMPARE(request[2].toString(), QString("Экспорт .ps2 в папку"));
+        QVERIFY(request[4].toBool());
+        controller.applyPickedPath("exportPs2Folder", QUrl::fromLocalFile(exportDir));
         QVERIFY(!controller.browserOpen());
-        QCOMPARE(hash(controller.activeCardPath()),hash(importFolder+"/folder-card.ps2"));
-        const QString exportDir=root+"/exports";
-        QVERIFY(QDir().mkpath(exportDir+"/nested"));
-        controller.openBrowser("cardExportFolder",exportDir);
-        controller.applyPickedPath("cardExportFolder",QUrl::fromLocalFile(exportDir+"/nested"));
-        QVERIFY(!controller.browserOpen());
-        QDir exported(exportDir);
-        const auto files=QDir(exportDir+"/nested").entryList({"*.ps2"},QDir::Files);
-        QCOMPARE(files.size(),1);
-        QCOMPARE(hash(exportDir+"/nested/"+files.first()),hash(importFolder+"/folder-card.ps2"));
-        QVERIFY2(qmlProblems.isEmpty(),qPrintable(qmlProblems.join("\n")));
+        const auto files = QDir(exportDir).entryList({"*.ps2"}, QDir::Files);
+        QCOMPARE(files.size(), 1);
+        const auto parsed = launcher::Ps2MemoryCard::readImage(exportDir + "/" + files.first());
+        QVERIFY(parsed.ok);
+        QCOMPARE(parsed.gameSave, launcher_test::testGameSaveBlob());
+        QCOMPARE(parsed.systemSave, launcher_test::testSystemSaveBlob());
+        QVERIFY(controller.exportActiveSlotToPs2(exportDir));
+        QCOMPARE(QDir(exportDir).entryList({"*.ps2"}, QDir::Files).size(), 2);
+        QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
         engine.rootObjects().clear();
+    }
+    void invalidPs2ImportDoesNotChangeSaveFiles() {
+        QTemporaryDir temp; QVERIFY(temp.isValid());
+        const QString root = temp.path();
+        const QByteArray before = launcher_test::testGameSaveBlob();
+        QVERIFY(launcher_test::writeTestSlotFile(root + "/saves/slot01.dat", before));
+        QVERIFY(writeFile(root + "/saves/system.dat", launcher_test::testSystemSaveBlob()));
+        const QString invalid = root + "/invalid.ps2";
+        QVERIFY(writeFile(invalid, "not a card"));
+        launcher::LauncherController controller(root, {});
+        QVERIFY(controller.importPs2Save(invalid));
+        QVERIFY(controller.importChoiceOpen());
+        QVERIFY(!controller.acceptImportChoice(false));
+        QVERIFY(!controller.importChoiceOpen());
+        QVERIFY(!controller.savesError().isEmpty());
+        QFile slot(root + "/saves/slot01.dat"); QVERIFY(slot.open(QIODevice::ReadOnly));
+        QCOMPARE(slot.readAll(), before);
+        QVERIFY(!controller.setActiveSaveSlot(0));
+        QCOMPARE(controller.activeSaveSlot(), 1);
+    }
+    void failedSystemSaveImportReportsErrorAndRollsBackSlot() {
+        QTemporaryDir temp; QVERIFY(temp.isValid());
+        const QString root = temp.path();
+        const QString card = root + "/valid.ps2";
+        QVERIFY(launcher_test::writeTestPs2Card(
+            card, launcher_test::testGameSaveBlob(), launcher_test::testSystemSaveBlob()));
+        QVERIFY(QDir().mkpath(root + "/saves/system.dat"));
+        launcher::LauncherController controller(root, {});
+        QVERIFY(!controller.importPs2Save(card));
+        QVERIFY(controller.savesError().contains("system.dat"));
+        QVERIFY(!QFileInfo::exists(root + "/saves/slot01.dat"));
+
+        QVERIFY(QDir(root + "/saves/system.dat").removeRecursively());
+        QVERIFY(controller.importPs2Save(card));
+        QVERIFY(QFileInfo::exists(root + "/saves/slot01.dat"));
+        QVERIFY(QFileInfo(root + "/saves/system.dat").isFile());
+    }
+    void firstLaunchAndMissingConfiguredSlotAreFriendly() {
+        Fixture f; QVERIFY(f.create()); QVERIFY(f.install(f.iso, {}, {}));
+        const QString root = f.root;
+        launcher::LauncherController controller(root, f.expected);
+        QCOMPARE(controller.saveSlots().size(), 1);
+        const auto row = controller.saveSlots().first().toMap();
+        QCOMPARE(row["fileName"].toString(), QString("slot01.dat"));
+        QVERIFY(!row["exists"].toBool());
+        QCOMPARE(row["stateText"].toString(), QString("нет сохранения"));
+        QCOMPARE(controller.activeSaveSlotInfo(), QString("нет сохранения"));
+        QVERIFY(controller.activeSaveSlotProgress().isEmpty());
+        QVERIFY(controller.activeSaveSlotDetails().isEmpty());
+        QCOMPARE(controller.saveDataMessage(), QString("сохранений пока нет"));
+        QQmlApplicationEngine engine; qmlProblems.clear(); auto* rootObject = loadUi(engine, controller);
+        QVERIFY2(rootObject, qPrintable(qmlProblems.join("\n")));
+        QCOMPARE(rootObject->findChild<QObject*>("homePlayTimeValue")->property("text").toString(),
+                 QString("— · сохранений пока нет"));
+        QCOMPARE(rootObject->findChild<QObject*>("homeSaveSlotSummary")->property("text").toString(),
+                 QString("slot01.dat · нет сохранения"));
+        QVERIFY(rootObject->findChild<QObject*>("homeSaveCard"));
+        rootObject->setProperty("currentPage", "Сохранения");
+        QCoreApplication::processEvents();
+        QCOMPARE(rootObject->findChild<QObject*>("noSavesHint")->property("visible").toBool(), true);
+        QVERIFY(controller.setActiveSaveSlot(100));
+        QCOMPARE(controller.saveSlots().size(), 1);
+        QCOMPARE(controller.saveSlots().first().toMap()["fileName"].toString(), QString("slot100.dat"));
+        QVERIFY(!controller.saveSlots().first().toMap()["exists"].toBool());
+        QCOMPARE(controller.activeSaveSlotName(), QString("slot100.dat"));
+        QVERIFY(!controller.activeSaveSlotValid());
+        const QString card = root + "/first.ps2";
+        QVERIFY(launcher_test::writeTestPs2Card(card, launcher_test::testGameSaveBlob()));
+        controller.openBrowser("importPs2", root);
+        controller.applyPickedPath("importPs2", QUrl::fromLocalFile(card));
+        QVERIFY(!controller.importChoiceOpen());
+        QVERIFY(QFileInfo::exists(root + "/saves/slot100.dat"));
+        engine.rootObjects().clear();
+    }
+    void importNewSlotIsDisabledAtIntLimit() {
+        QTemporaryDir temp; QVERIFY(temp.isValid());
+        const QString root = temp.path();
+        const int maxSlot = std::numeric_limits<int>::max();
+        QVERIFY(launcher_test::writeTestSlotFile(root + "/saves/slot01.dat", launcher_test::testGameSaveBlob()));
+        const QByteArray maxSlotBytes = launcher_test::testGameSaveBlobLonger();
+        QVERIFY(launcher_test::writeTestSlotFile(
+            root + "/saves/" + launcher::SaveManager::slotFileName(maxSlot), maxSlotBytes));
+        const QString card = root + "/input.ps2";
+        QVERIFY(launcher_test::writeTestPs2Card(card, launcher_test::testGameSaveBlob()));
+        launcher::LauncherController controller(root, {});
+        QVERIFY(controller.importPs2Save(card));
+        QVERIFY(controller.importChoiceOpen());
+        QVERIFY(!controller.importChoiceCanCreateNew());
+        QCOMPARE(controller.importChoiceNewSlot(), 0);
+        QQmlApplicationEngine engine; qmlProblems.clear(); auto* rootObject = loadUi(engine, controller);
+        QVERIFY2(rootObject, qPrintable(qmlProblems.join("\n")));
+        auto* newButton = rootObject->findChild<QObject*>("importNewSlotButton");
+        QVERIFY(newButton);
+        QVERIFY(!newButton->property("enabled").toBool());
+        rootObject->setProperty("importChoiceIndex", 0);
+        action(controller, 3);
+        QCOMPARE(rootObject->property("importChoiceIndex").toInt(), 0);
+        QVERIFY(!controller.acceptImportChoice(true));
+        QVERIFY(controller.importChoiceOpen());
+        action(controller, 4);
+        QVERIFY(!controller.importChoiceOpen());
+        QFile protectedSlot(root + "/saves/" + launcher::SaveManager::slotFileName(maxSlot));
+        QVERIFY(protectedSlot.open(QIODevice::ReadOnly));
+        QCOMPARE(protectedSlot.readAll(), maxSlotBytes);
+        engine.rootObjects().clear();
+        QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
     }
     void homeShowsParsedSavePlayTime() {
         Fixture f;
@@ -824,6 +952,10 @@ private slots:
         auto* value = root->findChild<QObject*>("homePlayTimeValue");
         QVERIFY(value);
         QCOMPARE(value->property("text").toString(), QString("2:02:05"));
+        QCOMPARE(root->findChild<QObject*>("homeSaveProgress")->property("text").toString(),
+                 QString("Глава 2 · Стих XIV"));
+        QCOMPARE(root->findChild<QObject*>("homeSaveDetails")->property("text").toString(),
+                 QString("Персонаж ур. 7 · Дракон ур. 12 · Оружие: 3"));
         engine.rootObjects().clear();
         QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
     }
@@ -841,7 +973,7 @@ private slots:
             QVERIFY(controller.savePlayTime().isEmpty());
             QCOMPARE(controller.savePlayTimeSeconds(), 0u);
             const QString message = corrupt ? QStringLiteral("сохранение повреждено")
-                                            : QStringLiteral("сохранение не найдено");
+                                            : QStringLiteral("сохранений пока нет");
             QCOMPARE(controller.saveDataMessage(), message);
             QQmlApplicationEngine engine;
             qmlProblems.clear();
@@ -854,71 +986,21 @@ private slots:
             QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
         }
     }
-    void saveCardLeaseRejectsControllerMutations() {
+    void nativeSaveSlotLeaseRejectsLaunch() {
 #if defined(Q_OS_WIN)
         QSKIP("POSIX flock lease test");
 #else
-        QTemporaryDir temp;
-        QVERIFY(temp.isValid());
-        const QString root = temp.path();
-        const QString card = root + "/saves/Slot1.ps2";
-        const QString other = root + "/saves/Slot2.ps2";
-        QVERIFY(writeValidCard(card));
-        QVERIFY(writeValidCard(other, 'b'));
-        const QString lockPath = QFileInfo(card).canonicalFilePath() + ".drakengard.lock";
-        const QByteArray nativeLockPath = QFile::encodeName(lockPath);
-        const int fd = ::open(nativeLockPath.constData(), O_CREAT | O_RDWR, 0600);
-        QVERIFY(fd >= 0);
-        QVERIFY(::flock(fd, LOCK_EX | LOCK_NB) == 0);
-
-        launcher::LauncherController controller(root, {});
-        QSignalSpy started(&controller, &launcher::LauncherController::gameStarted);
+        Fixture f; QVERIFY(f.create()); QVERIFY(f.install(f.iso, {}, {}));
+        const QString slot = f.root + "/saves/slot01.dat";
+        QVERIFY(launcher_test::writeTestSlotFile(slot, launcher_test::testGameSaveBlob()));
+        const QByteArray lockPath = QFile::encodeName(slot + ".drakengard.lock");
+        const int fd = ::open(lockPath.constData(), O_CREAT | O_RDWR, 0600);
+        QVERIFY(fd >= 0); QVERIFY(::flock(fd, LOCK_EX | LOCK_NB) == 0);
+        launcher::LauncherController controller(f.root, f.expected);
         controller.launchGame();
-        QVERIFY(controller.launchError().contains("используется"));
-        QCOMPARE(started.count(), 0);
-        const QString activeCard = controller.activeCardPath();
-        QVERIFY(!controller.setActiveCard(other));
-        QVERIFY(controller.savesError().contains("используется"));
-        QCOMPARE(controller.activeCardPath(), activeCard);
-        QVERIFY(controller.cardInUse());
-        QVERIFY(!controller.createManualBackup("blocked"));
-
-        QVERIFY(::flock(fd, LOCK_UN) == 0);
-        ::close(fd);
-        controller.refreshSaves();
-        QVERIFY(!controller.cardInUse());
-        QVERIFY(controller.createManualBackup("after release"));
+        QVERIFY(controller.launchError().contains("Слот сохранения используется"));
+        QVERIFY(::flock(fd, LOCK_UN) == 0); ::close(fd);
 #endif
-    }
-    void managedBackupCannotBecomeActiveCard() {
-        QTemporaryDir temp;
-        QVERIFY(temp.isValid());
-        const QString root = temp.path();
-        const QString card = root + "/saves/Slot1.ps2";
-        QVERIFY(writeValidCard(card));
-        launcher::LauncherController controller(root, {});
-        QVERIFY(controller.createManualBackup("managed"));
-        const QStringList backups = QDir(root + "/saves/backups").entryList({"*.ps2"}, QDir::Files);
-        QCOMPARE(backups.size(), 1);
-        const QString backup = root + "/saves/backups/" + backups.first();
-        QVERIFY(!controller.setActiveCard(backup));
-        QVERIFY(controller.savesError().contains("коп"));
-        QCOMPARE(controller.activeCardPath(), card);
-
-        QFile config(launcher::GameConfig::configPath(root));
-        QVERIFY(config.open(QIODevice::ReadOnly));
-        auto configBytes = config.readAll();
-        config.close();
-        configBytes.replace("active_card=saves/Slot1.ps2", "active_card=" + QDir(root).relativeFilePath(backup).toUtf8());
-        QVERIFY(writeFile(launcher::GameConfig::configPath(root), configBytes));
-        launcher::LauncherController restarted(root, {});
-        QCOMPARE(restarted.activeCardPath(), card);
-        QVERIFY(restarted.savesError().contains("коп"));
-        QVERIFY(QFile::remove(backup));
-        QVERIFY(QFileInfo::exists(card));
-        QVERIFY(restarted.cardValid());
-        QVERIFY(restarted.activeCardPath().contains("/saves/"));
-        QVERIFY(!restarted.activeCardPath().contains("/saves/backups/"));
     }
     void audioPersistenceFailureLeavesVolumeUntouched() {
 #if defined(Q_OS_WIN)
@@ -1147,78 +1229,27 @@ private slots:
         QVERIFY2(controller.launchError().contains("Drakengard.ini"), qPrintable(controller.launchError()));
         QVERIFY(controller.launchError().contains("изменён"));
     }
-    void launchUsesFreshConfiguredCardAndRejectsManagedBackup() {
+    void launchPassesNativeSaveSlotEnvironment() {
 #if defined(Q_OS_WIN)
         QSKIP("Native environment capture test is POSIX-only");
 #else
-        Fixture f;
-        QVERIFY(f.create());
-        QVERIFY(f.install(f.iso, {}, {}));
-        QVERIFY(writeFile(f.root + "/Drakengard",
-            "#!/bin/sh\nprintf '%s' \"$DRAKENGARD_MEMORY_CARD\" > \"$CARD_CAPTURE\"\n"));
-        QVERIFY(QFile::setPermissions(f.root + "/Drakengard",
-            QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        const QString customCard = f.root + "/saves/custom.ps2";
-        QVERIFY(writeValidCard(customCard));
-        const QString capture = f.root + "/card-env.txt";
-        struct RestoreEnv {
-            bool captureExisted = qEnvironmentVariableIsSet("CARD_CAPTURE");
-            QByteArray captureValue = qgetenv("CARD_CAPTURE");
-            ~RestoreEnv() {
-                if (captureExisted) qputenv("CARD_CAPTURE", captureValue);
-                else qunsetenv("CARD_CAPTURE");
-            }
-        } restore;
-        qputenv("CARD_CAPTURE", QFile::encodeName(capture));
+        Fixture f; QVERIFY(f.create()); QVERIFY(f.install(f.iso, {}, {}));
+        const QString stub = f.root + "/Drakengard";
+        QVERIFY(writeFile(stub, "#!/bin/sh\nprintf '%s|%s' \"$DRAKENGARD_NATIVE_SAVE_DIR\" \"$DRAKENGARD_SAVE_SLOT\" > \"$SAVE_CAPTURE\"\n"));
+        QVERIFY(QFile::setPermissions(stub, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString capture = f.root + "/save-env.txt";
+        ScopedEnvironment captureEnv("SAVE_CAPTURE", QFile::encodeName(capture).constData());
         launcher::LauncherController controller(f.root, f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
-        QByteArray updated = f.original;
-        updated.replace("active_card=saves/Slot1.ps2",
-            "active_card=" + QDir(f.root).relativeFilePath(customCard).toUtf8());
-        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), updated));
-        QSignalSpy started(&controller, &launcher::LauncherController::gameStarted);
+        QVERIFY(controller.setActiveSaveSlot(3));
         controller.launchGame();
         QTRY_VERIFY_WITH_TIMEOUT(!controller.gameActive(), 5000);
-        QCOMPARE(started.count(), 1);
-        QCOMPARE(controller.activeCardPath(), customCard);
-        QFile captured(capture);
-        QVERIFY(captured.open(QIODevice::ReadOnly));
-        QCOMPARE(captured.readAll(), QDir(f.root).relativeFilePath(customCard).toUtf8());
-
-        const QString backup = f.root + "/saves/backups/managed.ps2";
-        QVERIFY(writeValidCard(backup, 'b'));
-        updated.replace("active_card=" + QDir(f.root).relativeFilePath(customCard).toUtf8(),
-            "active_card=" + QDir(f.root).relativeFilePath(backup).toUtf8());
-        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), updated));
-        QSignalSpy failed(&controller, &launcher::LauncherController::gameFailed);
-        controller.launchGame();
-        QCOMPARE(failed.count(), 1);
-        QCOMPARE(started.count(), 1);
-        QVERIFY(controller.launchError().contains("резервных копий"));
+        QFile output(capture); QVERIFY(output.open(QIODevice::ReadOnly));
+        QCOMPARE(output.readAll(), QFile::encodeName(f.root + "/saves") + "|3");
 #endif
     }
+
 #if !defined(Q_OS_WIN)
-    void autoBackupRunsBeforeStubLaunchAndDeduplicates() {
-        Fixture f;
-        QVERIFY(f.create());
-        QVERIFY(f.install(f.iso, {}, {}));
-        QVERIFY(writeFile(f.root+"/Drakengard","#!/bin/sh\nsleep 0.15\nexit 0\n"));
-        QVERIFY(QFile::setPermissions(f.root+"/Drakengard",QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner));
-        QVERIFY(writeValidCard(f.root+"/saves/Slot1.ps2",'a'));
-        launcher::LauncherController controller(f.root,f.expected);
-        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(),5000);
-        controller.launchGame();
-        QTRY_VERIFY_WITH_TIMEOUT(!controller.gameActive(),5000);
-        QCOMPARE(controller.backupEntries().size(),1);
-        QCOMPARE(controller.backupEntries().first().toMap()["reasonLabel"].toString(),QString("Перед запуском"));
-        controller.launchGame();
-        QTRY_VERIFY_WITH_TIMEOUT(!controller.gameActive(),5000);
-        QCOMPARE(controller.backupEntries().size(),1);
-        QVERIFY(writeValidCard(f.root+"/saves/Slot1.ps2",'z'));
-        controller.launchGame();
-        QTRY_VERIFY_WITH_TIMEOUT(!controller.gameActive(),5000);
-        QCOMPARE(controller.backupEntries().size(),2);
-    }
     void gamepadIsSuppressedUntilStubProcessFinishes() {
         ScopedEnvironment debugTab("DRAKENGARD_DEBUG_TAB", "1");
         Fixture f;
