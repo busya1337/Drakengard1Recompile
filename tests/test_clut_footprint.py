@@ -40,6 +40,7 @@ class ClutFootprint(unittest.TestCase):
         gpu = (RUNNER / "gs_gpu.h").read_text(encoding="utf-8")
         bridge = (RUNNER / "gs_gpu_bridge.h").read_text(encoding="utf-8")
         footprint = gpu[gpu.index(" struct Footprint {"):gpu.index(" inline Footprint pendingFootprint;")]
+        profile = gpu[gpu.index(" inline bool ownershipProfileEnabled()"):gpu.index(" struct Device {")]
         gate = bridge[bridge.index("    template<class Tex, class Clut>"):bridge.index("    // Host uploads")]
         source = r"""
 #include <algorithm>
@@ -47,6 +48,8 @@ class ClutFootprint(unittest.TestCase):
 #include <bitset>
 #include <cassert>
 #include <cstdint>
+#include <cstdlib>
+#include <iostream>
 #include <mutex>
 #include <string_view>
 using U = uint32_t;
@@ -54,11 +57,22 @@ using Command = uint32_t[320];
 namespace gpu_detail {
 """ + footprint + r"""
 inline Footprint pendingFootprint;
+inline Footprint pendingWriteFootprint;
+""" + profile + r"""
 }
 struct Bridge {
     std::mutex queue;
     std::atomic<const void*> owner{};
+    const void* profileOwner{};
+    int flushes{};
     int drains{};
+    int publications{};
+    std::bitset<512> publishedPages;
+    void flushPending() { ++flushes; }
+    void publishPages(const std::bitset<512>& pages) {
+        ++publications;
+        publishedPages = pages;
+    }
     void drain(const char* reason) {
         assert(std::string_view(reason) == "LoadClutImmediate");
         ++drains;
@@ -68,19 +82,40 @@ struct Bridge {
 };
 struct Tex { U csm, cbp, cpsm; };
 struct Clut { U cou, cov, cbw; };
+gpu_detail::Footprint sourcePages(Tex tex, Clut clut) {
+    gpu_detail::Footprint source;
+    if (tex.csm == 0)
+        source.rectangle(tex.cbp, 1, tex.cpsm, 0, 0, 15, 15);
+    else {
+        const U x = clut.cou << 4;
+        const U y = clut.cov;
+        source.rectangle(tex.cbp, std::max(clut.cbw, 1u), tex.cpsm,
+                         x, y, x + 255u, y);
+    }
+    return source;
+}
 int main() {
     Bridge b;
+    b.profileOwner = &b;
     Clut c{0,0,1};
     auto check = [&](Tex t, Clut cl, U page, bool conflict) {
+        const auto expectedPages = sourcePages(t, cl).bits;
         gpu_detail::pendingFootprint.bits.reset();
         gpu_detail::pendingFootprint.bits.set(page);
+        gpu_detail::pendingWriteFootprint.bits.reset();
+        if (conflict) gpu_detail::pendingWriteFootprint.bits.set(page);
         b.owner.store(&b);
+        int beforeFlushes = b.flushes;
         int before = b.drains;
+        int beforePublications = b.publications;
         b.beforeClut(&b,t,cl);
-        assert((b.drains != before) == conflict);
+        assert(b.flushes - beforeFlushes == int(conflict));
+        assert(b.drains == before);
+        assert(b.publications == beforePublications + 1);
+        assert(b.publishedPages == expectedPages);
     };
     // CSM1 16x16, 32-bit and 16-bit. Nonaligned block bases can cross pages.
-    check({0,0,0},c,0,true);
+    check({0,0,0},c,0,false); // Read-only overlap does not flush.
     check({0,0,0},c,7,false);
     check({0,31,0},c,1,true);
     check({0,0,2},c,0,true);
@@ -96,9 +131,20 @@ int main() {
     check({1,0,63},c,300,true);
     gpu_detail::pendingFootprint.bits.set();
     b.owner.store(nullptr);
+    int beforeFlushes = b.flushes;
     int before = b.drains;
+    int beforePublications = b.publications;
     b.beforeClut(&b,Tex{0,0,0},c);
+    assert(b.flushes == beforeFlushes);
     assert(b.drains == before);
+    assert(b.publications == beforePublications);
+    if (gpu_detail::ownershipProfileEnabled()) {
+        assert(gpu_detail::ownershipProfile.cpuAccesses == 12);
+        assert(gpu_detail::ownershipProfile.fullPublications == 0);
+    } else {
+        assert(gpu_detail::ownershipProfile.cpuAccesses == 0);
+        assert(gpu_detail::ownershipProfile.overlappingPages == 0);
+    }
 }
 """
         with tempfile.TemporaryDirectory() as tmp:
@@ -108,7 +154,9 @@ int main() {
             subprocess.run([cxx, "-std=c++17", str(src), "-o", str(exe)], check=True)
             env = os.environ.copy()
             env["PATH"] = str(Path(cxx).resolve().parent) + os.pathsep + env.get("PATH", "")
-            subprocess.run([str(exe)], check=True, env=env)
+            for enabled in ("0", "1"):
+                env["DRAKENGARD_GS_OWNERSHIP_PROFILE"] = enabled
+                subprocess.run([str(exe)], check=True, env=env)
 
 
 if __name__ == "__main__":

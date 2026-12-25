@@ -1,0 +1,132 @@
+#pragma once
+#include "capture/gs_ppm.h"
+#include <cstdint>
+#include <cstdlib>
+#include <charconv>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <span>
+#include <string_view>
+#include <vector>
+
+namespace drakengard {
+// Updated under the GS state lock when the presentation request is built.
+// OFY values are drawing-context registers at latch time.
+struct GsFieldRegisters {
+    uint64_t csr{}, tick{};
+    uint16_t ofy[2]{};
+    uint64_t display2{}, dispfb2{};
+    bool hasPreferred{};
+    uint32_t prefFbp{}, prefFbw{}, prefPsm{}, prefDest{};
+};
+inline thread_local GsFieldRegisters gsFieldRegisters{};
+inline thread_local bool gsFieldRequestReplaced = false;
+inline thread_local bool gsFieldUsedPreferred = false;
+inline bool gsFieldCaptureEnabled() {
+    static const char* directory = std::getenv("DRAKENGARD_FIELD_CAPTURE_DIR");
+    return directory && *directory;
+}
+
+// Opt-in, bounded capture of the actual host-latched images before row reduction.
+// A missing tick is recorded as a gap and cannot establish adjacent-field behavior.
+inline void captureGsFields(uint64_t tick, uint64_t latchedMode, uint32_t width, uint32_t height,
+                            std::span<const uint8_t> rgba, uint32_t displayFbp, uint32_t sourceFbp) {
+    if (!gsFieldCaptureEnabled()) return;
+    static const char* directory = std::getenv("DRAKENGARD_FIELD_CAPTURE_DIR");
+    static const auto startTick = [] {
+        uint64_t value = 0;
+        if (const char* text = std::getenv("DRAKENGARD_FIELD_START_TICK")) {
+            const std::string_view input(text);
+            const auto result = std::from_chars(input.data(), input.data() + input.size(), value);
+            if (result.ec != std::errc{} || result.ptr != input.data() + input.size()) {
+                std::cerr << "[gs-field] invalid DRAKENGARD_FIELD_START_TICK\n";
+                return UINT64_MAX;
+            }
+        }
+        return value;
+    }();
+    static uint64_t previous = UINT64_MAX;
+    static unsigned count = 0;
+    static std::vector<uint8_t> previousPixels;
+    static uint32_t previousWidth = 0, previousHeight = 0;
+    // Temporary diagnostic trigger: restart the bounded burst on demand.
+    if (std::filesystem::exists("field-capture-now.flag")) {
+        std::error_code ignored;
+        std::filesystem::remove("field-capture-now.flag", ignored);
+        previous = UINT64_MAX;
+        count = 0;
+        previousPixels.clear();
+        previousWidth = previousHeight = 0;
+        std::cerr << "[gs-field] capture armed\n";
+    }
+    if (!directory || !*directory || tick < startTick || startTick == UINT64_MAX || count >= 8 || previous == tick ||
+        !width || !height || uint64_t(width) * height * 4 > rgba.size()) return;
+    try {
+        const std::filesystem::path dir(directory);
+        std::filesystem::create_directories(dir);
+        const auto stem = dir / ("field-" + std::to_string(tick));
+        auto ppm = stem; ppm += ".ppm";
+        auto info = stem; info += ".txt";
+        if (std::filesystem::exists(ppm) || std::filesystem::exists(info)) {
+            std::cerr << "[gs-field] output already exists\n";
+            count = 8; return;
+        }
+        std::ofstream image(ppm, std::ios::binary);
+        writeGsPpm(image, width, height, rgba.first(size_t(width) * height * 4));
+        image.close();
+        std::ofstream log(info);
+        const size_t bytes = size_t(width) * height * 4;
+        uint64_t changed = 0;
+        const bool comparable = previousWidth == width && previousHeight == height && previousPixels.size() == bytes;
+        if (comparable) {
+            for (size_t p = 0; p < bytes; p += 4)
+                if (rgba[p] != previousPixels[p] || rgba[p+1] != previousPixels[p+1] ||
+                    rgba[p+2] != previousPixels[p+2]) ++changed;
+        }
+        const bool registersValid = !gsFieldRequestReplaced && gsFieldRegisters.tick == tick;
+        const int field = registersValid ? int((gsFieldRegisters.csr >> 13) & 1) : -1;
+        const int expected = int(tick & 1);
+        const bool adjacent = previous != UINT64_MAX && tick > previous && tick - previous == 1;
+        log << "tick=" << tick << " previous=" << previous << " adjacent=" << adjacent
+            << " request_replaced=" << gsFieldRequestReplaced << " registers_valid=" << registersValid
+            << " field_expected=" << expected << " field=" << field
+            << " field_mismatch=" << (registersValid ? int(field != expected) : -1)
+            << " csr=" << (registersValid ? std::to_string(gsFieldRegisters.csr) : "unavailable")
+            << " smode2=" << latchedMode
+            << " ofy0=" << (registersValid ? int(gsFieldRegisters.ofy[0]) : -1)
+            << " ofy1=" << (registersValid ? int(gsFieldRegisters.ofy[1]) : -1)
+            << " width=" << width << " height=" << height
+            << " display_fbp=" << displayFbp << " source_fbp=" << sourceFbp
+            << " used_preferred=" << gsFieldUsedPreferred
+            << " has_pref=" << (registersValid ? int(gsFieldRegisters.hasPreferred) : -1)
+            << " pref_fbp=" << (registersValid ? int(gsFieldRegisters.prefFbp) : -1)
+            << " pref_fbw=" << (registersValid ? int(gsFieldRegisters.prefFbw) : -1)
+            << " pref_psm=" << (registersValid ? int(gsFieldRegisters.prefPsm) : -1)
+            << " pref_dest=" << (registersValid ? int(gsFieldRegisters.prefDest) : -1)
+            << " display2=0x" << std::hex << (registersValid ? gsFieldRegisters.display2 : 0)
+            << " dispfb2=0x" << (registersValid ? gsFieldRegisters.dispfb2 : 0) << std::dec
+            << " comparable=" << comparable << " changed_rgb_pixels=" << changed << '\n';
+        // Per-row non-dark pixel bounds allow inspection of moving HUD edges.
+        for (uint32_t y = 0; y < height; ++y) {
+            uint32_t first = width, last = 0, pixels = 0;
+            for (uint32_t x = 0; x < width; ++x) {
+                const auto p = (size_t(y) * width + x) * 4;
+                if (rgba[p] >= 32 || rgba[p+1] >= 32 || rgba[p+2] >= 32) {
+                    if (!pixels) first = x;
+                    last = x; ++pixels;
+                }
+            }
+            if (pixels) log << y << ' ' << first << ' ' << last << ' ' << pixels << '\n';
+        }
+        log.close();
+        if (!image || !log) throw std::runtime_error("field capture write failed");
+        previousPixels.assign(rgba.begin(), rgba.begin() + bytes);
+        previousWidth = width; previousHeight = height;
+        previous = tick; ++count;
+    } catch (const std::exception& e) {
+        std::cerr << "[gs-field] " << e.what() << '\n';
+        count = 8;
+    }
+}
+}

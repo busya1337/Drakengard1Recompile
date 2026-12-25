@@ -12,9 +12,21 @@ function(drakengard_track_gpu_upload variable)
         message(FATAL_ERROR "Missing end of GS upload method")
     endif()
     string(SUBSTRING "${tail}" 0 ${finish} body)
-    set(call "drakengard::gpuBridge.beforeUpload(this, m_transfer.bitbltbuf.dbp, m_transfer.bitbltbuf.dbw, m_transfer.bitbltbuf.dpsm, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, m_transfer.trxreg.rrw, m_transfer.trxreg.rrh);")
+    set(before_call "drakengard::gpuBridge.beforeUpload(this, m_transfer.bitbltbuf.dbp, m_transfer.bitbltbuf.dbw, m_transfer.bitbltbuf.dpsm, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, m_transfer.trxreg.rrw, m_transfer.trxreg.rrh, data && m_vram, sizeBytes, m_transferState.direction, m_transferState.copiedPixels, m_transferState.totalPixels, m_transferState.x, m_transferState.y);")
+    set(upload_scope "drakengard::GpuBridge::UploadScope gpuUploadScope(drakengard::gpuBridge, this);")
+    set(call "drakengard::gpuBridge.observeUpload(this, m_transfer.bitbltbuf.dbp, m_transfer.bitbltbuf.dbw, m_transfer.bitbltbuf.dpsm, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, m_transfer.trxreg.rrw, m_transfer.trxreg.rrh, data && m_vram, sizeBytes, m_transferState.direction, m_transferState.copiedPixels, m_transferState.totalPixels, m_transferState.x, m_transferState.y);\n    ${before_call}\n    ${upload_scope}")
+    # Upgrade an already overlaid backend when regenerating in place.
+    string(REPLACE "m_transferState.copiedPixels, m_transferState.totalPixels);"
+        "m_transferState.copiedPixels, m_transferState.totalPixels, m_transferState.x, m_transferState.y);" body "${body}")
+    string(REPLACE "drakengard::gpuBridge.beforeUpload(this, m_transfer.bitbltbuf.dbp, m_transfer.bitbltbuf.dbw, m_transfer.bitbltbuf.dpsm, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, m_transfer.trxreg.rrw, m_transfer.trxreg.rrh);"
+        "${before_call}" body "${body}")
+    string(REPLACE "drakengard::gpuBridge.beforeUpload(this, m_transfer.bitbltbuf.dbp, m_transfer.bitbltbuf.dbw, m_transfer.bitbltbuf.dpsm, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, m_transfer.trxreg.rrw, m_transfer.trxreg.rrh, sizeBytes, m_transferState.copiedPixels, m_transferState.totalPixels, m_transferState.x, m_transferState.y);"
+        "${before_call}" body "${body}")
     string(REPLACE "drakengard::gpuBridge.barrier(this, __func__);" "${call}" body "${body}")
     string(REPLACE "drakengard::gpuBridge.barrier(this);" "${call}" body "${body}")
+    if(NOT body MATCHES "GpuBridge::UploadScope")
+        string(REPLACE "${before_call}" "${before_call}\n    ${upload_scope}" body "${body}")
+    endif()
     if(NOT body MATCHES "gpuBridge[.]beforeUpload")
         message(FATAL_ERROR "Missing GS upload barrier")
     endif()
@@ -22,6 +34,36 @@ function(drakengard_track_gpu_upload variable)
     math(EXPR end "${begin} + ${finish}")
     string(SUBSTRING "${src}" ${end} -1 suffix)
     set("${variable}" "${prefix}${body}${suffix}" PARENT_SCOPE)
+endfunction()
+
+function(drakengard_track_gpu_cpu_writes variable)
+    set(src "${${variable}}")
+    string(FIND "${src}" "gpuBridge.afterCpuWrite" tracked)
+    if(tracked GREATER_EQUAL 0)
+        return()
+    endif()
+    # Direct CPU writes leave the host page newer than the GPU mirror.
+    string(REPLACE "    drakengard::gpuBridge.barrier(this, __func__);\n    drakengard::gsFrameReplayCapture.vramWrite(this);\n    WriteVramUnlocked(psm, base, bw, x, y, value);"
+        "    drakengard::gpuBridge.barrier(this, __func__);\n    drakengard::gsFrameReplayCapture.vramWrite(this);\n    WriteVramUnlocked(psm, base, bw, x, y, value);\n    drakengard::gpuBridge.afterCpuWrite(this, base, bw, psm, x, y);"
+        next "${src}")
+    if(next STREQUAL src)
+        message(FATAL_ERROR "Pinned GS WriteVram hook point changed")
+    endif()
+    set(src "${next}")
+    string(REPLACE "    m_transferState.copiedPixels = total;\n    m_transferState.direction = 3u;\n}\n\nvoid GSCpuBackend::PerformLocalToHostTransfer()"
+        "    drakengard::gpuBridge.afterCpuLocalTransfer(this);\n    m_transferState.copiedPixels = total;\n    m_transferState.direction = 3u;\n}\n\nvoid GSCpuBackend::PerformLocalToHostTransfer()"
+        next "${src}")
+    if(next STREQUAL src)
+        message(FATAL_ERROR "Pinned GS local transfer hook point changed")
+    endif()
+    set(src "${next}")
+    string(REPLACE "        m_vram = vram;\n        m_vramSize = vramSize;\n        ResetUnlocked();"
+        "        m_vram = vram;\n        m_vramSize = vramSize;\n        ResetUnlocked();\n        drakengard::gpuBridge.backingChanged(this);"
+        next "${src}")
+    if(next STREQUAL src)
+        message(FATAL_ERROR "Pinned GS backing hook point changed")
+    endif()
+    set("${variable}" "${next}" PARENT_SCOPE)
 endfunction()
 
 function(drakengard_gpu_raster variable)
@@ -35,6 +77,7 @@ function(drakengard_gpu_raster variable)
         string(REPLACE "gpuBridge.barrier(this)" "gpuBridge.barrier(this, __func__)" src "${src}")
         string(REPLACE [[gpuBridge.barrier(&cpu)]] [[gpuBridge.barrier(&cpu, "ReleaseCpuBacking")]] src "${src}")
         drakengard_track_gpu_upload(src)
+        drakengard_track_gpu_cpu_writes(src)
         set("${variable}" "${src}" PARENT_SCOPE)
         return()
     endif()
@@ -66,7 +109,7 @@ function(drakengard_gpu_raster variable)
         drakengard_replace_pinned(src "// CPU backend is immediate. GPU backends may ${comment}"
             "${boundary}" "synchronize GPU writes")
     endforeach()
-    drakengard_replace_pinned(src "    const auto snapshotTexture = [&](bool compact = false) {"
+    drakengard_replace_pinned(src "    if (const auto* sink = drakengard::GsTextureSnapshotScope::active)"
         [=[    if (drakengard::useGpuRaster()) {
         const auto& state = batch.state;
         const auto& tex = state.context.tex0;
@@ -75,7 +118,7 @@ function(drakengard_gpu_raster variable)
         });
         return;
     }
-    const auto snapshotTexture = [&](bool compact = false) {]=] "route guest draw before CPU paths")
+    if (const auto* sink = drakengard::GsTextureSnapshotScope::active)]=] "route guest draw before CPU paths")
 
     drakengard_replace_pinned(src "    const uint32_t x0 = context.scissor.x0;"
         [=[    if (drakengard::useGpuRaster()) {
@@ -134,10 +177,89 @@ function(drakengard_gpu_raster variable)
     string(REPLACE "gpuBridge.barrier(this)" "gpuBridge.barrier(this, __func__)" src "${src}")
     string(REPLACE [[gpuBridge.barrier(&cpu)]] [[gpuBridge.barrier(&cpu, "ReleaseCpuBacking")]] src "${src}")
     drakengard_track_gpu_upload(src)
+    drakengard_track_gpu_cpu_writes(src)
+    drakengard_replace_pinned(src
+        [=[void GSCpuBackend::Flush()
+{
+    DrainCpuCommands();
+    std::lock_guard<std::mutex> lock(m_mutex);
+    drakengard::gpuBridge.barrier(this, __func__);
+}]=]
+        [=[void GSCpuBackend::Flush()
+{
+    static const bool profile = [] {
+        const char *value = std::getenv("DRAKENGARD_GS_FLUSH_PROFILE");
+        return value && value[0] == '1' && value[1] == '\0';
+    }();
+    if (!profile)
+    {
+        DrainCpuCommands();
+        std::lock_guard<std::mutex> lock(m_mutex);
+        drakengard::gpuBridge.barrier(this, __func__);
+        return;
+    }
+
+    using Clock = std::chrono::steady_clock;
+    static std::mutex profileMutex;
+    static uint64_t drainNs = 0;
+    static uint64_t lockNs = 0;
+    static uint64_t barrierNs = 0;
+    static uint64_t calls = 0;
+
+    const auto drainStart = Clock::now();
+    DrainCpuCommands();
+    const auto drainEnd = Clock::now();
+
+    std::unique_lock<std::mutex> lock(m_mutex, std::defer_lock);
+    const auto lockStart = Clock::now();
+    lock.lock();
+    const auto lockEnd = Clock::now();
+
+    const auto barrierStart = Clock::now();
+    drakengard::gpuBridge.barrier(this, __func__);
+    const auto barrierEnd = Clock::now();
+    lock.unlock();
+
+    const auto drainElapsed = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(drainEnd - drainStart).count());
+    const auto lockElapsed = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(lockEnd - lockStart).count());
+    const auto barrierElapsed = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(barrierEnd - barrierStart).count());
+    std::lock_guard<std::mutex> profileLock(profileMutex);
+    drainNs += drainElapsed;
+    lockNs += lockElapsed;
+    barrierNs += barrierElapsed;
+    if (++calls == 60u)
+    {
+        std::cerr << "[gs-flush-profile] calls=" << calls
+                  << " drain_ms=" << (drainNs / 1e6)
+                  << " lock_ms=" << (lockNs / 1e6)
+                  << " barrier_ms=" << (barrierNs / 1e6)
+                  << " total_ms=" << ((drainNs + lockNs + barrierNs) / 1e6) << '\n';
+        drainNs = lockNs = barrierNs = calls = 0;
+    }
+}]=] "GS Flush timing profile")
     if(WIN32)
         string(APPEND src "\n#include \"gs_gpu_wgl.h\"\n")
     else()
         string(APPEND src "\n#include \"gs_gpu_glx.h\"\n")
+    endif()
+    string(FIND "${src}" "GSCpuBackend::SubmitImmediate(" submitImmediateBegin)
+    if(submitImmediateBegin LESS 0)
+        message(FATAL_ERROR "Missing GS SubmitImmediate method")
+    endif()
+    string(SUBSTRING "${src}" ${submitImmediateBegin} -1 submitImmediateTail)
+    string(FIND "${submitImmediateTail}" "\n}\n" submitImmediateFinish)
+    if(submitImmediateFinish LESS 0)
+        message(FATAL_ERROR "Missing end of GS SubmitImmediate method")
+    endif()
+    string(SUBSTRING "${submitImmediateTail}" 0 ${submitImmediateFinish} submitImmediateBody)
+    string(FIND "${submitImmediateBody}" "drakengard::gsFrameReplayCapture.draw(" drawCapturePos)
+    string(FIND "${submitImmediateBody}" "if (drakengard::useGpuRaster()) {" gpuRasterPos)
+    string(FIND "${submitImmediateBody}" "if (const auto* sink = drakengard::GsTextureSnapshotScope::active)" textureSinkPos)
+    if(NOT (drawCapturePos GREATER_EQUAL 0 AND gpuRasterPos GREATER_EQUAL 0 AND textureSinkPos GREATER_EQUAL 0 AND drawCapturePos LESS gpuRasterPos AND gpuRasterPos LESS textureSinkPos))
+        message(FATAL_ERROR "GS draw capture must run before the GPU raster early return")
     endif()
     set("${variable}" "${src}" PARENT_SCOPE)
 endfunction()

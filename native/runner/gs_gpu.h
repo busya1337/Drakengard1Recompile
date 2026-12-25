@@ -1,12 +1,16 @@
 #pragma once
+#include "gs_frontend_profile.h"
 #include "gs_gpu_context.h"
 #include "gs_gpu_shader.h"
 #include "gs_cpu_fastpath.h"
+#include "gs_gpu_shadow.h"
+#include "gs_dispatch_check_policy.h"
 #include <stdexcept>
 #include <string>
 #include <chrono>
 #include <bitset>
 #include <iostream>
+#include <cstdlib>
 
 namespace drakengard {
 namespace gpu_detail {
@@ -44,9 +48,12 @@ template<class Signature> auto load(const char* name) {
                 bits.set((first+col)&511u);
         }
     }
-    void command(const Command& c) {
+    void command(const Command& c,bool dispatchOnly=false) {
         rectangle(c[2],c[3],c[4],c[0],c[1],c[30],c[31]);
-        rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);
+        // writePixel reads depth only for ZTST 2/3 and writes it only
+        // when ZMSK is zero. Keep depth in the CPU ownership footprint.
+        if(!dispatchOnly||!c[11]||((c[8]>>17)&3u)>=2u)
+            rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);
         if(c[26]&1u) {
             if(!c[15]||!c[16]){bits.set();return;}
             U x=(c[17]&3u)>=2u?1023u:c[15]-1;
@@ -56,9 +63,120 @@ template<class Signature> auto load(const char* name) {
     }
  };
  inline Footprint pendingFootprint;
+ inline Footprint pendingWriteFootprint;
+ struct UploadEvent {
+     std::size_t commandIndex{};
+     std::bitset<512> pages;
+     std::vector<uint8_t> snapshot;
+ };
+ // Diagnostic estimate only. Actual readbacks remain unchanged.
+ inline bool ownershipProfileEnabled() {
+    static const bool enabled=[] {
+        const char* value=std::getenv("DRAKENGARD_GS_OWNERSHIP_PROFILE");
+        return value && value[0]=='1';
+    }();
+    return enabled;
+ }
+ struct OwnershipProfile {
+    std::bitset<512> hypotheticalDirty;
+    uint64_t flushes{}, eagerPages{}, cpuAccesses{}, overlappingPages{}, fullPublications{};
+    void submitted(const std::bitset<512>& pages) {
+        hypotheticalDirty |= pages;
+        eagerPages += pages.count();
+        ++flushes;
+    }
+    void cpuAccess(const std::bitset<512>& pages,bool full) {
+        auto overlap=hypotheticalDirty & pages;
+        ++cpuAccesses;
+        overlappingPages+=overlap.count();
+        if(full)++fullPublications;
+        hypotheticalDirty &= ~pages;
+        if(cpuAccesses % 4096 == 0)
+            std::cerr<<"[gs-ownership-profile] flushes="<<flushes
+                <<" eager_pages="<<eagerPages<<" cpu_accesses="<<cpuAccesses
+                <<" overlap_pages="<<overlappingPages<<" full_publications="<<fullPublications<<std::endl;
+    }
+ };
+ inline OwnershipProfile ownershipProfile;
+ // Conservative page accesses matching writePixel and texel in the shader.
+ // Framebuffer reads are unconditional when writePixel reaches the test.
+ struct DispatchAccess {
+    Footprint reads, writes;
+    explicit DispatchAccess(const Command& c) {
+        reads.rectangle(c[2],c[3],c[4],c[0],c[1],c[30],c[31]);
+        writes.rectangle(c[2],c[3],c[4],c[0],c[1],c[30],c[31]);
+        // put may read or atomically modify the destination word.
+        if(!c[11] || ((c[8]>>17)&3u)>=2u)
+            reads.rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);
+        if(!c[11]) writes.rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);
+        if(c[26]&1u) {
+            if(!c[15]||!c[16]) reads.bits.set();
+            else reads.rectangle(c[12],c[13],c[14],0,0,
+                (c[17]&3u)>=2u?1023u:c[15]-1,
+                ((c[17]>>2)&3u)>=2u?1023u:c[16]-1);
+        }
+    }
+ };
+ struct DispatchAccessProfile {
+    std::bitset<512> reads,writes;
+    uint64_t readOnly{},raw{},war{},waw{};
+    void before(const Command& c,bool barrier) {
+        DispatchAccess current(c);
+        bool r=(writes & current.reads.bits).any();
+        bool a=(reads & current.writes.bits).any();
+        bool w=(writes & current.writes.bits).any();
+        if(r)++raw;
+        if(a)++war;
+        if(w)++waw;
+        if(!r&&!a&&!w&&(reads & current.reads.bits).any())++readOnly;
+        if(barrier){reads.reset();writes.reset();}
+        reads|=current.reads.bits;
+        writes|=current.writes.bits;
+    }
+ };
+ inline bool dispatchProfileEnabled() {
+    static const bool enabled=[] {
+        const char* value=std::getenv("DRAKENGARD_GS_DISPATCH_PROFILE");
+        return value && value[0]=='1';
+    }();
+    return enabled;
+ }
+ // Commands with disjoint GS pages can execute without a shader-storage
+ // barrier between them. Track all accesses since the last barrier.
+ struct DispatchHazards {
+    std::bitset<512> accessed;
+    std::bitset<512> reads,writes;
+    bool readWrite;
+    explicit DispatchHazards(bool rw=false):readWrite(rw) {}
+    bool before(const Command& c) {
+        if(readWrite) {
+            DispatchAccess current(c);
+            bool conflict=(writes & (current.reads.bits|current.writes.bits)).any() ||
+                (reads & current.writes.bits).any();
+            if(conflict){reads.reset();writes.reset();}
+            reads|=current.reads.bits;
+            writes|=current.writes.bits;
+            return conflict;
+        }
+        Footprint current;
+        current.command(c,true);
+        bool conflict=(accessed & current.bits).any();
+        if(conflict)accessed.reset();
+        accessed|=current.bits;
+        return conflict;
+    }
+ };
+ inline bool dispatchRwBarriersEnabled() {
+    static const bool enabled=[] {
+        const char* value=std::getenv("DRAKENGARD_GS_DISPATCH_RW_BARRIERS");
+        return value && value[0]=='1';
+    }();
+    return enabled;
+ }
  struct Device {
     static constexpr U ssbo=0x90d2, size=4194304;
-    U program{},buffers[3]{};
+    static constexpr U timeQueryCapacity=256;
+    U program{},programFast{},programTri{},programSprite{},buffers[3]{};
     void (*bind)(U,U)=load<void(U,U)>("glBindBuffer");
     void (*allocate)(U,ptrdiff_t,const void*,U)=load<void(U,ptrdiff_t,const void*,U)>("glBufferData");
     void (*select)(U)=load<void(U)>("glUseProgram");
@@ -77,14 +195,20 @@ template<class Signature> auto load(const char* name) {
         throw std::runtime_error(buf);
     }
     Device(){
-        auto s=load<U(U)>("glCreateShader")(0x91b9);
-        const char* text=shader;
-        load<void(U,int,const char**,const int*)>("glShaderSource")(s,1,&text,nullptr);
-        load<void(U)>("glCompileShader")(s);check(s,false);
-        program=load<U()>("glCreateProgram")();
-        load<void(U,U)>("glAttachShader")(program,s);
-        load<void(U)>("glLinkProgram")(program);check(program,true);
-        load<void(U)>("glDeleteShader")(s);
+        auto makeProgram=[&](const char* text){
+            auto s=load<U(U)>("glCreateShader")(0x91b9);
+            load<void(U,int,const char**,const int*)>("glShaderSource")(s,1,&text,nullptr);
+            load<void(U)>("glCompileShader")(s);check(s,false);
+            U p=load<U()>("glCreateProgram")();
+            load<void(U,U)>("glAttachShader")(p,s);
+            load<void(U)>("glLinkProgram")(p);check(p,true);
+            load<void(U)>("glDeleteShader")(s);
+            return p;
+        };
+        program=makeProgram(shader);
+        programFast=makeProgram(shaderFast);
+        programTri=makeProgram(shaderTri);
+        programSprite=makeProgram(shaderSprite);
         load<void(int,U*)>("glGenBuffers")(3,buffers);
         // Tables encode bit positions in an 8 KiB page, independent of base.
         std::vector<U> tab;
@@ -124,75 +248,811 @@ template<class Signature> auto load(const char* name) {
             U pages=(y/h)*(c[13]*64/w)+x/w+1;
             range(c[12]>>5,pages+((c[12]&31)?1:0));
         }
-        template<class F> U each(F fn)const{
+        template<class F> U each(F fn,U maxGap=0)const{
             U total=0;
             for(U j=0;j<512;){
                 if(!bits[j]){++j;continue;}
                 const U start=j++;
-                // Merge only contiguous pages, preserving clean host memory.
-                while(j<512&&bits[j])++j;
-                U bytes=(j-start)*8192;
+                U end=j;
+                // Uploads may include small gaps because host memory is
+                // authoritative before dispatch. Readbacks must leave gaps alone.
+                while(j<512){
+                    if(bits[j]){end=++j;continue;}
+                    if(j-end>=maxGap)break;
+                    ++j;
+                }
+                U bytes=(end-start)*8192;
                 fn(start*8192,bytes);
                 total+=bytes;
+                j=end;
             }
             return total;
         }
     };
     void (*update)(U,ptrdiff_t,ptrdiff_t,const void*)=load<void(U,ptrdiff_t,ptrdiff_t,const void*)>("glBufferSubData");
-    uint64_t writes{},reads{},syncNs{},drawCount{};
-    void submit(){
+    uint64_t writes{},reads{},syncNs{},drawCount{},dispatchBarriers{},uploadCalls{},readbackCalls{};
+     U timeQueries[timeQueryCapacity]{},timeQueryModes[timeQueryCapacity]{},timeRingNext{},timeRingRead{},timeQueriesPending{};
+    bool timeQueriesReady{};
+    uint64_t queryTimeNs{},queryTimeCount{},queryTimeMax{};
+    DispatchAccessProfile dispatchProfile;
+    std::bitset<512> gpuNewer;
+    bool storageReady{};
+    std::vector<UploadEvent> uploadEvents;
+    uint64_t stagedUploadBytes{};
+     static bool gpuTimeProfilingEnabled() {
+        static const bool enabled=[] {
+            const char* value=std::getenv("DRAKENGARD_GS_GPU_TIME");
+            return value&&value[0]=='1';
+        }();
+        return enabled;
+     }
+     static bool gpuTestCycleEnabled() {
+        static const bool enabled=[] {
+            const char* value=std::getenv("DRAKENGARD_GS_GPU_TEST_CYCLE");
+            return value&&value[0]=='1';
+        }();
+        return enabled;
+     }
+     static uint64_t gpuTestDelayMs() {
+        static const uint64_t delay=[] {
+            const char* value=std::getenv("DRAKENGARD_GS_GPU_TEST_DELAY_MS");
+            return value?uint64_t(std::strtoull(value,nullptr,10)):0;
+        }();
+        return delay;
+     }
+     void drainGpuTimeQueries() {
+        if(!gpuTimeProfilingEnabled()||!timeQueriesPending)return;
+        static auto available=load<void(U,U,U*)>("glGetQueryObjectuiv");
+        static auto result=load<void(U,U,uint64_t*)>("glGetQueryObjectui64v");
+        const U reportEvery=gpuTestCycleEnabled()?16:64;
+        U lastMode{};
+        while(timeQueriesPending){
+            U ready{};
+            available(timeQueries[timeRingRead],0x8867,&ready);
+            if(!ready)break;
+            uint64_t ns{};
+            result(timeQueries[timeRingRead],0x8866,&ns);
+            lastMode=timeQueryModes[timeRingRead];
+            queryTimeNs+=ns;
+            queryTimeMax=std::max(queryTimeMax,ns);
+            ++queryTimeCount;
+            timeRingRead=(timeRingRead+1)%timeQueryCapacity;
+            --timeQueriesPending;
+            if(queryTimeCount==reportEvery){
+                std::cerr<<"[gs-gpu-time] submits="<<queryTimeCount
+                    <<" total_ms="<<queryTimeNs*1e-6
+                    <<" avg_ms="<<(double(queryTimeNs)*1e-6/double(queryTimeCount))
+                    <<" max_ms="<<queryTimeMax*1e-6<<" mode="<<lastMode<<std::endl;
+                queryTimeNs=queryTimeCount=queryTimeMax=0;
+            }
+        }
+    }
+    static bool checkErrorsEnabled() {
+        static const bool enabled=[] {
+            const char* value=std::getenv("DRAKENGARD_GS_CHECK_ERRORS");
+            return value&&value[0]=='1';
+        }();
+        return enabled;
+    }
+    void invalidateStorage() noexcept {
+        uploadEvents.clear();
+        stagedUploadBytes=0;
+        storageReady=false;
+        gpuNewer.reset();
+        shadow.invalidateAll();
+    }
+    void ensureStorage(uint8_t* host) {
+        if(storageReady||!host)return;
+        bind(ssbo,buffers[0]);
+        allocate(ssbo,size,host,0x88e8);
+        barrier(0x2200);
+        if(auto e=error()){
+            invalidateStorage();
+            throw std::runtime_error("GS GPU GL error "+std::to_string(e));
+        }
+        storageReady=true;
+        gpuNewer.reset();
+        writes+=size;
+        ++uploadCalls;
+        shadow.record(0,size,host);
+    }
+    void queueUpload(const std::bitset<512>& pages,uint8_t* host) {
+        if(!storageReady||!host||pages.none())return;
+        const auto commandIndex=cmds.size();
+        if(!uploadEvents.empty()&&uploadEvents.back().commandIndex==commandIndex){
+            auto& event=uploadEvents.back();
+            const auto previousPages=event.pages;
+            const auto mergedPages=previousPages|pages;
+            const auto previousCount=previousPages.count();
+            event.snapshot.resize(mergedPages.count()*8192);
+            std::size_t oldPage=previousCount;
+            std::size_t newPage=mergedPages.count();
+            for(int page=511;page>=0;--page){
+                if(!mergedPages[page])continue;
+                const std::size_t destination=(newPage-1)*8192;
+                if(pages[page])
+                    std::memcpy(event.snapshot.data()+destination,host+page*8192,8192);
+                else {
+                    const std::size_t source=(oldPage-1)*8192;
+                    std::memmove(event.snapshot.data()+destination,event.snapshot.data()+source,8192);
+                }
+                if(previousPages[page])--oldPage;
+                --newPage;
+            }
+            event.pages=mergedPages;
+            stagedUploadBytes+=event.snapshot.size()-(previousCount*8192);
+            return;
+        }
+        UploadEvent event;
+        event.commandIndex=commandIndex;
+        event.pages=pages;
+        event.snapshot.resize(pages.count()*8192);
+        std::size_t offset=0;
+        for(unsigned page=0;page<512;++page)if(pages[page]){
+            std::memcpy(event.snapshot.data()+offset,host+page*8192,8192);
+            offset+=8192;
+        }
+        stagedUploadBytes+=event.snapshot.size();
+        uploadEvents.push_back(std::move(event));
+    }
+    void publish(const std::bitset<512>& pages,uint8_t* host){
+        drainGpuTimeQueries();
+        static uint64_t publishCount{};
+        const bool periodicErrorCheck=++publishCount%128==0;
+        if(!host||!storageReady)return;
+        static const bool profile=[] {
+            const char* value=std::getenv("DRAKENGARD_GS_READBACK_PROFILE");
+            return value&&value[0]=='1';
+        }();
+        static uint64_t profilePublishes{},profileCalls{},profileBytes{},profileNs{},profileBarrierNs{};
+        if(profile)++profilePublishes;
+        auto reportReadbackProfile=[&]{
+            if(profile&&profilePublishes%64==0){
+                std::cerr<<"[gs-gpu-readback] calls="<<profileCalls<<" bytes="<<profileBytes
+                    <<" ms="<<profileNs*1e-6<<" barrier_ms="<<profileBarrierNs*1e-6<<" per_call_ms="
+                    <<(profileCalls?double(profileNs)*1e-6/double(profileCalls):0.0)<<std::endl;
+                profileCalls=profileBytes=profileNs=profileBarrierNs=0;
+            }
+        };
+        Pages download;
+        download.bits=pages&gpuNewer;
+        if(download.bits.none()){
+            reportReadbackProfile();
+            return;
+        }
+        if(profile){
+            const auto barrierStarted=std::chrono::steady_clock::now();
+            barrier(0x2200);
+            profileBarrierNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now()-barrierStarted).count();
+        }else barrier(0x2200);
+        bind(ssbo,buffers[0]);
+        const uint64_t callStart=readbackCalls,byteStart=reads;
+        auto readPages=[&]{
+            return download.each([&](U pos,U len){
+                ++readbackCalls;read(ssbo,pos,len,host+pos);
+                shadow.record(pos,len,host);
+            });
+        };
+        if(profile){
+            const auto readbackStarted=std::chrono::steady_clock::now();
+            reads+=readPages();
+            profileCalls+=readbackCalls-callStart;
+            profileBytes+=reads-byteStart;
+            profileNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now()-readbackStarted).count();
+            reportReadbackProfile();
+        }else reads+=readPages();
+        if(checkErrorsEnabled()||periodicErrorCheck){
+            if(auto e=error()){
+                invalidateStorage();
+                throw std::runtime_error("GS GPU GL error "+std::to_string(e));
+            }
+        }
+        gpuNewer&=~download.bits;
+    }
+    void publishAll(uint8_t* host) {
+        std::bitset<512> all; all.set();
+        publish(all,host);
+    }
+    static bool shadowRequested() {
+        const char* value=std::getenv("DRAKENGARD_GS_SHADOW_UPLOAD");
+        return value && value[0]=='1';
+    }
+    GpuUploadShadow shadow{shadowRequested()};
+    DispatchCheckPolicy selfCheckPolicy;
+    void dispatchCheckSummary(const char* reason) const {
+        const auto& p=selfCheckPolicy;
+        std::cerr<<"[gs-dispatch-self-check] summary="<<reason
+            <<" eligible="<<p.eligible<<" attempts="<<p.attempts
+            <<" match="<<p.matches<<" no_change="<<p.noChange
+            <<" nondeterministic="<<p.nondeterministic<<" mismatch="<<p.mismatches
+            <<" errors="<<p.errors<<" changed_bytes="<<p.changedBytes<<std::endl;
+    }
+    DispatchCheckPolicy::Result runDispatchCheck(uint64_t& changed, std::size_t& offset) {
+        // All writes go to a temporary SSBO. The normal VRAM buffer and
+        // host backing remain untouched, including on an exception.
+        std::vector<uint8_t> initial(size), first(size), second(size), candidate(size);
+        auto base=load<void(U,U,U)>("glBindBufferBase");
+        auto gen=load<void(int,U*)>("glGenBuffers");
+        auto del=load<void(int,const U*)>("glDeleteBuffers");
+        auto verify=[&] {
+            if(auto e=error()) throw std::runtime_error("GS dispatch self-check GL error "+std::to_string(e));
+        };
+        verify();
+        U scratch{};
+        struct Restore {
+            Device& device;
+            decltype(base) bindBase;
+            decltype(del) deleteBuffers;
+            U& scratch;
+            ~Restore() {
+                bindBase(ssbo,0,device.buffers[0]);
+                device.bind(ssbo,device.buffers[2]);
+                if(scratch) deleteBuffers(1,&scratch);
+            }
+        } restore{*this,base,del,scratch};
+        barrier(0x2200);
+        bind(ssbo,buffers[0]);
+        read(ssbo,0,size,initial.data());
+        verify();
+        gen(1,&scratch);
+        verify();
+        if(!scratch) throw std::runtime_error("GS dispatch self-check could not allocate buffer");
+        base(ssbo,0,scratch);
+        bind(ssbo,scratch);
+        verify();
+        auto run=[&](bool rw,std::vector<uint8_t>& output) {
+            allocate(ssbo,size,initial.data(),0x88e8);
+            verify();
+            DispatchHazards hazards(rw);
+            U start=0;
+            for(const auto& c:cmds) {
+                if(rw) { if(hazards.before(c)) barrier(0x2000); }
+                else barrier(0x2000);
+                uniform(0,start);
+                uniform(1,1);
+                uniform(2,c[0]|(c[1]<<16));
+                dispatch((c[30]-c[0]+8)/8,(c[31]-c[1]+8)/8,1);
+                verify();
+                start+=c.size();
+            }
+            barrier(0x2200);
+            read(ssbo,0,size,output.data());
+            verify();
+        };
+        run(false,first);
+        run(false,second);
+        if(first!=second)
+            return selfCheckPolicy.record(false,false,0);
+        run(true,candidate);
+        for(std::size_t i=0;i<initial.size();++i)
+            changed+=initial[i]!=first[i];
+        auto mismatch=std::mismatch(first.begin(),first.end(),candidate.begin());
+        offset=std::distance(first.begin(),mismatch.first);
+        return selfCheckPolicy.record(true,mismatch.first==first.end(),changed);
+    }
+    void dispatchSelfCheck() {
+        static const bool enabled=[] {
+            const char* value=std::getenv("DRAKENGARD_GS_DISPATCH_SELF_CHECK");
+            return value && value[0]=='1';
+        }();
+        if(!enabled||!uploadEvents.empty()) return;
+        static const DispatchCheckPolicy settings=DispatchCheckPolicy::fromEnvironment();
+        if(!selfCheckPolicy.eligible && !selfCheckPolicy.attempts) selfCheckPolicy=settings;
+        auto& p=selfCheckPolicy;
+        if(p.done() || cmds.size()<2) return;
+        DispatchHazards selection(true);
+        std::size_t barriers=0;
+        for(const auto& c:cmds) barriers+=selection.before(c);
+        const auto skipped=cmds.size()-1-barriers;
+        if(!skipped || !p.select()) return;
+        std::cerr<<"[gs-dispatch-self-check] commands="<<cmds.size()
+            <<" skipped="<<skipped<<" attempt="<<p.attempts
+            <<" limit="<<p.limit<<" interval="<<p.interval<<" skip="<<p.skip<<std::endl;
+        uint64_t changed=0;
+        std::size_t offset=0;
+        DispatchCheckPolicy::Result result;
+        try {
+            result=runDispatchCheck(changed,offset);
+        } catch(const std::exception& e) {
+            ++p.errors;
+            std::cerr<<"[gs-dispatch-self-check] error="<<e.what()<<std::endl;
+            dispatchCheckSummary("error");
+            throw;
+        } catch(...) {
+            ++p.errors;
+            dispatchCheckSummary("unknown_error");
+            throw;
+        }
+        switch(result) {
+        case DispatchCheckPolicy::Result::Match:
+            std::cerr<<"[gs-dispatch-self-check] match changed_bytes="<<changed<<std::endl;
+            break;
+        case DispatchCheckPolicy::Result::NoChange:
+            std::cerr<<"[gs-dispatch-self-check] no_change"<<std::endl;
+            break;
+        case DispatchCheckPolicy::Result::Nondeterministic:
+            std::cerr<<"[gs-dispatch-self-check] forced baseline is nondeterministic"<<std::endl;
+            break;
+        case DispatchCheckPolicy::Result::Mismatch:
+            std::cerr<<"[gs-dispatch-self-check] mismatch offset="<<offset
+                <<" changed_bytes="<<changed<<std::endl;
+            dispatchCheckSummary("mismatch");
+            throw std::runtime_error("GS dispatch self-check mismatch");
+        }
+        if(p.done()) dispatchCheckSummary("limit");
+     }
+     void submit(){
+        int testMode=0;
+        if(gpuTestCycleEnabled()){
+            static const auto firstSubmit=std::chrono::steady_clock::now();
+            const auto elapsedMs=uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now()-firstSubmit).count());
+            const uint64_t delayMs=gpuTestDelayMs();
+            if(elapsedMs>=delayMs)
+                testMode=int(((elapsedMs-delayMs)/1000/3)%3);
+        }
+        struct TimeQueryGuard {
+            Device& device;
+            void (*endQuery)(U){};
+            bool active{};
+            void finish() {
+                if(!active)return;
+                endQuery(0x88bf);
+                device.timeRingNext=(device.timeRingNext+1)%Device::timeQueryCapacity;
+                ++device.timeQueriesPending;
+                active=false;
+            }
+            ~TimeQueryGuard(){finish();}
+        } timeQuery{*this};
+        if(gpuTimeProfilingEnabled()){
+            static auto gen=load<void(int,U*)>("glGenQueries");
+            static auto begin=load<void(U,U)>("glBeginQuery");
+            static auto end=load<void(U)>("glEndQuery");
+            if(!timeQueriesReady){
+                gen(timeQueryCapacity,timeQueries);
+                timeQueriesReady=true;
+            }
+            if(timeQueriesPending<timeQueryCapacity){
+                begin(0x88bf,timeQueries[timeRingNext]);
+                timeQueryModes[timeRingNext]=U(testMode);
+                timeQuery.endQuery=end;
+                timeQuery.active=true;
+            }
+        }
+        static uint64_t submitCount{};
+        const bool periodicErrorCheck=++submitCount%128==0;
+        static const bool submitProfileEnabled=[] {
+            const char* value=std::getenv("DRAKENGARD_GS_SUBMIT_PROFILE");
+            return value&&value[0]=='1';
+        }();
+        static uint64_t submitsProfiled{},cmdNs{},uploadNs{},uploadbarNs{};
+        static uint64_t dispatchNs{},segbarNs{},finalbarNs{};
+        static double profileErrorReportedMs{};
+        constexpr uint64_t kMaxSegmentCommands=64;
+        constexpr uint64_t kMaxSegmentWork=1500000;
+        struct CommandStats {
+            uint64_t submits{},cmds{},fastCmds{},generalCmds{},fastSegments{},generalSegments{},segs{},maxSeg{};
+            uint64_t clsGeneral{},clsOpaque{},clsTri{},clsSprite{};
+            uint64_t splitUpload{},splitTexture{},splitTarget{},splitClass{},splitWork{};
+            uint64_t uploadsApplied{},uploadsHoisted{};
+            uint64_t conflictFbRead{},conflictFbWrite{},conflictDepthRead{},conflictDepthWrite{},conflictTexRead{};
+             uint64_t dispPixels{},cmdRoundedPixels{},segCmdEvals{},maxSegEvals{},maxSegW{},maxSegH{},hugeBboxCmds{},maxBboxX1{},maxBboxY1{};
+            uint64_t typ0{},typ12{},typ35{},typ6{},typOther{};
+            uint64_t abe{},atest{},date{},fbmsk{},tme{};
+            uint64_t fp0{},fp1{},fp2{},fp10{},fpOther{};
+            uint64_t z48{},z49{},z50{},z58{},zOther{};
+        };
+        static const bool cmdStatsEnabled=[] {
+            const char* value=std::getenv("DRAKENGARD_GS_CMD_STATS");
+            return value&&value[0]=='1';
+        }();
+        static CommandStats cmdStats;
+        if(cmdStatsEnabled)++cmdStats.submits;
         auto started=std::chrono::steady_clock::now();
-        Pages sources,destinations;
+        dispatchProfile.reads.reset();
+        dispatchProfile.writes.reset();
+        Pages destinations;
         for(auto& c:cmds){
             destinations.surface(c,c[2],c[4]);
             if(!c[11])destinations.surface(c,c[6],c[7]);
-            if(c[11]&&((c[8]>>17)&3)>=2)sources.surface(c,c[6],c[7]);
-            if(c[26]&1)sources.texture(c);
         }
-        sources.bits|=destinations.bits;
+        if(ownershipProfileEnabled())ownershipProfile.submitted(destinations.bits);
         drawCount+=cmds.size();
+        std::chrono::steady_clock::time_point cmdStarted{};
+        if(submitProfileEnabled)cmdStarted=std::chrono::steady_clock::now();
         select(program);
-        bind(ssbo,buffers[0]);
-        if(!writes)allocate(ssbo,size,nullptr,0x88e8);
-        writes+=sources.each([&](U pos,U len){update(ssbo,pos,len,vram+pos);});
         bind(ssbo,buffers[1]);allocate(ssbo,cmds.size()*sizeof(Command),cmds.data(),0x88e0);
         static auto base=load<void(U,U,U)>("glBindBufferBase");
         for(U i=0;i<3;i++)base(ssbo,i,buffers[i]);
-        U start=0;
-        for(auto& c:cmds){
-            uniform(0,start);
-            dispatch((c[30]-c[0]+8)/8,(c[31]-c[1]+8)/8,1);
-            barrier(0x2000);
-            start+=c.size();
+        if(submitProfileEnabled)cmdNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now()-cmdStarted).count();
+        dispatchSelfCheck();
+        auto broadClass=[](const Command& c){
+            int typ=int(c[27]),fp=int(c[4]),zp=int(c[7]);
+            bool fpOk=fp==0||fp==1||fp==2||fp==10;
+            bool zpOk=zp==48||zp==49||zp==50||zp==58;
+            bool clean=(c[8]&(1u<<14))==0&&c[5]==0u;
+            if(typ>=3&&typ<=5&&clean&&fpOk&&zpOk)return 1;
+            if(typ==6&&clean&&fpOk&&zpOk)return 2;
+            return 0;
+        };
+        auto fastOpaqueEligible=[&](const Command& c){
+            return broadClass(c)==1&&(c[26]&2u)==0u&&(c[8]&1u)==0u;
+        };
+        std::bitset<512> uploadedPages;
+        bool pendingSegmentDispatch=false;
+        auto applyUploads=[&](std::size_t from,std::size_t to){
+            if(from==to)return;
+            bind(ssbo,buffers[0]);
+            for(std::size_t i=from;i<to;++i){
+                const auto& event=uploadEvents[i];
+                uploadedPages|=event.pages;
+                Pages uploads;
+                uploads.bits=event.pages;
+                std::size_t offset=0;
+                std::chrono::steady_clock::time_point uploadStarted{};
+                if(submitProfileEnabled)uploadStarted=std::chrono::steady_clock::now();
+                writes+=uploads.each([&](U pos,U len){
+                    ++uploadCalls;
+                    update(ssbo,pos,len,event.snapshot.data()+offset);
+                    offset+=len;
+                });
+                if(submitProfileEnabled)uploadNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now()-uploadStarted).count();
+                shadow.invalidate(event.pages);
+            }
+            std::chrono::steady_clock::time_point uploadbarStarted{};
+            if(submitProfileEnabled)uploadbarStarted=std::chrono::steady_clock::now();
+            barrier(0x2200);
+            if(submitProfileEnabled)uploadbarNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now()-uploadbarStarted).count();
+            pendingSegmentDispatch=false;
+            dispatchProfile.reads.reset();
+            dispatchProfile.writes.reset();
+            if(cmdStatsEnabled)cmdStats.uploadsApplied+=to-from;
+        };
+        std::size_t nextUpload=0;
+        auto textureReads=[&](const Command& c){
+            Footprint texture;
+            if(c[26]&1u){
+                if(!c[15]||!c[16])texture.bits.set();
+                else texture.rectangle(c[12],c[13],c[14],0,0,
+                    (c[17]&3u)>=2u?1023u:c[15]-1,
+                    ((c[17]>>2)&3u)>=2u?1023u:c[16]-1);
+            }
+            return texture.bits;
+        };
+        struct AccessPages {
+            std::bitset<512> fbRead,fbWrite,depthRead,depthWrite,texRead;
+        };
+        auto commandPages=[&](const Command& c){
+            AccessPages pages;
+            Footprint fb;
+            fb.rectangle(c[2],c[3],c[4],c[0],c[1],c[30],c[31]);
+            pages.fbRead=fb.bits;
+            pages.fbWrite=pages.fbRead;
+            Footprint depthRead,depthWrite;
+            if(!c[11]||((c[8]>>17)&3u)>=2u)
+                depthRead.rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);
+            if(!c[11])
+                depthWrite.rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);
+            pages.depthRead=depthRead.bits;
+            pages.depthWrite=depthWrite.bits;
+            pages.texRead=textureReads(c);
+            return pages;
+        };
+        for(std::size_t i=0;i<cmds.size();){
+            std::size_t uEnd=nextUpload;
+            while(uEnd<uploadEvents.size()&&uploadEvents[uEnd].commandIndex<=i)++uEnd;
+            const auto& first=cmds[i];
+            int segmentType=broadClass(first);
+            bool allFast=fastOpaqueEligible(first);
+            std::size_t end=i+1;
+            U minX=first[0],minY=first[1],maxX=first[30],maxY=first[31];
+            const auto firstPages=commandPages(first);
+            std::bitset<512> segmentFbRead=firstPages.fbRead,segmentFbWrite=firstPages.fbWrite;
+            std::bitset<512> segmentDepthRead=firstPages.depthRead,segmentDepthWrite=firstPages.depthWrite;
+            std::bitset<512> segmentTexRead=firstPages.texRead;
+            std::bitset<512> segmentWrites=segmentFbWrite|segmentDepthWrite;
+            std::bitset<512> segmentAccess=segmentFbRead|segmentFbWrite|segmentDepthRead|
+                                             segmentDepthWrite|segmentTexRead;
+            for(;end<cmds.size();++end){
+                bool uploadConflict=false;
+                while(uEnd<uploadEvents.size()&&uploadEvents[uEnd].commandIndex<=end){
+                    const auto& pages=uploadEvents[uEnd].pages;
+                    if((pages&segmentAccess).any()){
+                        if(cmdStatsEnabled){
+                            if((pages&segmentFbRead).any())++cmdStats.conflictFbRead;
+                            if((pages&segmentFbWrite).any())++cmdStats.conflictFbWrite;
+                            if((pages&segmentDepthRead).any())++cmdStats.conflictDepthRead;
+                            if((pages&segmentDepthWrite).any())++cmdStats.conflictDepthWrite;
+                            if((pages&segmentTexRead).any())++cmdStats.conflictTexRead;
+                        }
+                        uploadConflict=true;
+                        break;
+                    }
+                    if(cmdStatsEnabled)++cmdStats.uploadsHoisted;
+                    ++uEnd;
+                }
+                if(uploadConflict){
+                    if(cmdStatsEnabled)++cmdStats.splitUpload;
+                    break;
+                }
+                const auto& candidate=cmds[end];
+                if(candidate[2]!=first[2]||candidate[3]!=first[3]||candidate[4]!=first[4]||
+                   candidate[6]!=first[6]||candidate[7]!=first[7]){
+                    if(cmdStatsEnabled)++cmdStats.splitTarget;
+                    break;
+                }
+                if((segmentWrites&textureReads(candidate)).any()){
+                    if(cmdStatsEnabled)++cmdStats.splitTexture;
+                    break;
+                }
+                if(broadClass(candidate)!=segmentType){
+                    if(cmdStatsEnabled)++cmdStats.splitClass;
+                    break;
+                }
+                const U nextMinX=std::min(minX,candidate[0]),nextMinY=std::min(minY,candidate[1]);
+                const U nextMaxX=std::max(maxX,candidate[30]),nextMaxY=std::max(maxY,candidate[31]);
+                const uint64_t nextCount=uint64_t(end-i)+1;
+                const uint64_t nextW=nextMaxX>=nextMinX?(uint64_t(nextMaxX-nextMinX)+8u)/8u*8u:0;
+                const uint64_t nextH=nextMaxY>=nextMinY?(uint64_t(nextMaxY-nextMinY)+8u)/8u*8u:0;
+                const uint64_t nextArea=nextW*nextH;
+                if(nextCount>kMaxSegmentCommands||nextArea*nextCount>kMaxSegmentWork){
+                    if(cmdStatsEnabled)++cmdStats.splitWork;
+                    break;
+                }
+                minX=nextMinX;minY=nextMinY;maxX=nextMaxX;maxY=nextMaxY;
+                const auto candidatePages=commandPages(candidate);
+                segmentFbRead|=candidatePages.fbRead;
+                segmentFbWrite|=candidatePages.fbWrite;
+                segmentDepthRead|=candidatePages.depthRead;
+                segmentDepthWrite|=candidatePages.depthWrite;
+                segmentTexRead|=candidatePages.texRead;
+                segmentWrites|=candidatePages.fbWrite|candidatePages.depthWrite;
+                segmentAccess|=candidatePages.fbRead|candidatePages.fbWrite|candidatePages.depthRead|
+                               candidatePages.depthWrite|candidatePages.texRead;
+                allFast=allFast&&fastOpaqueEligible(candidate);
+            }
+            applyUploads(nextUpload,uEnd);
+            nextUpload=uEnd;
+            if(pendingSegmentDispatch){
+                std::chrono::steady_clock::time_point segbarStarted{};
+                if(submitProfileEnabled)segbarStarted=std::chrono::steady_clock::now();
+                barrier(0x2000);
+                if(submitProfileEnabled)segbarNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now()-segbarStarted).count();
+                ++dispatchBarriers;
+                pendingSegmentDispatch=false;
+            }
+            if(dispatchProfileEnabled())
+                for(std::size_t j=i;j<end;++j)dispatchProfile.before(cmds[j],j==i);
+            const U origin=minX|(minY<<16);
+            if(cmdStatsEnabled){
+                const uint64_t count=end-i;
+                ++cmdStats.segs;
+                int selectedClass=segmentType==0?0:segmentType==1?(allFast?1:2):3;
+                if(selectedClass==0)++cmdStats.generalSegments;else ++cmdStats.fastSegments;
+                cmdStats.maxSeg=std::max(cmdStats.maxSeg,count);
+                const uint64_t segW=maxX-minX+1,segH=maxY-minY+1;
+                const uint64_t area=uint64_t((maxX-minX+8)/8)*8*
+                                    uint64_t((maxY-minY+8)/8)*8;
+                cmdStats.dispPixels+=area;
+                cmdStats.segCmdEvals+=area*count;
+                cmdStats.maxSegEvals=std::max(cmdStats.maxSegEvals,area*count);
+                cmdStats.maxSegW=std::max(cmdStats.maxSegW,segW);
+                cmdStats.maxSegH=std::max(cmdStats.maxSegH,segH);
+                for(std::size_t j=i;j<end;++j){
+                     const auto& c=cmds[j];
+                     ++cmdStats.cmds;
+                     cmdStats.cmdRoundedPixels+=uint64_t((c[30]-c[0]+8)/8)*8*
+                                                uint64_t((c[31]-c[1]+8)/8)*8;
+                     if(c[30]-c[0]+1>640||c[31]-c[1]+1>448)++cmdStats.hugeBboxCmds;
+                    cmdStats.maxBboxX1=std::max<uint64_t>(cmdStats.maxBboxX1,c[30]);
+                    cmdStats.maxBboxY1=std::max<uint64_t>(cmdStats.maxBboxY1,c[31]);
+                    if(selectedClass==0)++cmdStats.generalCmds;else ++cmdStats.fastCmds;
+                    if(selectedClass==0)++cmdStats.clsGeneral;
+                    else if(selectedClass==1)++cmdStats.clsOpaque;
+                    else if(selectedClass==2)++cmdStats.clsTri;
+                    else ++cmdStats.clsSprite;
+                    int typ=int(c[27]),fp=int(c[4]),zp=int(c[7]);
+                    if(typ==0)++cmdStats.typ0;
+                    else if(typ==1||typ==2)++cmdStats.typ12;
+                    else if(typ>=3&&typ<=5)++cmdStats.typ35;
+                    else if(typ==6)++cmdStats.typ6;
+                    else ++cmdStats.typOther;
+                    if(c[26]&2u)++cmdStats.abe;
+                    if(c[8]&1u)++cmdStats.atest;
+                    if(c[8]&(1u<<14))++cmdStats.date;
+                    if(c[5]!=0u)++cmdStats.fbmsk;
+                    if(c[26]&1u)++cmdStats.tme;
+                    if(fp==0)++cmdStats.fp0;
+                    else if(fp==1)++cmdStats.fp1;
+                    else if(fp==2)++cmdStats.fp2;
+                    else if(fp==10)++cmdStats.fp10;
+                    else ++cmdStats.fpOther;
+                    if(zp==48)++cmdStats.z48;
+                    else if(zp==49)++cmdStats.z49;
+                    else if(zp==50)++cmdStats.z50;
+                    else if(zp==58)++cmdStats.z58;
+                    else ++cmdStats.zOther;
+                }
+            }
+            int selectedClass=segmentType==0?0:segmentType==1?(allFast?1:2):3;
+            U selected=selectedClass==1?programFast:selectedClass==2?programTri:
+                       selectedClass==3?programSprite:program;
+            std::chrono::steady_clock::time_point dispatchStarted{};
+            if(submitProfileEnabled)dispatchStarted=std::chrono::steady_clock::now();
+             select(selected);
+             uniform(0,U(i*first.size()));
+             uniform(1,testMode==2?0:U(end-i));
+             uniform(2,origin);
+             if(testMode!=1)dispatch((maxX-minX+8)/8,(maxY-minY+8)/8,1);
+            if(submitProfileEnabled)dispatchNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now()-dispatchStarted).count();
+            pendingSegmentDispatch=true;
+            i=end;
         }
-        barrier(0x200);
-        bind(ssbo,buffers[0]);
-        reads+=destinations.each([&](U pos,U len){read(ssbo,pos,len,vram+pos);});
+        applyUploads(nextUpload,uploadEvents.size());
+        shadow.invalidate(destinations.bits);
+        gpuNewer&=~uploadedPages;
+        gpuNewer|=destinations.bits;
+        std::chrono::steady_clock::time_point finalbarStarted{};
+        if(submitProfileEnabled)finalbarStarted=std::chrono::steady_clock::now();
+        barrier(0x2200);
+        if(submitProfileEnabled)finalbarNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now()-finalbarStarted).count();
+        timeQuery.finish();
         syncNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started).count();
-        if(auto e=error())throw std::runtime_error("GS GPU GL error "+std::to_string(e));
+        static const bool errorProfileEnabled=[] {
+            const char* value=std::getenv("DRAKENGARD_GS_ERROR_PROFILE");
+            return value&&value[0]=='1';
+        }();
+        static double errorProfileMs{};
+        U errorCode;
+        if(errorProfileEnabled){
+            const auto errorStarted=std::chrono::steady_clock::now();
+            errorCode=error();
+            errorProfileMs+=std::chrono::duration<double,std::milli>(
+                std::chrono::steady_clock::now()-errorStarted).count();
+        }else if(checkErrorsEnabled()||periodicErrorCheck)errorCode=error();
+        else errorCode=0;
+        if(errorCode){
+            invalidateStorage();
+            throw std::runtime_error("GS GPU GL error "+std::to_string(errorCode));
+        }
+        if(submitProfileEnabled&&++submitsProfiled==60){
+            const uint64_t totalNs=cmdNs+uploadNs+uploadbarNs+dispatchNs+segbarNs+finalbarNs;
+            std::cerr<<"[gs-submit-profile] submits="<<submitsProfiled
+                <<" cmd_ms="<<cmdNs*1e-6<<" upload_ms="<<uploadNs*1e-6
+                <<" uploadbar_ms="<<uploadbarNs*1e-6<<" dispatch_ms="<<dispatchNs*1e-6
+                <<" segbar_ms="<<segbarNs*1e-6<<" finalbar_ms="<<finalbarNs*1e-6
+                <<" error_ms="<<(errorProfileEnabled?errorProfileMs-profileErrorReportedMs:0.0)
+                <<" total_ms="<<totalNs*1e-6<<std::endl;
+            submitsProfiled=cmdNs=uploadNs=uploadbarNs=dispatchNs=segbarNs=finalbarNs=0;
+            profileErrorReportedMs=errorProfileMs;
+        }
         static U n=0;
+        if(dispatchProfileEnabled() && (n<3||(n+1)%256==0))
+            std::cerr<<"[gs-dispatch-profile] read_read_only="<<dispatchProfile.readOnly
+                <<" raw="<<dispatchProfile.raw<<" war="<<dispatchProfile.war
+                <<" waw="<<dispatchProfile.waw<<std::endl;
         if(++n<=3||n%256==0)std::cerr<<"[gs-gpu] flush="<<n<<" draws="<<drawCount
-            <<" uploaded="<<writes<<" downloaded="<<reads<<" submit_ms="<<syncNs*1e-6<<std::endl;
+            <<" uploaded="<<writes<<" downloaded="<<reads<<" upload_calls="<<uploadCalls
+            <<" readback_calls="<<readbackCalls<<" dispatch_barriers="<<dispatchBarriers
+            <<" submit_ms="<<syncNs*1e-6<<" error_ms="<<errorProfileMs<<std::endl;
+        if(cmdStatsEnabled&&cmdStats.submits==256){
+            std::cerr<<"[gs-gpu-cmdstats] submits="<<cmdStats.submits
+                <<" cmds="<<cmdStats.cmds<<" fastCmds="<<cmdStats.fastCmds<<" generalCmds="<<cmdStats.generalCmds
+                <<" fastSegments="<<cmdStats.fastSegments<<" generalSegments="<<cmdStats.generalSegments
+                <<" segs="<<cmdStats.segs<<" maxSeg="<<cmdStats.maxSeg
+                 <<" segCmdEvals="<<cmdStats.segCmdEvals<<" maxSegEvals="<<cmdStats.maxSegEvals
+                 <<" dispPixels="<<cmdStats.dispPixels
+                 <<" cmdRoundedPixels="<<cmdStats.cmdRoundedPixels
+                 <<" avgSegPixels="<<(cmdStats.segs?double(cmdStats.dispPixels)/cmdStats.segs:0.0)
+                <<" maxSegW="<<cmdStats.maxSegW<<" maxSegH="<<cmdStats.maxSegH
+                <<" hugeBboxCmds="<<cmdStats.hugeBboxCmds
+                <<" maxBoxX="<<cmdStats.maxBboxX1<<" maxBoxY="<<cmdStats.maxBboxY1
+                <<" clsGeneral="<<cmdStats.clsGeneral<<" clsOpaque="<<cmdStats.clsOpaque
+                <<" clsTri="<<cmdStats.clsTri<<" clsSprite="<<cmdStats.clsSprite
+                <<" splitUpload="<<cmdStats.splitUpload<<" splitTexture="<<cmdStats.splitTexture
+                <<" splitTarget="<<cmdStats.splitTarget<<" splitClass="<<cmdStats.splitClass
+                <<" splitWork="<<cmdStats.splitWork
+                <<" uploadsApplied="<<cmdStats.uploadsApplied<<" uploadsHoisted="<<cmdStats.uploadsHoisted
+                <<" conflictFbRead="<<cmdStats.conflictFbRead<<" conflictFbWrite="<<cmdStats.conflictFbWrite
+                <<" conflictDepthRead="<<cmdStats.conflictDepthRead<<" conflictDepthWrite="<<cmdStats.conflictDepthWrite
+                <<" conflictTexRead="<<cmdStats.conflictTexRead
+                <<" typ0="<<cmdStats.typ0<<" typ12="<<cmdStats.typ12<<" typ35="<<cmdStats.typ35
+                <<" typ6="<<cmdStats.typ6<<" typOther="<<cmdStats.typOther
+                <<" abe="<<cmdStats.abe<<" atest="<<cmdStats.atest<<" date="<<cmdStats.date
+                <<" fbmsk="<<cmdStats.fbmsk<<" tme="<<cmdStats.tme
+                <<" fp0="<<cmdStats.fp0<<" fp1="<<cmdStats.fp1<<" fp2="<<cmdStats.fp2
+                <<" fp10="<<cmdStats.fp10<<" fpOther="<<cmdStats.fpOther
+                <<" z48="<<cmdStats.z48<<" z49="<<cmdStats.z49<<" z50="<<cmdStats.z50
+                <<" z58="<<cmdStats.z58<<" zOther="<<cmdStats.zOther<<std::endl;
+            cmdStats={};
+        }
     }
 };
+inline Device*& gpuDeviceSlot() { static Device* device{}; return device; }
+inline Device* gpuDeviceIfCreated() noexcept { return gpuDeviceSlot(); }
+inline Device& gpuDevice() {
+    Device*& slot=gpuDeviceSlot();
+    if(!slot) slot=new Device();
+    return *slot;
+}
 }
 inline void gpuDiscard() noexcept {
     gpu_detail::cmds.clear();
     gpu_detail::pendingFootprint.bits.reset();
+    gpu_detail::pendingWriteFootprint.bits.reset();
     gpu_detail::vram=nullptr;
+    if(auto* device=gpu_detail::gpuDeviceIfCreated()) device->invalidateStorage();
 }
 inline void gpuFlush(){
-    if(gpu_detail::cmds.empty())return;
-    GpuContextScope scope;
-    static gpu_detail::Device gpu;
-    gpu.submit();
+    if(gpu_detail::cmds.empty()&&
+       (!gpu_detail::gpuDeviceIfCreated()||gpu_detail::gpuDeviceIfCreated()->uploadEvents.empty()))return;
+    static const bool profileEnabled=[] {
+        const char* value=std::getenv("DRAKENGARD_GS_FLUSH2_PROFILE");
+        return value&&value[0]=='1';
+    }();
+    if(!profileEnabled){
+        try {
+            runGpuTask([&]{ gpu_detail::gpuDevice().submit(); });
+        } catch(...) {
+            gpu_detail::cmds.clear();
+            gpu_detail::pendingFootprint.bits.reset();
+            gpu_detail::pendingWriteFootprint.bits.reset();
+            throw;
+        }
+    }else{
+        using Clock=std::chrono::steady_clock;
+        Clock::time_point t0{};
+        static uint64_t calls{},submitNs{},totalNs{};
+        auto record=[&](Clock::time_point t3){
+            const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(t3-t0).count();
+            ++calls;
+            submitNs+=elapsed;
+            totalNs+=elapsed;
+            if(calls==60){
+                try {
+                    std::cerr<<"[gs-flush2-profile] calls="<<calls
+                        <<" ctor_ms=0 submit_ms="<<submitNs*1e-6
+                        <<" dtor_ms=0 total_ms="<<totalNs*1e-6<<std::endl;
+                } catch(...) {}
+                calls=submitNs=totalNs=0;
+            }
+        };
+        t0=Clock::now();
+        try {
+            runGpuTask([&]{ gpu_detail::gpuDevice().submit(); });
+        } catch(...) {
+            gpu_detail::cmds.clear();
+            gpu_detail::pendingFootprint.bits.reset();
+            gpu_detail::pendingWriteFootprint.bits.reset();
+            record(Clock::now());
+            throw;
+        }
+        record(Clock::now());
+    }
     gpu_detail::cmds.clear();
     gpu_detail::pendingFootprint.bits.reset();
+    gpu_detail::pendingWriteFootprint.bits.reset();
+    if(auto* device=gpu_detail::gpuDeviceIfCreated()){
+        device->uploadEvents.clear();
+        device->stagedUploadBytes=0;
+    }
 }
 template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,uint32_t bytes,Lookup lookup) {
+    const drakengard::GsFeTimeScope feDraw(drakengard::GsFeCat::GpuDraw);
     using namespace gpu_detail;
     if(bytes<Device::size)throw std::runtime_error("GPU requires 4 MiB GS memory");
     if(vram!=ram||cmds.size()>=2048)gpuFlush();
+    if(vram!=ram){
+        if(auto* device=gpuDeviceIfCreated()) device->invalidateStorage();
+    }
     vram=ram;
     const auto& s=batch.state;const auto& a=s.context;const auto& t=a.tex0;
     Command c{};
@@ -207,16 +1067,27 @@ template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,u
     for(U j=0;j<batch.vertexCount&&j<3;j++){
         auto& v=batch.vertices[j];U i=32+8*j;
         float x=v.x-float(a.xyoffset.ofx>>4),y=v.y-float(a.xyoffset.ofy>>4);
-        if(c[27]==6||!c[27]){x=std::trunc(v.x)-float(a.xyoffset.ofx>>4);y=std::trunc(v.y)-float(a.xyoffset.ofy>>4);}
-        l=std::min(l,int(std::floor(x)));top=std::min(top,int(std::floor(y)));
-        r=std::max(r,int(std::ceil(x)));bottom=std::max(bottom,int(std::ceil(y)));
+        if(c[27]==0||c[27]==1||c[27]==2||c[27]==6){
+            x=float(int(std::trunc(v.x))-int(a.xyoffset.ofx>>4));
+            y=float(int(std::trunc(v.y))-int(a.xyoffset.ofy>>4));
+        }
+        if(c[27]==6){
+            int ix=int(std::trunc(v.x))-int(a.xyoffset.ofx>>4),iy=int(std::trunc(v.y))-int(a.xyoffset.ofy>>4);
+            l=std::min(l,ix);top=std::min(top,iy);r=std::max(r,ix);bottom=std::max(bottom,iy);
+        }else{
+            l=std::min(l,int(std::floor(x)));top=std::min(top,int(std::floor(y)));
+            r=std::max(r,int(std::ceil(x)));bottom=std::max(bottom,int(std::ceil(y)));
+        }
         c[i]=std::bit_cast<U>(x);c[i+1]=std::bit_cast<U>(y);c[i+2]=U(v.z);
         c[i+3]=v.r|(v.g<<8)|(v.b<<16)|(U(v.a)<<24);
         float u=v.s*s.textureWidth,w=v.t*s.textureHeight,q=v.q;
         if(s.prim.fst){u=v.u/16.f;w=v.v/16.f;q=1;}
         if(c[27]==6){
-            u/=std::max(std::abs(q),1e-7f);w/=std::max(std::abs(q),1e-7f);
             if(s.prim.fst){u=std::floor(u);w=std::floor(w);}
+            else{
+                float qq=std::abs(q)>1e-8f?q:1.0f;
+                u=(v.s/qq)*s.textureWidth;w=(v.t/qq)*s.textureHeight;
+            }
         }
         c[i+4]=std::bit_cast<U>(u);c[i+5]=std::bit_cast<U>(w);c[i+6]=std::bit_cast<U>(q);c[i+7]=v.fog;
     }
@@ -225,8 +1096,11 @@ template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,u
     top=std::max(top,int(a.scissor.y0));bottom=std::min(bottom,int(a.scissor.y1));
     if(r<l||bottom<top)return;
     c[0]=l;c[1]=top;c[30]=r;c[31]=bottom;
-    if(s.prim.tme&&t.psm>=16&&t.psm<48)for(U i=0;i<256;i++)c[64+i]=lookup(i);
+    if(s.prim.tme&&t.psm>=16&&t.psm<48){ const drakengard::GsFeTimeScope feClut(drakengard::GsFeCat::ClutLookup); drakengard::GsFeNotePalettedCmd(); for(U i=0;i<256;i++)c[64+i]=lookup(i); }
     cmds.push_back(c);
     pendingFootprint.command(c);
+    pendingWriteFootprint.rectangle(c[2],c[3],c[4],c[0],c[1],c[30],c[31]);
+    if(!c[11])pendingWriteFootprint.rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);
+    if(cmds.size()>=2048)gpuFlush();
 }
 }

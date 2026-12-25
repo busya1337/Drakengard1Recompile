@@ -155,9 +155,23 @@ function(drakengard_configure_runner)
         INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/vu")
     include("${REPO_ROOT}/native/runner/cmake/write_watch.cmake")
     if(MINGW AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        foreach(hot IN ITEMS private_scanout_GsCpuBackend.cpp private_sampled_GsFrontend.cpp
-                             private_extended_Runtime.cpp private_traced_Memory.cpp)
-            set_property(SOURCE "${CMAKE_BINARY_DIR}/${hot}" TARGET_DIRECTORY ps2_runtime
+        get_target_property(rt_sources ps2_runtime SOURCES)
+        list(FILTER rt_sources EXCLUDE REGEX "ps2_vu1_lower[.]cpp$")
+        set_property(TARGET ps2_runtime PROPERTY SOURCES "${rt_sources}")
+        target_sources(ps2_runtime PRIVATE
+            "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp")
+        foreach(hot IN ITEMS
+                "${CMAKE_BINARY_DIR}/private_scanout_GsCpuBackend.cpp"
+                "${CMAKE_BINARY_DIR}/private_sampled_GsFrontend.cpp"
+                "${CMAKE_BINARY_DIR}/private_extended_Runtime.cpp"
+                "${CMAKE_BINARY_DIR}/private_traced_Memory.cpp"
+                "${CMAKE_BINARY_DIR}/private_vf0_VuCore.cpp"
+                "${CMAKE_BINARY_DIR}/private_VuUpper.cpp"
+                "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp"
+                "${CMAKE_BINARY_DIR}/private_observed_Vif1.cpp"
+                "${CMAKE_BINARY_DIR}/private_cooperative_Scheduler.cpp"
+                "${CMAKE_BINARY_DIR}/private_observed_GifArbiter.cpp")
+            set_property(SOURCE "${hot}" TARGET_DIRECTORY ps2_runtime
                          APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-O3>")
         endforeach()
     endif()

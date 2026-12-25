@@ -111,7 +111,287 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     endif()
     set(next "#include \"vu_xgkick.h\"\n#include <bit>\n#include \"caim_vif_trace.h\"\n#include \"vu_micro_vf0.h\"\n#include \"gs_path1_capture.h\"\n#include \"native_phase_time.h\"\n#include \"vif1_phase_time.h\"\n${next}")
     drakengard_adapt_vu_operand_normalizer(next)
+    drakengard_adapt_vu_decode_profile(next)
+    drakengard_adapt_vu_hot_profile(next)
+    drakengard_replace_pinned(next
+        [=[void VU1Interpreter::advanceTo(uint64_t targetCycle)
+{
+    while (m_cycle < targetCycle)
+        advanceOneCycle();
+}]=]
+        [=[void VU1Interpreter::advanceTo(uint64_t targetCycle)
+{
+    // XGKICK transfers and pending cycle credits progress every cycle.
+    if (m_xgkick.active || m_xgkick.cycleCredit != 0u)
+    {
+        while (m_cycle < targetCycle)
+            advanceOneCycle();
+        return;
+    }
+    while (m_cycle < targetCycle)
+    {
+        uint64_t next = targetCycle;
+        bool readyNow = false;
+        const auto consider = [&](uint64_t readyCycle) {
+            if (readyCycle <= m_cycle)
+                readyNow = true;
+            else if (readyCycle < next)
+                next = readyCycle;
+        };
+        for (const FlagPipelineEntry &entry : m_flagPipeline)
+            if (entry.valid)
+                consider(entry.readyCycle);
+        if (m_fdiv.valid)
+            consider(m_fdiv.readyCycle);
+        for (const ScalarPipelineEntry &entry : m_efu)
+            if (entry.valid)
+                consider(entry.readyCycle);
+        for (uint32_t occupied = m_storeSlots; occupied != 0u; occupied &= occupied - 1u)
+        {
+            const auto slot = std::countr_zero(occupied);
+            consider(m_storePipeline[slot].readyCycle);
+        }
+        for (uint32_t occupied = m_vfWriteSlots; occupied != 0u; occupied &= occupied - 1u)
+        {
+            const auto slot = std::countr_zero(occupied);
+            consider(m_vfWritePipeline[slot].readyCycle);
+        }
+        for (uint32_t occupied = m_viWriteSlots; occupied != 0u; occupied &= occupied - 1u)
+        {
+            const auto slot = std::countr_zero(occupied);
+            consider(m_viWritePipeline[slot].readyCycle);
+        }
+        for (uint32_t occupied = m_accWriteSlots; occupied != 0u; occupied &= occupied - 1u)
+        {
+            const auto slot = std::countr_zero(occupied);
+            consider(m_accWritePipeline[slot].readyCycle);
+        }
+        if (readyNow)
+        {
+            advanceOneCycle();
+            continue;
+        }
+        m_cycle = next;
+        m_state.cycles = m_cycle;
+        commitReadyPipelines();
+    }
+}]=] "micro VU advanceTo idle cycle skip")
+    drakengard_replace_pinned(next
+        [=[    const uint64_t budgetEnd = m_cycle + maxCycles;
+    bool programEnded = false;]=]
+        [=[    const uint64_t budgetEnd = m_cycle + maxCycles;
+    bool programEnded = false;
+    // VU code cannot change during run; VIF/EE uploads occur only between runs.
+    const DecodedInstructionPair *decodedCache = nullptr;
+    uint32_t decodedCachePairs = 0;
+    if (memory &&
+        ((m_unit == Unit::VU1 && vuCode == memory->getVU1Code()) ||
+         (m_unit == Unit::VU0 && vuCode == memory->getVU0Code())) && codeSize >= 8u)
+    {
+        (void)getDecodedInstructionPairForPc(vuCode, codeSize, memory, 0u);
+        if (m_decodedCodeCacheValid && m_cachedVuCode == vuCode &&
+            m_cachedMemory == memory && m_cachedCodeSize == codeSize)
+        {
+            decodedCache = m_decodedCodeCache.data();
+            const uint32_t pairCount = codeSize / 8u;
+            decodedCachePairs = pairCount < kMaxDecodedPairs ? pairCount : kMaxDecodedPairs;
+        }
+    }]=] "micro VU run decoded-cache setup")
+    drakengard_replace_pinned(next
+        [=[        const DecodedInstructionPair decoded = getDecodedInstructionPairForPc(vuCode, codeSize, memory, m_state.pc);]=]
+        [=[        const DecodedInstructionPair *decodedPtr = nullptr;
+        DecodedInstructionPair decodedFallback{};
+        if (decodedCache != nullptr && (m_state.pc & 7u) == 0u && (m_state.pc >> 3) < decodedCachePairs)
+            decodedPtr = &decodedCache[m_state.pc >> 3];
+        else
+        {
+            decodedFallback = getDecodedInstructionPairForPc(vuCode, codeSize, memory, m_state.pc);
+            decodedPtr = &decodedFallback;
+        }
+        const DecodedInstructionPair &decoded = *decodedPtr;]=]
+        "micro VU decoded-cache hot lookup")
+    drakengard_replace_pinned(next
+        [=[        for (uint32_t index = 0; index < usage->vfReadCount; ++index)
+        {
+            const VfAccess &access = usage->vfRead[index];
+            for (uint32_t component = 0; component < 4u; ++component)
+            {
+                if ((access.lanes & laneForComponent(component)) != 0u)
+                    ready = std::max(ready, m_vfReady[access.reg][component]);
+            }
+        }]=]
+        [=[        for (uint32_t index = 0; index < usage->vfReadCount; ++index)
+        {
+            const VfAccess &access = usage->vfRead[index];
+            if (access.lanes == 0xFu)
+            {
+                ready = std::max(ready, m_vfReady[access.reg][0]);
+                ready = std::max(ready, m_vfReady[access.reg][1]);
+                ready = std::max(ready, m_vfReady[access.reg][2]);
+                ready = std::max(ready, m_vfReady[access.reg][3]);
+            }
+            else if (access.lanes != 0u)
+            {
+                for (uint32_t component = 0; component < 4u; ++component)
+                    if ((access.lanes & laneForComponent(component)) != 0u)
+                        ready = std::max(ready, m_vfReady[access.reg][component]);
+            }
+        }]=]
+        "micro VU full-lane dependency reads")
+    drakengard_replace_pinned(next
+        [=[        for (uint32_t component = 0; component < 4u; ++component)
+        {
+            if ((usage->accRead & laneForComponent(component)) != 0u)
+                ready = std::max(ready, m_accReady[component]);
+        }]=]
+        [=[        if (usage->accRead == 0xFu)
+        {
+            ready = std::max(ready, m_accReady[0]);
+            ready = std::max(ready, m_accReady[1]);
+            ready = std::max(ready, m_accReady[2]);
+            ready = std::max(ready, m_accReady[3]);
+        }
+        else if (usage->accRead != 0u)
+        {
+            for (uint32_t component = 0; component < 4u; ++component)
+                if ((usage->accRead & laneForComponent(component)) != 0u)
+                    ready = std::max(ready, m_accReady[component]);
+        }]=]
+        "micro VU full-lane ACC dependency reads")
+    drakengard_replace_pinned(next
+        [=[        for (uint32_t component = 0; component < 4u; ++component)
+        {
+            if ((lowerWrite.lanes & laneForComponent(component)) != 0u)
+                m_vfReady[lowerWrite.reg][component] = m_cycle + latency;
+        }]=]
+        [=[        if (lowerWrite.lanes == 0xFu)
+        {
+            m_vfReady[lowerWrite.reg][0] = m_cycle + latency;
+            m_vfReady[lowerWrite.reg][1] = m_cycle + latency;
+            m_vfReady[lowerWrite.reg][2] = m_cycle + latency;
+            m_vfReady[lowerWrite.reg][3] = m_cycle + latency;
+        }
+        else
+        {
+            for (uint32_t component = 0; component < 4u; ++component)
+                if ((lowerWrite.lanes & laneForComponent(component)) != 0u)
+                    m_vfReady[lowerWrite.reg][component] = m_cycle + latency;
+        }]=]
+        "micro VU full-lane lower write readiness")
+    drakengard_replace_pinned(next
+        [=[        for (uint32_t component = 0; component < 4u; ++component)
+        {
+            if ((upperWrite.lanes & laneForComponent(component)) != 0u)
+                m_vfReady[upperWrite.reg][component] = m_cycle + latency;
+        }]=]
+        [=[        if (upperWrite.lanes == 0xFu)
+        {
+            m_vfReady[upperWrite.reg][0] = m_cycle + latency;
+            m_vfReady[upperWrite.reg][1] = m_cycle + latency;
+            m_vfReady[upperWrite.reg][2] = m_cycle + latency;
+            m_vfReady[upperWrite.reg][3] = m_cycle + latency;
+        }
+        else
+        {
+            for (uint32_t component = 0; component < 4u; ++component)
+                if ((upperWrite.lanes & laneForComponent(component)) != 0u)
+                    m_vfReady[upperWrite.reg][component] = m_cycle + latency;
+        }]=]
+        "micro VU full-lane upper write readiness")
+    drakengard_replace_pinned(next
+        [=[    for (uint32_t component = 0; component < 4u; ++component)
+    {
+        if ((decoded.upperUsage.accWrite & laneForComponent(component)) != 0u)
+            m_accReady[component] = m_cycle + kAccForwardLatency;
+    }]=]
+        [=[    if (decoded.upperUsage.accWrite == 0xFu)
+    {
+        m_accReady[0] = m_cycle + kAccForwardLatency;
+        m_accReady[1] = m_cycle + kAccForwardLatency;
+        m_accReady[2] = m_cycle + kAccForwardLatency;
+        m_accReady[3] = m_cycle + kAccForwardLatency;
+    }
+    else
+    {
+        for (uint32_t component = 0; component < 4u; ++component)
+            if ((decoded.upperUsage.accWrite & laneForComponent(component)) != 0u)
+                m_accReady[component] = m_cycle + kAccForwardLatency;
+    }]=]
+        "micro VU full-lane ACC write readiness")
     file(CONFIGURE OUTPUT "${output}" CONTENT "${next}" @ONLY)
+endfunction()
+
+function(drakengard_adapt_vu_hot_profile variable)
+    set(source "${${variable}}")
+    drakengard_replace_pinned(source
+        "void VU1Interpreter::commitReadyPipelines()\n{"
+        "void VU1Interpreter::commitReadyPipelines()\n{\n    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Commit, m_unit == Unit::VU1);"
+        "VU1 commit profiling")
+    drakengard_replace_pinned(source
+        "uint64_t VU1Interpreter::calculatePairReadyCycle(const DecodedInstructionPair &decoded) const\n{"
+        "uint64_t VU1Interpreter::calculatePairReadyCycle(const DecodedInstructionPair &decoded) const\n{\n    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Ready, m_unit == Unit::VU1);"
+        "VU1 ready profiling")
+    drakengard_replace_pinned(source
+        "void VU1Interpreter::progressXgkick()\n{\n    if (!m_xgkick.active || !m_activeVuData || m_activeVuDataSize == 0u)\n        return;"
+        "void VU1Interpreter::progressXgkick()\n{\n    if (!m_xgkick.active || !m_activeVuData || m_activeVuDataSize == 0u)\n        return;\n    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Xgkick, m_unit == Unit::VU1);"
+        "VU1 active XGKICK profiling")
+    foreach(op Upper Lower)
+        if(op STREQUAL "Upper")
+            set(call "execUpper(decoded.upper);")
+            set(instruction "decoded.upper")
+            set(expected 3)
+            # Special 0x2f returns without arithmetic or writeback. Preserve
+            # execUpper's instruction latch and all surrounding scheduling.
+            set(dispatch "if ((decoded.upper & 0x7ffu) == 0x2ffu)\n                m_currentUpperInstruction = decoded.upper;\n            else\n                ${call}")
+        else()
+            set(call "execLower(decoded.lower, vuData, dataSize, gs, memory, decoded.upper);")
+            set(instruction "decoded.lower")
+            set(expected 2)
+            set(dispatch "${call}")
+        endif()
+        # Literal replacement preserves the existing lower dispatch scope.
+        string(FIND "${source}" "${call}" found)
+        if(found LESS 0)
+            message(FATAL_ERROR "Pinned VU1 ${op} dispatch changed")
+        endif()
+        string(REPLACE "${call}" "__DRK_VU_DISPATCH__" counted "${source}")
+        string(REGEX MATCHALL "__DRK_VU_DISPATCH__" matches "${counted}")
+        list(LENGTH matches count)
+        if(NOT count EQUAL expected)
+            message(FATAL_ERROR "Pinned VU1 ${op} dispatch count changed")
+        endif()
+        string(REPLACE "${call}" "{ const drakengard::VuHotScope hot(drakengard::VuHotPhase::${op}, m_unit == Unit::VU1, ${instruction}); ${dispatch} }" source "${source}")
+    endforeach()
+    set(${variable} "#include \"vu_hot_profile.h\"\n${source}" PARENT_SCOPE)
+endfunction()
+
+function(drakengard_adapt_vu_decode_profile variable)
+    set(source "${${variable}}")
+    drakengard_replace_pinned(source
+        [=[    const uint32_t pairCount = std::min<uint32_t>(codeSize / 8u, kMaxDecodedPairs);
+    for (uint32_t i = 0; i < pairCount; ++i)
+        m_decodedCodeCache[i] = decodeInstructionPair(vuCode, i * 8u);]=]
+        [=[    const uint32_t pairCount = std::min<uint32_t>(codeSize / 8u, kMaxDecodedPairs);
+    drakengard::VuDecodeRebuildScope profile(m_unit == Unit::VU1 && drakengard::vuDecodeProfiling(), pairCount);
+    if (profile.enabled)
+    {
+        const bool comparable = m_decodedCodeCacheValid && m_cachedVuCode == vuCode &&
+            m_cachedMemory == memory && m_cachedCodeSize == codeSize;
+        if (!comparable) profile.cold = pairCount;
+        for (uint32_t i = 0; i < pairCount; ++i)
+        {
+            if (comparable && drakengard::vuPairChanged(vuCode + i * 8u,
+                    m_decodedCodeCache[i].lower, m_decodedCodeCache[i].upper))
+                ++profile.changed;
+            m_decodedCodeCache[i] = decodeInstructionPair(vuCode, i * 8u);
+        }
+    }
+    else
+    {
+        for (uint32_t i = 0; i < pairCount; ++i)
+            m_decodedCodeCache[i] = decodeInstructionPair(vuCode, i * 8u);
+    }]=] "VU1 decode rebuild profiling")
+    set(${variable} "#include \"vu_decode_profile.h\"\n${source}" PARENT_SCOPE)
 endfunction()
 
 function(drakengard_adapt_vu_operand_normalizer variable)

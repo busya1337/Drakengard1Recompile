@@ -4,7 +4,7 @@ import hashlib
 import subprocess
 import sys
 
-ROOT_FILES = {"README.md", "LICENSE", "AGENTS.md", "PROJECT_MAP.md",
+ROOT_FILES = {"README.md", "LICENSE", "AGENTS.md", "PROJECT_MAP.md", "ROADMAP.md",
               ".gitignore", ".gitattributes"}
 EXACT_SOURCE_FILES = {".agents/skills/graphify/SKILL.md"}
 EXACT_CONFIG_FILES = {"config/profile.json", "config/Drakengard.ini"}

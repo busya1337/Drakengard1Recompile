@@ -1,4 +1,5 @@
 #pragma once
+#include "trace_sampling.h"
 #include "core/iop_memory.h"
 #include "core/iop_cpu.h"
 #include "passive_hardware.h"
@@ -119,16 +120,18 @@ public:
             if (dma && opcode == 0x2b && dma->channelRegister(target) && (target & 15) == 8 &&
                 (cpu.gpr[(instruction >> 16) & 31] & 0x01000000)) {
                 const auto base = target & ~15u;
-                std::cerr << "[strict-iop-dma-start] pc=0x" << std::hex << cpu.pc << " register=0x" << target
+                static std::atomic<uint64_t> dmaStartTraces{};
+                const bool logDma = traceSample(dmaStartTraces, fullDmaTrace());
+                if (logDma) std::cerr << "[strict-iop-dma-start] pc=0x" << std::hex << cpu.pc << " register=0x" << target
                           << " chcr=0x" << cpu.gpr[(instruction >> 16) & 31] << " madr=0x" << memory.read32(base)
                           << " bcr=0x" << memory.read32(base + 4) << std::dec << " steps=" << steps << '\n';
                 if (base == 0x1f801520) {
                     const auto tadr = memory.read32(base + 12);
-                    std::cerr << "[strict-sif0-source] tadr=0x" << std::hex << tadr;
-                    if (!(tadr & 3) && tadr < IopMemory::RamSize && IopMemory::RamSize - tadr >= 16)
+                    if (logDma) std::cerr << "[strict-sif0-source] tadr=0x" << std::hex << tadr;
+                    if (logDma && !(tadr & 3) && tadr < IopMemory::RamSize && IopMemory::RamSize - tadr >= 16)
                         for (unsigned n = 0; n < 4; ++n)
                             std::cerr << " tag" << n << "=0x" << memory.read32(tadr + n * 4);
-                    std::cerr << std::dec << '\n';
+                    if (logDma) std::cerr << std::dec << '\n';
                 }
                 if (SpuDmaWrite::channel(target) && spuControl) {
                     const unsigned core=target==0x1f801508;
