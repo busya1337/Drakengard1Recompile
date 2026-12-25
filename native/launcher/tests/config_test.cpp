@@ -11,7 +11,8 @@ QByteArray configBytes(const QString& gameDir) {
     return QString("[Config]\nversion=1\n\n[Firmware]\n"
                    "boot_elf=data/boot.elf\niso=old.iso\n\n[Input]\nversion=1\nactive=default\n\n"
                    "[Input.profile.default]\ndevice=0\n\n[Audio]\nvolume=5\nlast_volume=5\n"
-                   "\n[Debug]\n; keep this comment\nunknown=preserve\n")
+                   "\n[Mouse]\nsensitivity=0.125\ninvert_x=1\ninvert_y=0\ncenter_rate=0.25\n"
+                   "\n[Debug]\n; keep this comment\ntest_menu=1\nunknown=preserve\n")
          .toUtf8();
 }
 bool writeConfig(const QString& root, const QByteArray& data) {
@@ -31,11 +32,20 @@ private slots:
         QVERIFY2(GameConfig::read(GameConfig::configPath(dir.path()), &config, &error), qPrintable(error));
         QVERIFY(QFileInfo::exists(GameConfig::configPath(dir.path())));
         QCOMPARE(config.iso(), QString("game.iso"));
+        QVERIFY(qAbs(config.mouseSensitivity() - 0.003) < 1e-6);
+        QVERIFY(!config.mouseInvertX());
+        QVERIFY(qAbs(config.mouseCenterRate() - 0.01) < 1e-6);
+        QVERIFY(!config.testMenuEnabled());
         QVERIFY(!config.rawBytes().isEmpty());
 
         const QByteArray original = configBytes(dir.path());
         QVERIFY(writeConfig(dir.path(), original));
         QVERIFY(GameConfig::read(GameConfig::configPath(dir.path()), &config, &error));
+        QVERIFY(qAbs(config.mouseSensitivity() - 0.125) < 1e-6);
+        QVERIFY(config.mouseInvertX());
+        QVERIFY(!config.mouseInvertY());
+        QVERIFY(qAbs(config.mouseCenterRate() - 0.25) < 1e-6);
+        QVERIFY(config.testMenuEnabled());
         QVERIFY(config.writeVerified(GameConfig::configPath(dir.path()), dir.filePath("new.iso"), &error));
         QFile file(GameConfig::configPath(dir.path()));
         QVERIFY(file.open(QIODevice::ReadOnly));
@@ -43,6 +53,11 @@ private slots:
         QVERIFY(saved.contains("; keep this comment"));
         QVERIFY(saved.contains("unknown=preserve"));
         QVERIFY(saved.contains("iso=new.iso"));
+        QVERIFY(saved.contains("sensitivity=0.125"));
+        QVERIFY(saved.contains("invert_x=1"));
+        QVERIFY(saved.contains("invert_y=0"));
+        QVERIFY(saved.contains("center_rate=0.25"));
+        QVERIFY(saved.contains("test_menu=1"));
         QCOMPARE(config.bootElf(), QString("data/boot.elf"));
     }
 

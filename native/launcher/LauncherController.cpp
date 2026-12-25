@@ -199,6 +199,8 @@ bool LauncherController::debugTabVisible() const {
     if (!override.isEmpty()) return override != "0";
 #ifdef DRAKENGARD_CANARY_BUILD
     return true;
+#elif defined(DRAKENGARD_DEBUG_BUILD)
+    return true;
 #else
     return false;
 #endif
@@ -838,6 +840,53 @@ void LauncherController::setMuted(bool value) {
     if (value == muted()) return;
     if (value && !persistLastVolume(lastNonZeroVolume > 0 ? lastNonZeroVolume : 5)) { emit audioChanged(); return; }
     setVolume(value ? 0 : (lastNonZeroVolume > 0 ? lastNonZeroVolume : 5));
+}
+bool LauncherController::setMouseSettings(double sensitivity, bool invertX, bool invertY, double centerRate) {
+    if (gameActive() || !validConfig) {
+        mouseErrorText = gameActive() ? "Настройки мыши нельзя менять во время игры."
+                                      : "Настройки мыши недоступны: config/Drakengard.ini не прочитан.";
+        emit mouseChanged();
+        return false;
+    }
+    QString error;
+    if (!updateConfigFile(dir, &configOriginalBytes, [=](auto& cfg) {
+            cfg.mouse.sensitivity = static_cast<float>(sensitivity);
+            cfg.mouse.invertX = invertX;
+            cfg.mouse.invertY = invertY;
+            cfg.mouse.centerRate = static_cast<float>(centerRate);
+            return true;
+        }, &error)) {
+        mouseErrorText = "Не удалось сохранить настройки мыши: " + error;
+        emit mouseChanged();
+        return false;
+    }
+    GameConfig::read(configFile, &config, nullptr);
+    configOriginalBytes = config.rawBytes();
+    mouseErrorText.clear();
+    emit mouseChanged();
+    return true;
+}
+bool LauncherController::setTestMenuEnabled(bool enabled) {
+    if (gameActive() || !validConfig) {
+        debugSettingsErrorText = gameActive() ? "Настройку тестового меню нельзя менять во время игры."
+            : "Настройка тестового меню недоступна: config/Drakengard.ini не прочитан.";
+        emit debugSettingsChanged();
+        return false;
+    }
+    QString error;
+    if (!updateConfigFile(dir, &configOriginalBytes, [=](auto& cfg) {
+            cfg.debug.testMenu = enabled;
+            return true;
+        }, &error)) {
+        debugSettingsErrorText = "Не удалось сохранить настройку тестового меню: " + error;
+        emit debugSettingsChanged();
+        return false;
+    }
+    GameConfig::read(configFile, &config, nullptr);
+    configOriginalBytes = config.rawBytes();
+    debugSettingsErrorText.clear();
+    emit debugSettingsChanged();
+    return true;
 }
 bool LauncherController::persistLastVolume(int value) {
     QString error;
