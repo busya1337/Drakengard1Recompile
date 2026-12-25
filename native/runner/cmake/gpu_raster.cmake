@@ -27,6 +27,155 @@ function(drakengard_track_gpu_upload variable)
     if(NOT body MATCHES "GpuBridge::UploadScope")
         string(REPLACE "${before_call}" "${before_call}\n    ${upload_scope}" body "${body}")
     endif()
+    if(NOT body MATCHES "m_transferState.copiedPixels == 0u &&")
+        set(upload_anchor "    const uint32_t dsax = m_transfer.trxpos.dsax;\n    uint32_t offset = 0u;")
+        set(upload_fast_path [=[    const uint32_t rrh = m_transfer.trxreg.rrh;
+    const uint32_t dsay = m_transfer.trxpos.dsay;
+    const uint32_t totalPixels = m_transferState.totalPixels;
+    if (m_transferState.direction == 0u && m_transferState.copiedPixels == 0u &&
+        totalPixels > 0u && rrw > 0u && rrh > 0u && totalPixels == rrw * rrh)
+    {
+        uint64_t requiredBytes = 0u;
+        switch (dpsm)
+        {
+        case GS_PSM_CT32:
+        case GS_PSM_Z32: requiredBytes = uint64_t(totalPixels) * 4u; break;
+        case GS_PSM_CT24:
+        case GS_PSM_Z24: requiredBytes = uint64_t(totalPixels) * 3u; break;
+        case GS_PSM_CT16:
+        case GS_PSM_CT16S:
+        case GS_PSM_Z16:
+        case GS_PSM_Z16S: requiredBytes = uint64_t(totalPixels) * 2u; break;
+        case GS_PSM_T8:
+        case GS_PSM_T8H: requiredBytes = totalPixels; break;
+        case GS_PSM_T4:
+        case GS_PSM_T4HL:
+        case GS_PSM_T4HH: requiredBytes = (uint64_t(totalPixels) + 1u) / 2u; break;
+        default: break;
+        }
+        if (requiredBytes != 0u && uint64_t(sizeBytes) >= requiredBytes)
+        {
+            const auto writeFallback = [&](uint32_t x, uint32_t y, uint32_t value) {
+                m_writeVramFuncs[dpsm & 0x3Fu](m_vram, dbp, dbw, x, y, value);
+            };
+            uint32_t lastX = dsax + ((totalPixels - 1u) % rrw);
+            uint32_t lastY = dsay + ((totalPixels - 1u) / rrw);
+            switch (dpsm)
+            {
+            case GS_PSM_CT32:
+            {
+                const uint8_t* source = data;
+                for (uint32_t y = 0; y < rrh; ++y)
+                    for (uint32_t x = 0; x < rrw; ++x)
+                    {
+                        uint32_t value = 0u;
+                        std::memcpy(&value, source, sizeof(value));
+                        source += sizeof(value);
+                        drakengard::fastWriteFrameOrDepth(m_vram, dpsm, dbp, dbw, dsax + x, dsay + y, value);
+                    }
+                break;
+            }
+            case GS_PSM_Z16:
+            case GS_PSM_Z16S:
+            {
+                const uint8_t* source = data;
+                for (uint32_t y = 0; y < rrh; ++y)
+                    for (uint32_t x = 0; x < rrw; ++x)
+                    {
+                        uint16_t value = 0u;
+                        std::memcpy(&value, source, sizeof(value));
+                        source += sizeof(value);
+                        drakengard::fastWriteFrameOrDepth(m_vram, dpsm, dbp, dbw, dsax + x, dsay + y, value);
+                    }
+                break;
+            }
+            case GS_PSM_Z32:
+            {
+                const uint8_t* source = data;
+                for (uint32_t y = 0; y < rrh; ++y)
+                    for (uint32_t x = 0; x < rrw; ++x)
+                    {
+                        uint32_t value = 0u;
+                        std::memcpy(&value, source, sizeof(value));
+                        source += sizeof(value);
+                        writeFallback(dsax + x, dsay + y, value);
+                    }
+                break;
+            }
+            case GS_PSM_CT24:
+            case GS_PSM_Z24:
+            {
+                const uint8_t* source = data;
+                for (uint32_t y = 0; y < rrh; ++y)
+                    for (uint32_t x = 0; x < rrw; ++x)
+                    {
+                        const uint32_t value = uint32_t(source[0]) |
+                                               (uint32_t(source[1]) << 8u) |
+                                               (uint32_t(source[2]) << 16u);
+                        source += 3u;
+                        writeFallback(dsax + x, dsay + y, value);
+                    }
+                break;
+            }
+            case GS_PSM_CT16:
+            case GS_PSM_CT16S:
+            {
+                const uint8_t* source = data;
+                for (uint32_t y = 0; y < rrh; ++y)
+                    for (uint32_t x = 0; x < rrw; ++x)
+                    {
+                        uint16_t value = 0u;
+                        std::memcpy(&value, source, sizeof(value));
+                        source += sizeof(value);
+                        writeFallback(dsax + x, dsay + y, value);
+                    }
+                break;
+            }
+            case GS_PSM_T8:
+            case GS_PSM_T8H:
+            {
+                const uint8_t* source = data;
+                for (uint32_t y = 0; y < rrh; ++y)
+                    for (uint32_t x = 0; x < rrw; ++x)
+                        writeFallback(dsax + x, dsay + y, *source++);
+                break;
+            }
+            case GS_PSM_T4:
+            case GS_PSM_T4HL:
+            case GS_PSM_T4HH:
+            {
+                uint32_t x = dsax;
+                uint32_t y = dsay;
+                const uint32_t rowEnd = dsax + rrw;
+                const uint8_t* source = data;
+                for (uint32_t pixel = 0; pixel < totalPixels; pixel += 2u)
+                {
+                    lastX = x;
+                    lastY = y;
+                    const uint8_t packed = *source++;
+                    writeFallback(x, y, packed & 0x0Fu);
+                    if (++x == rowEnd) { x = dsax; ++y; }
+                    if (pixel + 1u < totalPixels)
+                    {
+                        writeFallback(x, y, (packed >> 4u) & 0x0Fu);
+                        if (++x == rowEnd) { x = dsax; ++y; }
+                    }
+                }
+                break;
+            }
+            default:
+                break;
+            }
+            m_transferState.x = lastX;
+            m_transferState.y = lastY;
+            m_transferState.copiedPixels = totalPixels;
+            m_transferState.direction = 3u;
+            m_transferState.totalPixels = 0u;
+            return;
+        }
+    }]=])
+        string(REPLACE "${upload_anchor}" "${upload_anchor}\n${upload_fast_path}" body "${body}")
+    endif()
     if(NOT body MATCHES "gpuBridge[.]beforeUpload")
         message(FATAL_ERROR "Missing GS upload barrier")
     endif()

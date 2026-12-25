@@ -137,6 +137,24 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     drakengard_adapt_vu_decode_profile(next)
     drakengard_adapt_vu_hot_profile(next)
     drakengard_replace_pinned(next
+        [=[    if (!decoded.iBit)
+        decoded.lowerUsage = decodeLowerUsage(decoded.lower);
+
+    const uint8_t upperWriteReg = decoded.upperUsage.vfWrite.reg;]=]
+        [=[    if (!decoded.iBit)
+        decoded.lowerUsage = decodeLowerUsage(decoded.lower);
+
+    const InstructionUsage &upperUsage = decoded.upperUsage;
+    const InstructionUsage &lowerUsage = decoded.lowerUsage;
+    decoded.noWaitReady =
+        (upperUsage.vfReadCount | upperUsage.viRead | upperUsage.accRead |
+         lowerUsage.vfReadCount | lowerUsage.viRead | lowerUsage.accRead) == 0u &&
+        lowerUsage.pipeline != PipelineFdiv && lowerUsage.pipeline != PipelineEfu &&
+        lowerUsage.pipeline != PipelineXgkick && !lowerUsage.waitQ && !lowerUsage.waitP;
+
+    const uint8_t upperWriteReg = decoded.upperUsage.vfWrite.reg;]=]
+        "micro VU no-wait decode flag")
+    drakengard_replace_pinned(next
         [=[void VU1Interpreter::advanceTo(uint64_t targetCycle)
 {
     while (m_cycle < targetCycle)
@@ -214,8 +232,9 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     drakengard_replace_pinned(next
         "        uint64_t readyCycle = calculatePairReadyCycle(decoded);"
         [=[        const bool dependenciesReady = m_cycle >= m_dataReadyHighWater &&
-                                      !m_fdiv.valid && m_efuSlots == 0u && !m_xgkick.active;
-        uint64_t readyCycle = dependenciesReady ? m_cycle : calculatePairReadyCycle(decoded);]=]
+                                       !m_fdiv.valid && m_efuSlots == 0u && !m_xgkick.active;
+        uint64_t readyCycle = dependenciesReady || decoded.noWaitReady
+                                  ? m_cycle : calculatePairReadyCycle(decoded);]=]
         "micro VU no-pending-dependency fast path")
     drakengard_replace_pinned(next
         [=[        for (uint32_t index = 0; index < usage->vfReadCount; ++index)

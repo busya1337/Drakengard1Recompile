@@ -1,5 +1,6 @@
 #pragma once
 #include "gs_frontend_profile.h"
+#include "gs_cpu_phases.h"
 #include "gs_gpu_context.h"
 #include "gs_gpu_shader.h"
 #include "gs_cpu_fastpath.h"
@@ -1140,6 +1141,7 @@ inline void gpuDiscard() noexcept {
 inline void gpuFlush(){
     if(gpu_detail::cmds.empty()&&
        (!gpu_detail::gpuDeviceIfCreated()||gpu_detail::gpuDeviceIfCreated()->uploadEvents.empty()))return;
+    const drakengard::GsCpuPhaseScope cpuFlush(drakengard::GsCpuPhase::GpuFlush);
     gpu_detail::gpuLastFlushNs=gpu_detail::gpuClockNs();
     static const bool profileEnabled=[] {
         const char* value=std::getenv("DRAKENGARD_GS_FLUSH2_PROFILE");
@@ -1194,6 +1196,7 @@ inline void gpuFlush(){
 }
 template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,uint32_t bytes,Lookup lookup,const uint32_t* palette=nullptr) {
     const drakengard::GsFeTimeScope feDraw(drakengard::GsFeCat::GpuDraw);
+    const drakengard::GsCpuPhaseScope cpuDraw(drakengard::GsCpuPhase::GpuDraw);
     using namespace gpu_detail;
     if(bytes<Device::size)throw std::runtime_error("GPU requires 4 MiB GS memory");
     if(vram!=ram||cmds.size()>=2048)gpuFlush();
@@ -1202,6 +1205,7 @@ template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,u
     }
     vram=ram;
     const auto& s=batch.state;const auto& a=s.context;const auto& t=a.tex0;
+    const drakengard::GsCpuPhaseScope cpuBuild(drakengard::GsCpuPhase::GpuCommandBuild);
     Command& c=cmds.emplace_back();
     std::fill_n(c.begin(),64,0);
     c[2]=a.frame.fbp*32;c[3]=std::max<U>(a.frame.fbw,1);c[4]=a.frame.psm;c[5]=a.frame.fbmsk;
@@ -1245,9 +1249,12 @@ template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,u
     if(r<l||bottom<top){cmds.pop_back();return;}
     c[0]=l;c[1]=top;c[30]=r;c[31]=bottom;
     if(s.prim.tme&&t.psm>=16&&t.psm<48){ const drakengard::GsFeTimeScope feClut(drakengard::GsFeCat::ClutLookup); drakengard::GsFeNotePalettedCmd(); if(palette)std::memcpy(&c[64],palette,256*sizeof(U));else for(U i=0;i<256;i++)c[64+i]=lookup(i); }
-    pendingFootprint.command(c);
-    pendingWriteFootprint.rectangle(c[2],c[3],c[4],c[0],c[1],c[30],c[31]);
-    if(!c[11])pendingWriteFootprint.rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);
+    {
+        const drakengard::GsCpuPhaseScope cpuFootprint(drakengard::GsCpuPhase::GpuFootprint);
+        pendingFootprint.command(c);
+        pendingWriteFootprint.rectangle(c[2],c[3],c[4],c[0],c[1],c[30],c[31]);
+        if(!c[11])pendingWriteFootprint.rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);
+    }
     static const uint64_t flushIntervalNs=[] {
         const char* value=std::getenv("DRAKENGARD_GS_FLUSH_INTERVAL_US");
         if(!value||!*value)return uint64_t(2000000);
@@ -1262,6 +1269,7 @@ template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,u
         return std::max<std::size_t>(1,std::strtoull(value,nullptr,10));
     }();
     static uint64_t drawTicks{};
+    const drakengard::GsCpuPhaseScope cpuFlushCheck(drakengard::GsCpuPhase::GpuFlushCheck);
     if(cmds.size()>=2048)gpuFlush();
     else if(flushIntervalNs!=0&&((++drawTicks&7u)==0u)&&cmds.size()>=minCmds){
         const uint64_t now=gpuClockNs();

@@ -639,15 +639,27 @@ file(READ "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/gs/gs_frontend.cpp" frontend_
 drakengard_replace_pinned(frontend_source "${gs_pinned_decl}" "${gs_owned_decl}" "GS frontend CPU backend include")
 drakengard_replace_pinned(frontend_source
     "void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)\n{\n    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);"
-    "void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::ProcessGif);\n    std::unique_lock<std::recursive_mutex> lock(m_stateMutex, std::defer_lock);\n    { const drakengard::GsFeTimeScope feLock(drakengard::GsFeCat::ProcessLock); lock.lock(); }"
+    "void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::ProcessGif);\n    const drakengard::GsCpuPhaseScope cpuProcessGif(drakengard::GsCpuPhase::ProcessGifTotal);\n    std::unique_lock<std::recursive_mutex> lock(m_stateMutex, std::defer_lock);\n    { const drakengard::GsFeTimeScope feLock(drakengard::GsFeCat::ProcessLock); const drakengard::GsCpuPhaseScope cpuLock(drakengard::GsCpuPhase::ProcessLock); lock.lock(); }"
     "GS frontend processGIFPacket timer and lock")
 drakengard_replace_pinned(frontend_source
+    "    if (tryProcessNativeImageUploadPacket(data, sizeBytes))\n        return;"
+    "    {\n        const drakengard::GsCpuPhaseScope cpuImage(drakengard::GsCpuPhase::ImageUpload);\n        if (tryProcessNativeImageUploadPacket(data, sizeBytes))\n            return;\n    }"
+    "GS frontend image upload CPU phase scope")
+drakengard_replace_pinned(frontend_source
+    "        else if (flg == GIF_FMT_REGLIST)\n        {"
+    "        else if (flg == GIF_FMT_REGLIST)\n        {\n            const drakengard::GsCpuPhaseScope cpuReglist(drakengard::GsCpuPhase::Reglist);"
+    "GS frontend reglist CPU phase scope")
+drakengard_replace_pinned(frontend_source
+    "        else if (flg == GIF_FMT_IMAGE)\n        {\n            uint32_t imageBytes = nloop * 16;\n            if (offset + imageBytes > sizeBytes)\n                imageBytes = sizeBytes - offset;\n            processImageData(data + offset, imageBytes);\n            offset += imageBytes;\n        }"
+    "        else if (flg == GIF_FMT_IMAGE)\n        {\n            const drakengard::GsCpuPhaseScope cpuImageData(drakengard::GsCpuPhase::ImageData);\n            uint32_t imageBytes = nloop * 16;\n            if (offset + imageBytes > sizeBytes)\n                imageBytes = sizeBytes - offset;\n            processImageData(data + offset, imageBytes);\n            offset += imageBytes;\n        }"
+    "GS frontend image data CPU phase scope")
+drakengard_replace_pinned(frontend_source
     "void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)\n{"
-    "void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::WritePacked);\n    drakengard::GsFeNotePacked(regDesc);"
+    "void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::WritePacked);\n    drakengard::GsFeNotePacked(regDesc);\n    const drakengard::GsCpuPhaseScope cpuWrite(drakengard::GsCpuPhase::WritePacked);"
     "GS frontend writeRegisterPacked timer and descriptor count")
 drakengard_replace_pinned(frontend_source
     "void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)\n{"
-    "void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::WriteUnlocked);\n    drakengard::GsFeNoteUnlocked(regAddr);"
+    "void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::WriteUnlocked);\n    const drakengard::GsCpuPhaseScope cpuUnlocked(drakengard::GsCpuPhase::WriteUnlocked);\n    drakengard::GsFeNoteUnlocked(regAddr);"
     "GS frontend writeRegisterUnlocked timer and register count")
 # TEX0/TEX2 with cld 0/6/7 are no-ops in GSCpuBackend::LoadClut; skip the FIFO
 # submit and GPU publish they would otherwise cost on every rewrite.
@@ -657,11 +669,11 @@ drakengard_replace_pinned(frontend_source
     "GS frontend TEX0/TEX2 no-op CLUT load skip")
 drakengard_replace_pinned(frontend_source
     "void GS::vertexKick(bool drawing)\n{"
-    "void GS::vertexKick(bool drawing)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::VertexKick);"
+    "void GS::vertexKick(bool drawing)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::VertexKick);\n    const drakengard::GsCpuPhaseScope cpuVertex(drakengard::GsCpuPhase::VertexKick);"
     "GS frontend vertexKick timer")
 drakengard_replace_pinned(frontend_source
     "GSPrimitiveBatch GS::buildDrawBatch(int vertexCount) const\n{"
-    "GSPrimitiveBatch GS::buildDrawBatch(int vertexCount) const\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::BuildBatch);"
+    "GSPrimitiveBatch GS::buildDrawBatch(int vertexCount) const\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::BuildBatch);\n    const drakengard::GsCpuPhaseScope cpuBuild(drakengard::GsCpuPhase::BuildBatch);"
     "GS frontend buildDrawBatch timer")
 drakengard_replace_pinned(frontend_source
     "        GSPrimitiveBatch batch = buildDrawBatch(needed);\n        updatePreferredDisplaySourceForDraw(batch);\n        m_backend->Submit(batch);\n        recordDrawDebugEventUnlocked(needed);"
@@ -760,6 +772,10 @@ drakengard_replace_pinned(frontend_source
     "    const uint8_t* end = data + sizeBytes;\n    uint32_t offset = 0;\n    while (offset <= sizeBytes && end - (data + offset) >= 16)"
     "GS GIF tag bounds")
 drakengard_replace_pinned(frontend_source
+    "while (offset <= sizeBytes && end - (data + offset) >= 16)\n    {"
+    "while (offset <= sizeBytes && end - (data + offset) >= 16)\n    {\n        const drakengard::GsCpuPhaseScope cpuTagSetup(drakengard::GsCpuPhase::TagSetup);"
+    "GS GIF tag loop TagSetup CPU phase scope")
+drakengard_replace_pinned(frontend_source
     "                    if (offset + 16 > sizeBytes)"
     "                    if (offset > sizeBytes || end - (data + offset) < 16)"
     "GS packed GIF bounds")
@@ -784,7 +800,8 @@ drakengard_replace_pinned(frontend_source
                     writeRegisterPacked(regs[r], lo, hi);
                 }
             }]=]
-    [=[            const uint32_t packedEntries = nloop * nreg;
+    [=[            const drakengard::GsCpuPhaseScope cpuTag(drakengard::GsCpuPhase::ParseTag);
+            const uint32_t packedEntries = nloop * nreg;
             if (offset <= sizeBytes && packedEntries <= (sizeBytes - offset) / 16u)
             {
                 for (uint32_t loop = 0; loop < nloop; ++loop)
@@ -799,6 +816,7 @@ drakengard_replace_pinned(frontend_source
                         if (regDesc == 0x0Eu)
                         {
                             const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::WritePacked);
+                            const drakengard::GsCpuPhaseScope cpuWrite(drakengard::GsCpuPhase::WritePacked);
                             drakengard::GsFeNotePacked(regDesc);
                             writeRegisterUnlocked(static_cast<uint8_t>(hi), lo);
                         }
@@ -807,6 +825,7 @@ drakengard_replace_pinned(frontend_source
                         else if (regDesc >= 0x01u && regDesc <= 0x05u)
                         {
                             const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::WritePacked);
+                            const drakengard::GsCpuPhaseScope cpuWrite(drakengard::GsCpuPhase::WritePacked);
                             drakengard::GsFeNotePacked(regDesc);
                             switch (regDesc)
                             {
@@ -963,7 +982,7 @@ drakengard_fifo_frontend(frontend_source)
 drakengard_profile_frontend(frontend_source)
 set(frontend_source "#include \"gs_field_diagnostic.h\"\n${frontend_source}")
 file(CONFIGURE OUTPUT "${frontend_file}"
-    CONTENT "#include \"gs_frontend_profile.h\"\n#include \"gs_production_metrics.h\"\n#include \"gs_scanout.h\"\n#include \"gs_vblank_capture.h\"\n${frontend_source}" @ONLY)
+    CONTENT "#include \"gs_frontend_profile.h\"\n#include \"gs_cpu_phases.h\"\n#include \"gs_production_metrics.h\"\n#include \"gs_scanout.h\"\n#include \"gs_vblank_capture.h\"\n${frontend_source}" @ONLY)
 set_source_files_properties("${frontend_file}" TARGET_DIRECTORY ps2_runtime PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/gs")
 get_target_property(runtime_sources ps2_runtime SOURCES)

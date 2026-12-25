@@ -7,6 +7,7 @@
 #include <iostream>
 #include <map>
 #include <string_view>
+#include "gs_cpu_phases.h"
 
 namespace drakengard {
 // The snapshot backend also acquires a GS mutex. Its framebuffer is a copy,
@@ -485,6 +486,7 @@ struct GpuBridge {
     void submit(const void* backend, const GSPrimitiveBatch& batch, uint8_t* vram,
                 uint32_t size, const Lookup& lookup, const uint32_t* palette=nullptr) {
         std::lock_guard lock(queue);
+        const drakengard::GsCpuPhaseScope cpuSubmit(drakengard::GsCpuPhase::BridgeSubmit);
         const auto* pending = owner.load(std::memory_order_relaxed);
         if (pending && backend != pending) {
             drain("backend_switch");
