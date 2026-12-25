@@ -1251,9 +1251,14 @@ template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,u
         const uint64_t us=uint64_t(intervalUs);
         return us>(~uint64_t{} /1000u)?~uint64_t{}:us*1000u;
     }();
+    static const std::size_t minCmds=[] {
+        const char* value=std::getenv("DRAKENGARD_GS_FLUSH_MIN_CMDS");
+        if(!value||!*value)return std::size_t(32);
+        return std::max<std::size_t>(1,std::strtoull(value,nullptr,10));
+    }();
     static uint64_t drawTicks{};
     if(cmds.size()>=2048)gpuFlush();
-    else if(flushIntervalNs!=0&&((++drawTicks&7u)==0u)){
+    else if(flushIntervalNs!=0&&((++drawTicks&7u)==0u)&&cmds.size()>=minCmds){
         const uint64_t now=gpuClockNs();
         if(now>=gpuLastFlushNs&&now-gpuLastFlushNs>=flushIntervalNs)gpuFlush();
     }
