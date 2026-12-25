@@ -41,6 +41,18 @@ function(drakengard_prepare_vu_writeback_header upstream_root header_dir)
         "    uint64_t m_cycle = 0;\n    uint64_t m_dataReadyHighWater = 0;\n"
         "micro VU direct writeback timing")
     drakengard_replace_pinned(header
+        "    std::array<FlagPipelineEntry, kMaxFlagEntries> m_flagPipeline{};\n"
+        "    std::array<FlagPipelineEntry, kMaxFlagEntries> m_flagPipeline{};\n    uint8_t m_flagSlots = 0;\n"
+        "micro VU flag slot occupancy")
+    drakengard_replace_pinned(header
+        "    std::array<ScalarPipelineEntry, 2> m_efu{};\n"
+        "    std::array<ScalarPipelineEntry, 2> m_efu{};\n    uint8_t m_efuSlots = 0;\n"
+        "micro VU EFU slot occupancy")
+    drakengard_replace_pinned(header
+        "    std::array<uint64_t, 4> m_accReady{};\n"
+        "    std::array<uint64_t, 4> m_accReady{};\n    std::array<uint64_t, 32> m_vfRegReady{};\n    uint64_t m_accRegReady = 0;\n"
+        "micro VU full-register readiness")
+    drakengard_replace_pinned(header
         [=[    void queueStore(uint32_t address, const uint32_t words[4], uint8_t laneMask);
     void queueVfWrite(uint8_t reg, uint8_t laneMask, const float value[4], uint32_t latency);
     void queueViWrite(uint8_t reg, int32_t value, uint32_t latency);
@@ -132,6 +144,6 @@ function(drakengard_adapt_pending_write_slots variable)
     endif()
     string(SUBSTRING "${source}" 0 ${begin} prefix)
     string(SUBSTRING "${source}" ${end} -1 suffix)
-    set(source "${prefix}bool VU1Interpreter::pipelinesPending() const\n{\n    if (m_fdiv.valid || m_xgkick.active || m_cycle < m_dataReadyHighWater)\n        return true;\n    for (const ScalarPipelineEntry &entry : m_efu)\n        if (entry.valid)\n            return true;\n    for (const FlagPipelineEntry &entry : m_flagPipeline)\n        if (entry.valid)\n            return true;\n    return false;${suffix}")
+    set(source "${prefix}bool VU1Interpreter::pipelinesPending() const\n{\n    return m_fdiv.valid || m_xgkick.active || m_cycle < m_dataReadyHighWater ||\n           m_flagSlots != 0u || m_efuSlots != 0u;\n${suffix}")
     set(${variable} "${source}" PARENT_SCOPE)
 endfunction()
