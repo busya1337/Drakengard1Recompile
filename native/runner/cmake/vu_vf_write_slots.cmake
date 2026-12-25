@@ -42,8 +42,8 @@ function(drakengard_prepare_vu_writeback_header upstream_root header_dir)
         "micro VU direct writeback timing")
     drakengard_replace_pinned(header
         "    std::array<FlagPipelineEntry, kMaxFlagEntries> m_flagPipeline{};\n"
-        "    std::array<FlagPipelineEntry, kMaxFlagEntries> m_flagPipeline{};\n    uint8_t m_flagSlots = 0;\n"
-        "micro VU flag slot occupancy")
+        "    std::array<FlagPipelineEntry, kMaxFlagEntries> m_flagPipeline{};\n    uint8_t m_flagHead = 0;\n    uint8_t m_flagCount = 0;\n"
+        "micro VU flag FIFO occupancy")
     drakengard_replace_pinned(header
         "    std::array<ScalarPipelineEntry, 2> m_efu{};\n"
         "    std::array<ScalarPipelineEntry, 2> m_efu{};\n    uint8_t m_efuSlots = 0;\n"
@@ -144,6 +144,6 @@ function(drakengard_adapt_pending_write_slots variable)
     endif()
     string(SUBSTRING "${source}" 0 ${begin} prefix)
     string(SUBSTRING "${source}" ${end} -1 suffix)
-    set(source "${prefix}bool VU1Interpreter::pipelinesPending() const\n{\n    return m_fdiv.valid || m_xgkick.active || m_cycle < m_dataReadyHighWater ||\n           m_flagSlots != 0u || m_efuSlots != 0u;\n${suffix}")
+    set(source "${prefix}bool VU1Interpreter::pipelinesPending() const\n{\n    return m_fdiv.valid || m_xgkick.active || m_cycle < m_dataReadyHighWater ||\n           m_flagCount != 0u || m_efuSlots != 0u;\n${suffix}")
     set(${variable} "${source}" PARENT_SCOPE)
 endfunction()

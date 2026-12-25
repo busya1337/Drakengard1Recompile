@@ -43,10 +43,12 @@ inline uint64_t vuHotNanoseconds(uint64_t ticks) noexcept {
 }
 
 // Sampling is deliberately opt-in. Counts and times describe samples only.
+inline const bool vuHotProfilingEnabled = std::getenv("DRAKENGARD_PROFILE") &&
+    std::getenv("DRAKENGARD_VU_DECODE_PROFILE");
+inline const bool vuOpcodeProfilingEnabled =
+    vuHotProfilingEnabled && std::getenv("DRAKENGARD_VU_OPCODE_PROFILE");
 inline bool vuHotProfiling() noexcept {
-    static const bool enabled = std::getenv("DRAKENGARD_PROFILE") &&
-        std::getenv("DRAKENGARD_VU_DECODE_PROFILE");
-    return enabled;
+    return vuHotProfilingEnabled;
 }
 enum class VuHotPhase : unsigned { Commit, Ready, Upper, Lower, Xgkick, Count };
 inline constexpr unsigned vuHotCount = static_cast<unsigned>(VuHotPhase::Count);
@@ -64,8 +66,7 @@ inline bool vuHotSample(uint32_t& state) noexcept {
     return (vuHotRandom(state) & (vuHotPeriod - 1u)) == 0u;
 }
 inline bool vuOpcodeProfiling() noexcept {
-    static const bool enabled = vuHotProfiling() && std::getenv("DRAKENGARD_VU_OPCODE_PROFILE");
-    return enabled;
+    return vuOpcodeProfilingEnabled;
 }
 inline constexpr unsigned vuOpcodeCount = 322;
 // Buckets preserve the primary opcode and the secondary encodings used by

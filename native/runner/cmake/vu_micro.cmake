@@ -142,8 +142,8 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
             else if (readyCycle < next)
                 next = readyCycle;
         };
-        for (uint32_t slots = m_flagSlots; slots != 0u; slots &= slots - 1u)
-            consider(m_flagPipeline[std::countr_zero(slots)].readyCycle);
+        for (uint32_t offset = 0; offset < m_flagCount; ++offset)
+            consider(m_flagPipeline[(m_flagHead + offset) & 7u].readyCycle);
         if (m_fdiv.valid)
             consider(m_fdiv.readyCycle);
         for (uint32_t slots = m_efuSlots; slots != 0u; slots &= slots - 1u)
@@ -355,8 +355,8 @@ function(drakengard_adapt_vu_pipeline_masks variable)
 
     drakengard_replace_pinned(source
         "    m_flagPipeline = {};\n    m_fdiv = {};\n    m_efu = {};\n"
-        "    m_flagPipeline = {};\n    m_flagSlots = 0;\n    m_fdiv = {};\n    m_efu = {};\n    m_efuSlots = 0;\n"
-        "micro VU pipeline mask reset")
+        "    m_flagPipeline = {};\n    m_flagHead = 0;\n    m_flagCount = 0;\n    m_fdiv = {};\n    m_efu = {};\n    m_efuSlots = 0;\n"
+        "micro VU flag FIFO reset")
     drakengard_replace_pinned(source
         "    m_vfReady = {};\n    m_viReady = {};\n    m_accReady = {};\n"
         "    m_vfReady = {};\n    m_vfRegReady = {};\n    m_viReady = {};\n    m_accReady = {};\n    m_accRegReady = 0;\n"
@@ -387,27 +387,30 @@ function(drakengard_adapt_vu_pipeline_masks variable)
     entry->extraSticky = extraSticky;
     entry->writesMac = true;
     entry->writesStatus = true;]=]
-        [=[    const uint8_t freeSlots = static_cast<uint8_t>(~m_flagSlots);
-    if (freeSlots == 0u)
+        [=[    const uint32_t slot = (m_flagHead + m_flagCount) & 7u;
+    if (m_flagCount < kMaxFlagEntries)
+    {
+        FlagPipelineEntry &entry = m_flagPipeline[slot];
+        entry = {};
+        entry.valid = true;
+        entry.issueCycle = m_cycle;
+        entry.readyCycle = m_cycle + kFmacLatency;
+        entry.mac = mac;
+        entry.status = status;
+        entry.extraSticky = extraSticky;
+        entry.clip = 0u;
+        entry.writesMac = true;
+        entry.writesStatus = true;
+        entry.writesSticky = false;
+        entry.writesClip = false;
+        ++m_flagCount;
+    }
+    else
     {
         reportReservedInstruction(true, 0xFFFFFFFFu);
         return;
-    }
-    const uint32_t slot = std::countr_zero(freeSlots);
-    FlagPipelineEntry &entry = m_flagPipeline[slot];
-    m_flagSlots |= static_cast<uint8_t>(1u << slot);
-    entry.valid = true;
-    entry.issueCycle = m_cycle;
-    entry.readyCycle = m_cycle + kFmacLatency;
-    entry.mac = mac;
-    entry.status = status;
-    entry.extraSticky = extraSticky;
-    entry.clip = 0u;
-    entry.writesMac = true;
-    entry.writesStatus = true;
-    entry.writesSticky = false;
-    entry.writesClip = false;]=]
-        "micro VU FMAC flag slot enqueue")
+    }]=]
+        "micro VU FMAC flag FIFO enqueue")
     drakengard_replace_pinned(source
         [=[    for (FlagPipelineEntry &entry : m_flagPipeline)
     {
@@ -429,19 +432,21 @@ function(drakengard_adapt_vu_pipeline_masks variable)
         }
     }
     reportReservedInstruction(false, 0xFFFFFFFEu);]=]
-        [=[    for (uint32_t slots = m_flagSlots; slots != 0u; slots &= slots - 1u)
+        [=[    for (uint32_t offset = 0; offset < m_flagCount; ++offset)
     {
-        FlagPipelineEntry &entry = m_flagPipeline[std::countr_zero(slots)];
+        const uint32_t slot = (m_flagHead + m_flagCount - 1u - offset) & 7u;
+        FlagPipelineEntry &entry = m_flagPipeline[slot];
+        if (entry.issueCycle != m_cycle)
+            break;
         if (entry.issueCycle == m_cycle)
             entry.writesStatus = false;
     }
 
-    const uint8_t freeSlots = static_cast<uint8_t>(~m_flagSlots);
-    if (freeSlots != 0u)
+    if (m_flagCount < kMaxFlagEntries)
     {
-        const uint32_t slot = std::countr_zero(freeSlots);
+        const uint32_t slot = (m_flagHead + m_flagCount) & 7u;
         FlagPipelineEntry &entry = m_flagPipeline[slot];
-        m_flagSlots |= static_cast<uint8_t>(1u << slot);
+        entry = {};
         entry.valid = true;
         entry.issueCycle = m_cycle;
         entry.readyCycle = m_cycle + kFmacLatency;
@@ -453,10 +458,11 @@ function(drakengard_adapt_vu_pipeline_masks variable)
         entry.writesStatus = false;
         entry.writesSticky = true;
         entry.writesClip = false;
+        ++m_flagCount;
         return;
     }
     reportReservedInstruction(false, 0xFFFFFFFEu);]=]
-        "micro VU FSSET flag slot enqueue")
+        "micro VU FSSET flag FIFO enqueue")
     drakengard_replace_pinned(source
         [=[    for (FlagPipelineEntry &entry : m_flagPipeline)
     {
@@ -472,12 +478,11 @@ function(drakengard_adapt_vu_pipeline_masks variable)
         }
     }
     reportReservedInstruction(true, 0xFFFFFFFDu);]=]
-        [=[    const uint8_t freeSlots = static_cast<uint8_t>(~m_flagSlots);
-    if (freeSlots != 0u)
+        [=[    if (m_flagCount < kMaxFlagEntries)
     {
-        const uint32_t slot = std::countr_zero(freeSlots);
+        const uint32_t slot = (m_flagHead + m_flagCount) & 7u;
         FlagPipelineEntry &entry = m_flagPipeline[slot];
-        m_flagSlots |= static_cast<uint8_t>(1u << slot);
+        entry = {};
         entry.valid = true;
         entry.issueCycle = m_cycle;
         entry.readyCycle = m_cycle + kFmacLatency;
@@ -489,10 +494,11 @@ function(drakengard_adapt_vu_pipeline_masks variable)
         entry.writesStatus = false;
         entry.writesSticky = false;
         entry.writesClip = true;
+        ++m_flagCount;
         return;
     }
     reportReservedInstruction(true, 0xFFFFFFFDu);]=]
-        "micro VU CLIP flag slot enqueue")
+        "micro VU CLIP flag FIFO enqueue")
     drakengard_replace_pinned(source
         [=[    for (FlagPipelineEntry &entry : m_flagPipeline)
     {
@@ -513,18 +519,20 @@ function(drakengard_adapt_vu_pipeline_masks variable)
         }
     }
     reportReservedInstruction(false, 0xFFFFFFFAu);]=]
-        [=[    for (uint32_t slots = m_flagSlots; slots != 0u; slots &= slots - 1u)
+        [=[    for (uint32_t offset = 0; offset < m_flagCount; ++offset)
     {
-        FlagPipelineEntry &entry = m_flagPipeline[std::countr_zero(slots)];
+        const uint32_t slot = (m_flagHead + m_flagCount - 1u - offset) & 7u;
+        FlagPipelineEntry &entry = m_flagPipeline[slot];
+        if (entry.issueCycle != m_cycle)
+            break;
         if (entry.issueCycle == m_cycle)
             entry.writesClip = false;
     }
-    const uint8_t freeSlots = static_cast<uint8_t>(~m_flagSlots);
-    if (freeSlots != 0u)
+    if (m_flagCount < kMaxFlagEntries)
     {
-        const uint32_t slot = std::countr_zero(freeSlots);
+        const uint32_t slot = (m_flagHead + m_flagCount) & 7u;
         FlagPipelineEntry &entry = m_flagPipeline[slot];
-        m_flagSlots |= static_cast<uint8_t>(1u << slot);
+        entry = {};
         entry.valid = true;
         entry.issueCycle = m_cycle;
         entry.readyCycle = m_cycle + kFmacLatency;
@@ -536,10 +544,11 @@ function(drakengard_adapt_vu_pipeline_masks variable)
         entry.writesStatus = false;
         entry.writesSticky = false;
         entry.writesClip = true;
+        ++m_flagCount;
         return;
     }
     reportReservedInstruction(false, 0xFFFFFFFAu);]=]
-        "micro VU FCSET flag slot enqueue")
+        "micro VU FCSET flag FIFO enqueue")
     drakengard_replace_pinned(source
         [=[    for (ScalarPipelineEntry &entry : m_efu)
     {
@@ -571,7 +580,7 @@ function(drakengard_adapt_vu_pipeline_masks variable)
         "micro VU EFU slot enqueue")
     drakengard_replace_pinned(source
         "    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Commit, m_unit == Unit::VU1);\n"
-        "    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Commit, m_unit == Unit::VU1);\n    if ((m_flagSlots | m_efuSlots) == 0u && !m_fdiv.valid)\n        return;\n"
+        "    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Commit, m_unit == Unit::VU1);\n    if (m_flagCount == 0u && m_efuSlots == 0u && !m_fdiv.valid)\n        return;\n"
         "micro VU empty pipeline commit gate")
     drakengard_replace_pinned(source
         [=[    for (FlagPipelineEntry &entry : m_flagPipeline)
@@ -594,12 +603,11 @@ function(drakengard_adapt_vu_pipeline_masks variable)
             m_state.clip = entry.clip;
         entry = {};
     }]=]
-        [=[    for (uint32_t slots = m_flagSlots; slots != 0u; slots &= slots - 1u)
+        [=[    while (m_flagCount != 0u)
     {
-        const uint32_t slot = std::countr_zero(slots);
-        FlagPipelineEntry &entry = m_flagPipeline[slot];
+        FlagPipelineEntry &entry = m_flagPipeline[m_flagHead];
         if (entry.readyCycle > m_cycle)
-            continue;
+            break;
 
         if (entry.writesMac)
             m_state.mac = entry.mac;
@@ -614,9 +622,11 @@ function(drakengard_adapt_vu_pipeline_masks variable)
         }
         if (entry.writesClip)
             m_state.clip = entry.clip;
-        m_flagSlots &= static_cast<uint8_t>(~(1u << slot));
+        entry = {};
+        m_flagHead = static_cast<uint8_t>((m_flagHead + 1u) & 7u);
+        --m_flagCount;
     }]=]
-        "micro VU flag slot retirement")
+        "micro VU flag FIFO retirement")
     drakengard_replace_pinned(source
         [=[    for (ScalarPipelineEntry &entry : m_efu)
     {
@@ -737,6 +747,67 @@ function(drakengard_adapt_vu_pipeline_masks variable)
                                  std::max(m_accReady[2], m_accReady[3]));
     }]=]
         "micro VU full-register ACC readiness")
+    string(FIND "${source}" "uint64_t VU1Interpreter::calculatePairReadyCycle(const DecodedInstructionPair &decoded) const" readyBegin)
+    string(FIND "${source}" "\nvoid VU1Interpreter::markPairWrites" readyEnd)
+    if(readyBegin LESS 0 OR readyEnd LESS readyBegin)
+        message(FATAL_ERROR "Pinned micro VU pair readiness function changed")
+    endif()
+    string(SUBSTRING "${source}" 0 ${readyBegin} readyPrefix)
+    string(SUBSTRING "${source}" ${readyEnd} -1 readySuffix)
+    set(source "${readyPrefix}uint64_t VU1Interpreter::calculatePairReadyCycle(const DecodedInstructionPair &decoded) const
+{
+    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Ready, m_unit == Unit::VU1);
+    uint64_t ready = m_cycle;
+    const InstructionUsage *usages[2] = {
+        &decoded.upperUsage,
+        &decoded.lowerUsage};
+    for (const InstructionUsage *usage : usages)
+    {
+        if (!usage)
+            continue;
+        for (uint32_t index = 0; index < usage->vfReadCount; ++index)
+        {
+            const VfAccess &access = usage->vfRead[index];
+            if (access.lanes == 0xFu)
+                ready = std::max(ready, m_vfRegReady[access.reg]);
+            else if (access.lanes != 0u)
+            {
+                for (uint32_t component = 0; component < 4u; ++component)
+                    if ((access.lanes & laneForComponent(component)) != 0u)
+                        ready = std::max(ready, m_vfReady[access.reg][component]);
+            }
+        }
+        for (uint32_t reg = 1; reg < m_viReady.size(); ++reg)
+        {
+            if ((usage->viRead & (1u << reg)) != 0u)
+                ready = std::max(ready, m_viReady[reg]);
+        }
+        if (usage->accRead == 0xFu)
+            ready = std::max(ready, m_accRegReady);
+        else if (usage->accRead != 0u)
+        {
+            for (uint32_t component = 0; component < 4u; ++component)
+                if ((usage->accRead & laneForComponent(component)) != 0u)
+                    ready = std::max(ready, m_accReady[component]);
+        }
+    }
+
+    if (decoded.lowerUsage.pipeline == PipelineFdiv && m_fdiv.valid)
+        ready = std::max(ready, m_fdiv.readyCycle);
+    if (decoded.lowerUsage.pipeline == PipelineEfu)
+        ready = std::max(ready, m_efuResourceReady);
+    if (decoded.lowerUsage.waitQ && m_fdiv.valid)
+        ready = std::max(ready, m_fdiv.readyCycle);
+    if (decoded.lowerUsage.waitP)
+    {
+        for (uint32_t slots = m_efuSlots; slots != 0u; slots &= slots - 1u)
+            ready = std::max(ready, m_efu[std::countr_zero(slots)].readyCycle);
+    }
+    if (decoded.lowerUsage.pipeline == PipelineXgkick && m_xgkick.active)
+        ready = std::max(ready, m_cycle + 1u);
+    return ready;
+}
+${readySuffix}")
     set(${variable} "${source}" PARENT_SCOPE)
 endfunction()
 
