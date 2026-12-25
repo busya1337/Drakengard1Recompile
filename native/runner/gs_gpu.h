@@ -176,7 +176,16 @@ template<class Signature> auto load(const char* name) {
  struct Device {
     static constexpr U ssbo=0x90d2, size=4194304;
     static constexpr U timeQueryCapacity=256;
-    U program{},programFast{},programTri{},programSprite{},buffers[3]{};
+    struct PlannedSegment {
+        std::size_t i{},end{},uploadFrom{},uploadTo{};
+        U minX{},minY{},maxX{},maxY{};
+        int segmentType{};
+        bool allFast{};
+        U tableBase{},tileInfo{};
+    };
+    U program{},programFast{},programTri{},programSprite{},buffers[5]{};
+    std::vector<PlannedSegment> plannedSegments;
+    std::vector<U> tileTable,tileIndices,tileCounts;
     void (*bind)(U,U)=load<void(U,U)>("glBindBuffer");
     void (*allocate)(U,ptrdiff_t,const void*,U)=load<void(U,ptrdiff_t,const void*,U)>("glBufferData");
     void (*select)(U)=load<void(U)>("glUseProgram");
@@ -209,7 +218,7 @@ template<class Signature> auto load(const char* name) {
         programFast=makeProgram(shaderFast);
         programTri=makeProgram(shaderTri);
         programSprite=makeProgram(shaderSprite);
-        load<void(int,U*)>("glGenBuffers")(3,buffers);
+        load<void(int,U*)>("glGenBuffers")(5,buffers);
         // Tables encode bit positions in an 8 KiB page, independent of base.
         std::vector<U> tab;
         for(U y=0;y<32;y++)for(U x=0;x<64;x++)tab.push_back(fastAddressByteC32(0,1,x,y)*8);
@@ -502,6 +511,14 @@ template<class Signature> auto load(const char* name) {
         base(ssbo,0,scratch);
         bind(ssbo,scratch);
         verify();
+        const U checkTileTable[]{0,1},checkTileIndices[]{0};
+        bind(ssbo,buffers[3]);
+        allocate(ssbo,sizeof(checkTileTable),checkTileTable,0x88e0);
+        base(ssbo,3,buffers[3]);
+        bind(ssbo,buffers[4]);
+        allocate(ssbo,sizeof(checkTileIndices),checkTileIndices,0x88e0);
+        base(ssbo,4,buffers[4]);
+        bind(ssbo,scratch);
         auto run=[&](bool rw,std::vector<uint8_t>& output) {
             allocate(ssbo,size,initial.data(),0x88e8);
             verify();
@@ -513,6 +530,8 @@ template<class Signature> auto load(const char* name) {
                 uniform(0,start);
                 uniform(1,1);
                 uniform(2,c[0]|(c[1]<<16));
+                uniform(3,0x80000000u);
+                uniform(4,0u);
                 dispatch((c[30]-c[0]+8)/8,(c[31]-c[1]+8)/8,1);
                 verify();
                 start+=c.size();
@@ -584,6 +603,10 @@ template<class Signature> auto load(const char* name) {
         if(p.done()) dispatchCheckSummary("limit");
      }
      void submit(){
+        plannedSegments.clear();
+        tileTable.clear();
+        tileIndices.clear();
+        tileCounts.clear();
         int testMode=0;
         if(gpuTestCycleEnabled()){
             static const auto firstSubmit=std::chrono::steady_clock::now();
@@ -743,6 +766,58 @@ template<class Signature> auto load(const char* name) {
             pages.texRead=textureReads(c);
             return pages;
         };
+        auto buildSegmentTiles=[&](PlannedSegment& seg){
+            const U paddedW=((seg.maxX-seg.minX+8u)/8u)*8u;
+            const U paddedH=((seg.maxY-seg.minY+8u)/8u)*8u;
+            const U gx0=seg.minX>>5,gy0=seg.minY>>5;
+            const U gx1=(seg.minX+paddedW-1u)>>5,gy1=(seg.minY+paddedH-1u)>>5;
+            const U tilesW=gx1-gx0+1u,tilesH=gy1-gy0+1u;
+            if(gx0>255u||gy0>255u||gx1<gx0||gy1<gy0||tilesW>255u||tilesH>255u||
+               uint64_t(tilesW)*tilesH>4096u){
+                seg.tileInfo=0x80000000u;
+                seg.tableBase=U(tileTable.size()/2u);
+                tileTable.push_back(U(tileIndices.size()));
+                tileTable.push_back(U(seg.end-seg.i));
+                for(std::size_t k=seg.i;k<seg.end;++k)
+                    tileIndices.push_back(U(k-seg.i));
+                return;
+            }
+            seg.tileInfo=gx0|(gy0<<8u)|(tilesW<<16u);
+            const std::size_t cells=std::size_t(tilesW)*tilesH;
+            tileCounts.assign(cells,0u);
+            auto tileRange=[&](const Command& cmd,int& tx0,int& ty0,int& tx1,int& ty1){
+                tx0=std::max(0,std::min(int(tilesW)-1,int(cmd[0]>>5)-int(gx0)));
+                ty0=std::max(0,std::min(int(tilesH)-1,int(cmd[1]>>5)-int(gy0)));
+                tx1=std::max(0,std::min(int(tilesW)-1,int(cmd[30]>>5)-int(gx0)));
+                ty1=std::max(0,std::min(int(tilesH)-1,int(cmd[31]>>5)-int(gy0)));
+            };
+            for(std::size_t k=seg.i;k<seg.end;++k){
+                int tx0,ty0,tx1,ty1;
+                tileRange(cmds[k],tx0,ty0,tx1,ty1);
+                for(int ty=ty0;ty<=ty1;++ty)for(int tx=tx0;tx<=tx1;++tx)
+                    ++tileCounts[std::size_t(ty)*tilesW+U(tx)];
+            }
+            const U baseEntry=U(tileTable.size()/2u);
+            seg.tableBase=baseEntry;
+            const std::size_t oldIndexSize=tileIndices.size();
+            U total=0;
+            for(U c=0;c<tilesW*tilesH;++c){
+                tileTable.push_back(U(oldIndexSize+total));
+                tileTable.push_back(tileCounts[c]);
+                total+=tileCounts[c];
+            }
+            tileIndices.resize(oldIndexSize+total);
+            std::fill(tileCounts.begin(),tileCounts.end(),0u);
+            for(std::size_t k=seg.i;k<seg.end;++k){
+                int tx0,ty0,tx1,ty1;
+                tileRange(cmds[k],tx0,ty0,tx1,ty1);
+                for(int ty=ty0;ty<=ty1;++ty)for(int tx=tx0;tx<=tx1;++tx){
+                    const U cell=U(ty)*tilesW+U(tx);
+                    const U entry=(baseEntry+cell)*2u;
+                    tileIndices[tileTable[entry]+tileCounts[cell]++]=U(k-seg.i);
+                }
+            }
+        };
         for(std::size_t i=0;i<cmds.size();){
             std::size_t uEnd=nextUpload;
             while(uEnd<uploadEvents.size()&&uploadEvents[uEnd].commandIndex<=i)++uEnd;
@@ -816,20 +891,12 @@ template<class Signature> auto load(const char* name) {
                                candidatePages.depthWrite|candidatePages.texRead;
                 allFast=allFast&&fastOpaqueEligible(candidate);
             }
-            applyUploads(nextUpload,uEnd);
-            nextUpload=uEnd;
-            if(pendingSegmentDispatch){
-                std::chrono::steady_clock::time_point segbarStarted{};
-                if(submitProfileEnabled)segbarStarted=std::chrono::steady_clock::now();
-                barrier(0x2000);
-                if(submitProfileEnabled)segbarNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now()-segbarStarted).count();
-                ++dispatchBarriers;
-                pendingSegmentDispatch=false;
-            }
-            if(dispatchProfileEnabled())
-                for(std::size_t j=i;j<end;++j)dispatchProfile.before(cmds[j],j==i);
-            const U origin=minX|(minY<<16);
+            PlannedSegment seg;
+            seg.i=i;seg.end=end;seg.uploadFrom=nextUpload;seg.uploadTo=uEnd;
+            seg.minX=minX;seg.minY=minY;seg.maxX=maxX;seg.maxY=maxY;
+            seg.segmentType=segmentType;seg.allFast=allFast;
+            buildSegmentTiles(seg);
+            plannedSegments.push_back(seg);
             if(cmdStatsEnabled){
                 const uint64_t count=end-i;
                 ++cmdStats.segs;
@@ -880,22 +947,56 @@ template<class Signature> auto load(const char* name) {
                     else ++cmdStats.zOther;
                 }
             }
-            int selectedClass=segmentType==0?0:segmentType==1?(allFast?1:2):3;
+            nextUpload=uEnd;
+            i=end;
+        }
+        const std::size_t tailUploadFrom=nextUpload;
+        static U emptyTileData{};
+        std::chrono::steady_clock::time_point tileStarted{};
+        if(submitProfileEnabled)tileStarted=std::chrono::steady_clock::now();
+        bind(ssbo,buffers[3]);
+        allocate(ssbo,std::max<std::size_t>(4,tileTable.size()*sizeof(U)),
+                 tileTable.empty()?&emptyTileData:tileTable.data(),0x88e0);
+        bind(ssbo,buffers[4]);
+        allocate(ssbo,std::max<std::size_t>(4,tileIndices.size()*sizeof(U)),
+                 tileIndices.empty()?&emptyTileData:tileIndices.data(),0x88e0);
+        base(ssbo,3,buffers[3]);
+        base(ssbo,4,buffers[4]);
+        if(submitProfileEnabled)cmdNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now()-tileStarted).count();
+        pendingSegmentDispatch=false;
+        for(const auto& seg:plannedSegments){
+            applyUploads(seg.uploadFrom,seg.uploadTo);
+            if(pendingSegmentDispatch){
+                std::chrono::steady_clock::time_point segbarStarted{};
+                if(submitProfileEnabled)segbarStarted=std::chrono::steady_clock::now();
+                barrier(0x2000);
+                if(submitProfileEnabled)segbarNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now()-segbarStarted).count();
+                ++dispatchBarriers;
+                pendingSegmentDispatch=false;
+            }
+            if(dispatchProfileEnabled())
+                for(std::size_t j=seg.i;j<seg.end;++j)dispatchProfile.before(cmds[j],j==seg.i);
+            const U origin=seg.minX|(seg.minY<<16);
+            const int selectedClass=seg.segmentType==0?0:seg.segmentType==1?(seg.allFast?1:2):3;
             U selected=selectedClass==1?programFast:selectedClass==2?programTri:
                        selectedClass==3?programSprite:program;
             std::chrono::steady_clock::time_point dispatchStarted{};
             if(submitProfileEnabled)dispatchStarted=std::chrono::steady_clock::now();
-             select(selected);
-             uniform(0,U(i*first.size()));
-             uniform(1,testMode==2?0:U(end-i));
-             uniform(2,origin);
-             if(testMode!=1)dispatch((maxX-minX+8)/8,(maxY-minY+8)/8,1);
+            select(selected);
+            uniform(0,U(seg.i*320u));
+            uniform(1,testMode==2?0:U(seg.end-seg.i));
+            uniform(2,origin);
+            uniform(3,seg.tileInfo);
+            uniform(4,seg.tableBase);
+            if(testMode!=1)
+                dispatch((seg.maxX-seg.minX+8)/8,(seg.maxY-seg.minY+8)/8,1);
             if(submitProfileEnabled)dispatchNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now()-dispatchStarted).count();
             pendingSegmentDispatch=true;
-            i=end;
         }
-        applyUploads(nextUpload,uploadEvents.size());
+        applyUploads(tailUploadFrom,uploadEvents.size());
         shadow.invalidate(destinations.bits);
         gpuNewer&=~uploadedPages;
         gpuNewer|=destinations.bits;
