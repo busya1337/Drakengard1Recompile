@@ -60,24 +60,52 @@ void initializeRasterDevice() {
     }
     auto& d = rasterDevice();
     if (d.context) return;
-    d.display = XOpenDisplay(nullptr);
+    const auto sharedContext = glXGetCurrentContext();
+    auto* sharedDisplay = sharedContext ? glXGetCurrentDisplay() : nullptr;
+    d.display = XOpenDisplay(sharedDisplay ? DisplayString(sharedDisplay) : nullptr);
     if (!d.display) throw std::runtime_error("No X display for GS OpenGL context");
     {
         XErrorGuard guard(d.display);
+        int screen = DefaultScreen(d.display);
+        if (sharedContext) {
+            int contextScreen{};
+            if (glXQueryContext(sharedDisplay, sharedContext, GLX_SCREEN, &contextScreen) != Success)
+                throw std::runtime_error("Cannot query raylib GLX screen");
+            screen = contextScreen;
+        }
+        int sharedConfigId{};
+        if (sharedContext
+            && glXQueryContext(sharedDisplay, sharedContext, GLX_FBCONFIG_ID, &sharedConfigId) != Success)
+            throw std::runtime_error("Cannot query raylib GLX framebuffer config");
         const int fbAttributes[] = {
             GLX_X_RENDERABLE, True,
             GLX_DRAWABLE_TYPE, GLX_PBUFFER_BIT,
             GLX_RENDER_TYPE, GLX_RGBA_BIT,
-            GLX_DOUBLEBUFFER, False,
+            GLX_FBCONFIG_ID, sharedConfigId,
+            None};
+        const int standaloneFbAttributes[] = {
+            GLX_X_RENDERABLE, True,
+            GLX_DRAWABLE_TYPE, GLX_PBUFFER_BIT,
+            GLX_RENDER_TYPE, GLX_RGBA_BIT,
             None};
         int configCount{};
         GLXFBConfig* configs = glXChooseFBConfig(
-            d.display, DefaultScreen(d.display), fbAttributes, &configCount);
+            d.display, screen, sharedContext ? fbAttributes : standaloneFbAttributes, &configCount);
         if (!configs || configCount < 1) {
             if (configs) XFree(configs);
             throw std::runtime_error("No GLX framebuffer config for GS OpenGL context");
         }
-        const GLXFBConfig config = configs[0];
+        GLXFBConfig config = configs[0];
+        if (sharedContext) {
+            int configId{}, drawableType{};
+            if (glXGetFBConfigAttrib(d.display, config, GLX_FBCONFIG_ID, &configId) != Success
+                || configId != sharedConfigId
+                || glXGetFBConfigAttrib(d.display, config, GLX_DRAWABLE_TYPE, &drawableType) != Success
+                || !(drawableType & GLX_PBUFFER_BIT)) {
+                XFree(configs);
+                throw std::runtime_error("Raylib GLX framebuffer config cannot create a pbuffer");
+            }
+        }
         XFree(configs);
         using CreateContext = GLXContext (*)(Display*, GLXFBConfig, GLXContext, Bool, const int*);
         const auto create = reinterpret_cast<CreateContext>(gpuProc("glXCreateContextAttribsARB"));
@@ -86,7 +114,7 @@ void initializeRasterDevice() {
             GLX_CONTEXT_MINOR_VERSION_ARB, 3,
             GLX_CONTEXT_PROFILE_MASK_ARB, GLX_CONTEXT_CORE_PROFILE_BIT_ARB,
             None};
-        d.context = create(d.display, config, nullptr, True, contextAttributes);
+        d.context = create(d.display, config, sharedContext, True, contextAttributes);
         if (d.context) {
             const int pbufferAttributes[] = {GLX_PBUFFER_WIDTH, 1, GLX_PBUFFER_HEIGHT, 1, None};
             d.pbuffer = glXCreatePbuffer(d.display, config, pbufferAttributes);

@@ -109,7 +109,14 @@ void initializeRasterDevice() {
     cls.lpfnWndProc = DefWindowProcW;
     cls.lpszClassName = L"DrakengardRasterContext";
     if (!RegisterClassW(&cls)) throw std::runtime_error("Cannot register GS window class");
-    d.window = CreateWindowExW(0, cls.lpszClassName,L"",WS_POPUP,0,0,1,1,
+    const auto sharedContext = wglGetCurrentContext();
+    const auto sharedDc = sharedContext ? wglGetCurrentDC() : nullptr;
+    RECT bounds{};
+    if (sharedDc) {
+        const auto hostWindow = WindowFromDC(sharedDc);
+        if (hostWindow) GetWindowRect(hostWindow, &bounds);
+    }
+    d.window = CreateWindowExW(0, cls.lpszClassName,L"",WS_POPUP,bounds.left,bounds.top,1,1,
                                nullptr,nullptr,cls.hInstance,nullptr);
     if (!d.window || !(d.dc = GetDC(d.window))) throw std::runtime_error("Cannot create GS device context");
     PIXELFORMATDESCRIPTOR descriptor{};
@@ -118,8 +125,18 @@ void initializeRasterDevice() {
     descriptor.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL;
     descriptor.iPixelType = PFD_TYPE_RGBA;
     descriptor.cColorBits = 32;
-    auto format = ChoosePixelFormat(d.dc,&descriptor);
-    if (!format || !SetPixelFormat(d.dc,format,&descriptor))
+    const int format = sharedContext ? GetPixelFormat(sharedDc) : ChoosePixelFormat(d.dc,&descriptor);
+    PIXELFORMATDESCRIPTOR hostFormat{};
+    if (!format || (sharedContext
+            && (!DescribePixelFormat(sharedDc, format, sizeof(hostFormat), &hostFormat)
+                || !DescribePixelFormat(d.dc, format, sizeof(descriptor), &descriptor)
+                || hostFormat.dwFlags != descriptor.dwFlags
+                || hostFormat.iPixelType != descriptor.iPixelType
+                || hostFormat.cColorBits != descriptor.cColorBits
+                || hostFormat.cDepthBits != descriptor.cDepthBits
+                || hostFormat.cStencilBits != descriptor.cStencilBits
+                || hostFormat.iLayerType != descriptor.iLayerType))
+        || !SetPixelFormat(d.dc,format,&descriptor))
         throw std::runtime_error("No suitable GS OpenGL pixel format");
     d.context = wglCreateContext(d.dc);
     if (!d.context) throw std::runtime_error("GS WGL bootstrap failed");
@@ -129,7 +146,7 @@ void initializeRasterDevice() {
         GpuContextScope current;
         auto create = reinterpret_cast<CreateContext>(gpuProc("wglCreateContextAttribsARB"));
         const int attributes[] = {0x2091,4,0x2092,3,0x9126,1,0}; // 4.3 core
-        compute = create(d.dc,nullptr,attributes);
+        compute = create(d.dc,sharedContext,attributes);
     }
     if (!compute) throw std::runtime_error("GS rasterization requires OpenGL 4.3 core");
     wglDeleteContext(d.context);
