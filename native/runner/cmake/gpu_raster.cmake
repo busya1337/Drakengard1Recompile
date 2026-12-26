@@ -283,7 +283,7 @@ function(drakengard_gpu_raster variable)
         return()
     endif()
     drakengard_replace_pinned(src "using namespace GSInternal;"
-        "using namespace GSInternal;\n#include \"gs_gpu_bridge.h\"" "GPU raster bridge")
+        "using namespace GSInternal;\n#include \"gs_gpu_bridge.h\"\n#include \"gs_gpu_progressive_present.h\"" "GPU raster bridge")
 
     drakengard_replace_pinned(src "    m_drawFifo.shutdown();"
         "    m_drawFifo.shutdown();\n    drakengard::gpuBridge.detach(this);" "release compute commands")

@@ -21,14 +21,21 @@ namespace drakengard {
 void processGsGifPacketOnWorker(GS* gs, const uint8_t* data, uint32_t sizeBytes);
 
 inline thread_local const GS* gsGifWorkerContext{};
+inline thread_local std::optional<uint64_t> gsGifSubmissionTick;
 
 class GsGifWorkerContext {
 public:
-    explicit GsGifWorkerContext(const GS* gs) : m_previous(std::exchange(gsGifWorkerContext, gs)) {}
-    ~GsGifWorkerContext() { gsGifWorkerContext = m_previous; }
+    explicit GsGifWorkerContext(const GS* gs, std::optional<uint64_t> tick = std::nullopt)
+        : m_previousGs(std::exchange(gsGifWorkerContext, gs)),
+          m_previousTick(std::exchange(gsGifSubmissionTick, tick)) {}
+    ~GsGifWorkerContext() {
+        gsGifSubmissionTick = m_previousTick;
+        gsGifWorkerContext = m_previousGs;
+    }
 
 private:
-    const GS* m_previous;
+    const GS* m_previousGs;
+    std::optional<uint64_t> m_previousTick;
 };
 
 class GsGifWorker {
@@ -41,7 +48,7 @@ public:
         stop();
     }
 
-    void enqueue(const uint8_t* data, uint32_t sizeBytes) {
+    void enqueue(const uint8_t* data, uint32_t sizeBytes, std::optional<uint64_t> tick = std::nullopt) {
         if (!data && sizeBytes)
             throw std::invalid_argument("null GS GIF packet data");
         std::vector<uint8_t> packet;
@@ -55,7 +62,7 @@ public:
             notify = m_queue.empty() && !m_active;
             m_outstanding.fetch_add(1, std::memory_order_release);
             try {
-                m_queue.push_back(std::move(packet));
+                m_queue.push_back({std::move(packet), tick});
             } catch (...) {
                 m_outstanding.fetch_sub(1, std::memory_order_release);
                 m_idle.notify_all();
@@ -99,7 +106,7 @@ public:
 
 private:
     void run() {
-        std::deque<std::vector<uint8_t>> packets;
+        std::deque<Packet> packets;
         for (;;) {
             {
                 std::unique_lock lock(m_mutex);
@@ -117,8 +124,8 @@ private:
             while (!packets.empty()) {
                 auto& packet = packets.front();
                 try {
-                    GsGifWorkerContext context(m_gs);
-                    processGsGifPacketOnWorker(m_gs, packet.data(), static_cast<uint32_t>(packet.size()));
+                    GsGifWorkerContext context(m_gs, packet.tick);
+                    processGsGifPacketOnWorker(m_gs, packet.data.data(), static_cast<uint32_t>(packet.data.size()));
                 } catch (...) {
                     std::lock_guard lock(m_mutex);
                     if (!m_failure) {
@@ -146,7 +153,11 @@ private:
     std::mutex m_mutex;
     std::condition_variable m_ready;
     std::condition_variable m_idle;
-    std::deque<std::vector<uint8_t>> m_queue;
+    struct Packet {
+        std::vector<uint8_t> data;
+        std::optional<uint64_t> tick;
+    };
+    std::deque<Packet> m_queue;
     std::exception_ptr m_failure;
     std::atomic<uint64_t> m_outstanding{};
     std::atomic<bool> m_hasFailure{};
@@ -195,15 +206,16 @@ private:
     std::unique_lock<std::mutex> m_submissionLock;
 };
 
-inline void enqueueGsGifPacket(GS* gs, const uint8_t* data, uint32_t sizeBytes) {
+inline void enqueueGsGifPacket(GS* gs, const uint8_t* data, uint32_t sizeBytes,
+                               std::optional<uint64_t> tick = std::nullopt) {
     if (!gs)
         throw std::invalid_argument("null GS GIF worker owner");
     const auto worker = getOrCreateGsGifWorker(gs);
     if (gsGifWorkerContext != gs) {
         std::lock_guard submission(worker->submissionMutex());
-        worker->enqueue(data, sizeBytes);
+        worker->enqueue(data, sizeBytes, tick);
     } else {
-        worker->enqueue(data, sizeBytes);
+        worker->enqueue(data, sizeBytes, tick);
     }
 }
 

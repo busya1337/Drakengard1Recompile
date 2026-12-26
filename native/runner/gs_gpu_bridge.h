@@ -10,6 +10,10 @@
 #include "gs_cpu_phases.h"
 
 namespace drakengard {
+namespace gpu_detail {
+bool isProgressiveSnapshot(const Command&);
+bool queueProgressiveSnapshot(uint64_t,uint32_t,uint32_t,uint32_t,uint32_t);
+}
 // Devices without the skip overload (test mocks) publish everything, which is still correct.
 template<class D, class P>
 auto publishDevice(D* d, const P& pages, uint8_t* host, const P& skip, int)
@@ -71,6 +75,7 @@ struct GpuBridge {
                 upload.rectangle(base, std::max(bw, 1u), psm, x, y, x + width - 1, y + height - 1);
             else upload.bits.set();
             for (const auto& c : gpu_detail::cmds) {
+                if (gpu_detail::isProgressiveSnapshot(c)) continue;
                 // Framebuffer accesses may include blending, masks and DATE.
                 reads.rectangle(c[2], c[3], c[4], c[0], c[1], c[30], c[31]);
                 writes.rectangle(c[2], c[3], c[4], c[0], c[1], c[30], c[31]);
@@ -135,6 +140,16 @@ struct GpuBridge {
     };
 
     void flushPending() { gpuFlush(); }
+    bool queueProgressiveSnapshot(const void* backend,uint64_t frame,uint32_t sourceFbp,
+                                  uint32_t sourceFbw,uint32_t width,uint32_t height) {
+        std::lock_guard lock(queue);
+        if (owner.load(std::memory_order_relaxed)!=backend) return false;
+        return gpu_detail::queueProgressiveSnapshot(frame,sourceFbp,sourceFbw,width,height);
+    }
+    bool presentProgressiveSnapshot(const void* backend,uint64_t frame,uint32_t sourceFbp,
+                                    uint32_t sourceFbw,uint32_t width,uint32_t height,
+                                    uint32_t targetTexture,std::vector<uint8_t>* optionalPixels);
+    void invalidateProgressiveSnapshots(const void* backend);
     uint64_t publishGeneration() const noexcept {
         return gpuPublishGeneration.load(std::memory_order_relaxed);
     }

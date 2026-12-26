@@ -321,6 +321,23 @@ void main(){
     }
 }
 )GLSL";
+inline constexpr char shaderSnapshot[] = R"GLSL(#version 430 core
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,binding=0) readonly buffer Memory {uint mem[];};
+layout(std430,binding=2) readonly buffer Swizzle {uint tab[];};
+layout(std430,binding=5) writeonly buffer Snapshot {uint pixels[];};
+layout(location=0) uniform uint baseBlock;
+layout(location=1) uniform uint fbw;
+layout(location=2) uniform uint width;
+layout(location=3) uniform uint height;
+void main() {
+    uint x=gl_GlobalInvocationID.x,y=gl_GlobalInvocationID.y;
+    if(x>=width||y>=height)return;
+    uint a=(baseBlock*2048u+((y/32u)*fbw+x/64u)*65536u+
+        tab[(y&31u)*64u+(x&63u)])&33554431u;
+    pixels[y*width+x]=(mem[a>>5u]&0x00ffffffu)|0xff000000u;
+}
+)GLSL";
 inline constexpr char shaderFast[] = R"GLSL(#version 430 core
 layout(local_size_x=8,local_size_y=8) in;
 layout(std430,binding=0) buffer Memory {uint mem[];};

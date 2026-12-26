@@ -13,6 +13,9 @@
 #include <cstring>
 #include <iostream>
 #include <cstdlib>
+#include <algorithm>
+#include <vector>
+#include <array>
 
 namespace drakengard {
 namespace gpu_detail {
@@ -23,6 +26,8 @@ inline std::vector<Command> cmds=[] {
     commands.reserve(2048);
     return commands;
 }();
+inline constexpr U kProgressiveSnapshotMarker=0xffffffffu;
+inline bool isProgressiveSnapshot(const Command& command) { return command[27]==kProgressiveSnapshotMarker; }
 inline uint8_t* vram{};
 inline uint64_t gpuLastFlushNs{};
 inline uint64_t gpuClockNs() {
@@ -202,9 +207,26 @@ template<class Signature> auto load(const char* name) {
         U minX{},minY{},maxX{},maxY{};
         int segmentType{};
         bool allFast{};
+        bool snapshot{};
         U tableBase{},tileInfo{};
     };
-    U program{},programFast{},programTri{},programSprite{},buffers[5]{};
+    U program{},programFast{},programTri{},programSprite{},programSnapshot{},buffers[5]{},snapshotBuffers[3]{};
+    struct SnapshotSlot {
+        uint64_t frame{};
+        U sourceFbp{},sourceFbw{},width{},height{};
+        void* ready{};
+        void* released{};
+        bool valid{};
+    };
+    SnapshotSlot snapshotSlots[3]{};
+    U snapshotNext{};
+    void invalidateProgressiveSnapshots() noexcept {
+        for (auto& slot : snapshotSlots) slot.valid=false;
+    }
+    void invalidateProgressiveFrame(uint64_t frame) noexcept {
+        for (auto& slot : snapshotSlots)
+            if (slot.frame==frame) slot.valid=false;
+    }
     std::vector<PlannedSegment> plannedSegments;
     std::vector<U> tileTable,tileIndices,tileCounts;
     void (*bind)(U,U)=load<void(U,U)>("glBindBuffer");
@@ -239,7 +261,13 @@ template<class Signature> auto load(const char* name) {
         programFast=makeProgram(shaderFast);
         programTri=makeProgram(shaderTri);
         programSprite=makeProgram(shaderSprite);
+        programSnapshot=makeProgram(shaderSnapshot);
         load<void(int,U*)>("glGenBuffers")(5,buffers);
+        load<void(int,U*)>("glGenBuffers")(3,snapshotBuffers);
+        for (U buffer : snapshotBuffers) {
+            bind(ssbo,buffer);
+            allocate(ssbo,ptrdiff_t(640u*512u*4u),nullptr,0x88e9);
+        }
         // Tables encode bit positions in an 8 KiB page, independent of base.
         std::vector<U> tab;
         for(U y=0;y<32;y++)for(U x=0;x<64;x++)tab.push_back(fastAddressByteC32(0,1,x,y)*8);
@@ -251,6 +279,95 @@ template<class Signature> auto load(const char* name) {
         }
         bind(ssbo,buffers[2]); allocate(ssbo,tab.size()*4,tab.data(),0x88e4);
         std::cerr<<"[gs-gpu] GL compute program linked"<<std::endl;
+    }
+    void executeProgressiveSnapshot(const Command& marker) {
+        const uint64_t frame=uint64_t(marker[4])|(uint64_t(marker[5])<<32u);
+        const U baseBlock=marker[0],fbw=marker[1],width=marker[2],height=marker[3];
+        if (baseBlock%32u || baseBlock/32u>=512u || !fbw ||
+            !width || !height || width>640u || height>512u) return;
+        const U slot=snapshotNext++%3u;
+        invalidateProgressiveFrame(frame);
+        auto fenceSync=load<void*(U,U)>("glFenceSync");
+        auto waitSync=load<void(void*,U,uint64_t)>("glWaitSync");
+        auto deleteSync=load<void(void*)>("glDeleteSync");
+        auto flush=load<void()>("glFlush");
+        auto& metadata=snapshotSlots[slot];
+        if (metadata.released) {
+            waitSync(metadata.released,0,~uint64_t(0));
+            deleteSync(metadata.released);
+            metadata.released=nullptr;
+        }
+        const U buffer=snapshotBuffers[slot];
+        auto base=load<void(U,U,U)>("glBindBufferBase");
+        base(ssbo,0,buffers[0]);
+        base(ssbo,2,buffers[2]);
+        base(ssbo,5,buffer);
+        select(programSnapshot);
+        uniform(0,baseBlock);
+        uniform(1,fbw);
+        uniform(2,width);
+        uniform(3,height);
+        dispatch((width+7u)/8u,(height+7u)/8u,1u);
+        barrier(0x2000|0x0200|0x0100|0x0080);
+        if(metadata.ready) deleteSync(metadata.ready);
+        metadata={frame,baseBlock/32u,fbw,width,height,
+                  fenceSync(0x9117,0),nullptr,true};
+        if (!metadata.ready) {
+            metadata.valid=false;
+            throw std::runtime_error("GS GPU progressive snapshot fence creation failed");
+        }
+        flush();
+        if(auto e=error()) {
+            metadata.valid=false;
+            throw std::runtime_error("GS GPU progressive snapshot GL error "+std::to_string(e));
+        }
+    }
+    bool waitProgressiveSnapshot(uint64_t frame,U sourceFbp,U sourceFbw,U width,U height,
+                                 U targetTexture,std::vector<uint8_t>* out) {
+        for (U slot=0;slot<3u;++slot) {
+            auto& metadata=snapshotSlots[slot];
+            if (!metadata.valid || metadata.frame!=frame ||
+                metadata.sourceFbp!=sourceFbp || metadata.sourceFbw!=sourceFbw ||
+                metadata.width!=width || metadata.height!=height) continue;
+            auto waitSync=load<void(void*,U,uint64_t)>("glWaitSync");
+            auto deleteSync=load<void(void*)>("glDeleteSync");
+            auto fenceSync=load<void*(U,U)>("glFenceSync");
+            auto flush=load<void()>("glFlush");
+            auto bindBuffer=load<void(U,U)>("glBindBuffer");
+            auto getInt=load<void(U,int*)>("glGetIntegerv");
+            auto bindTexture=load<void(U,U)>("glBindTexture");
+            auto pixelStore=load<void(U,int)>("glPixelStorei");
+            auto texSubImage=load<void(U,int,int,int,int,int,U,U,const void*)>("glTexSubImage2D");
+            constexpr U pixelUnpackBuffer=0x88ec, texture2d=0x0de1;
+            int previousBuffer=0,previousTexture=0;
+            int alignment=4,rowLength=0,skipRows=0,skipPixels=0;
+            getInt(0x88ef,&previousBuffer);
+            getInt(0x8069,&previousTexture);
+            getInt(0x0cf5,&alignment); getInt(0x0cf2,&rowLength);
+            getInt(0x0cf3,&skipRows); getInt(0x0cf4,&skipPixels);
+            waitSync(metadata.ready,0,~uint64_t(0));
+            bindBuffer(pixelUnpackBuffer,snapshotBuffers[slot]);
+            bindTexture(texture2d,targetTexture);
+            pixelStore(0x0cf5,1); pixelStore(0x0cf2,0);
+            pixelStore(0x0cf3,0); pixelStore(0x0cf4,0);
+            texSubImage(texture2d,0,0,0,int(width),int(height),0x1908,0x1401,nullptr);
+            if(out) {
+                out->resize(size_t(width)*height*4u);
+                read(pixelUnpackBuffer,0,ptrdiff_t(out->size()),out->data());
+            }
+            bindBuffer(pixelUnpackBuffer,U(previousBuffer));
+            bindTexture(texture2d,U(previousTexture));
+            pixelStore(0x0cf5,alignment); pixelStore(0x0cf2,rowLength);
+            pixelStore(0x0cf3,skipRows); pixelStore(0x0cf4,skipPixels);
+            if(metadata.released) deleteSync(metadata.released);
+            metadata.released=fenceSync(0x9117,0);
+            flush();
+            if(!metadata.released)
+                throw std::runtime_error("GS GPU progressive release fence creation failed");
+            if(auto e=error())throw std::runtime_error("GS GPU progressive present GL error "+std::to_string(e));
+            return true;
+        }
+        return false;
     }
     // Each GS page is 8192 bytes. Conservatively bound all SSBO addresses
     // reachable from the shader, including wraparound at the end of VRAM.
@@ -376,6 +493,7 @@ template<class Signature> auto load(const char* name) {
         stagedUploadBytes=0;
         storageReady=false;
         dispatchNeedsBufferUpdateBarrier=false;
+        invalidateProgressiveSnapshots();
         gpuNewer.reset();
         gpuNewerColor.reset();
         gpuNewerDepth.reset();
@@ -607,7 +725,8 @@ template<class Signature> auto load(const char* name) {
             const char* value=std::getenv("DRAKENGARD_GS_DISPATCH_SELF_CHECK");
             return value && value[0]=='1';
         }();
-        if(!enabled||!uploadEvents.empty()) return;
+        if(!enabled||!uploadEvents.empty()||
+           std::any_of(cmds.begin(),cmds.end(),[](const Command& c){return isProgressiveSnapshot(c);})) return;
         static const DispatchCheckPolicy settings=DispatchCheckPolicy::fromEnvironment();
         if(!selfCheckPolicy.eligible && !selfCheckPolicy.attempts) selfCheckPolicy=settings;
         auto& p=selfCheckPolicy;
@@ -735,6 +854,8 @@ template<class Signature> auto load(const char* name) {
         dispatchProfile.writes.reset();
         Pages destinations,destinationsColor,destinationsDepth;
         for(auto& c:cmds){
+            if(isProgressiveSnapshot(c)) continue;
+            ++drawCount;
             destinations.surface(c,c[2],c[4]);
             destinationsColor.surface(c,c[2],c[4]);
             if(!c[11]){
@@ -743,7 +864,6 @@ template<class Signature> auto load(const char* name) {
             }
         }
         if(ownershipProfileEnabled())ownershipProfile.submitted(destinations.bits);
-        drawCount+=cmds.size();
         std::chrono::steady_clock::time_point cmdStarted{};
         if(submitProfileEnabled)cmdStarted=std::chrono::steady_clock::now();
         U activeProgram=0;
@@ -886,6 +1006,18 @@ template<class Signature> auto load(const char* name) {
         for(std::size_t i=0;i<cmds.size();){
             std::size_t uEnd=nextUpload;
             while(uEnd<uploadEvents.size()&&uploadEvents[uEnd].commandIndex<=i)++uEnd;
+            if(isProgressiveSnapshot(cmds[i])){
+                PlannedSegment seg;
+                seg.i=i;
+                seg.end=i+1u;
+                seg.uploadFrom=nextUpload;
+                seg.uploadTo=uEnd;
+                seg.snapshot=true;
+                plannedSegments.push_back(seg);
+                nextUpload=uEnd;
+                ++i;
+                continue;
+            }
             const auto& first=cmds[i];
             int segmentType=broadClass(first);
             bool allFast=fastOpaqueEligible(first);
@@ -899,6 +1031,7 @@ template<class Signature> auto load(const char* name) {
             std::bitset<512> segmentAccess=segmentFbRead|segmentFbWrite|segmentDepthRead|
                                              segmentDepthWrite|segmentTexRead;
             for(;end<cmds.size();++end){
+                if(isProgressiveSnapshot(cmds[end])) break;
                 bool uploadConflict=false;
                 while(uEnd<uploadEvents.size()&&uploadEvents[uEnd].commandIndex<=end){
                     const auto& pages=uploadEvents[uEnd].pages;
@@ -1032,6 +1165,17 @@ template<class Signature> auto load(const char* name) {
             std::chrono::steady_clock::now()-tileStarted).count();
         pendingSegmentDispatch=false;
         for(const auto& seg:plannedSegments){
+            if(seg.snapshot){
+                if(pendingSegmentDispatch){
+                    barrier(0x2200);
+                    ++dispatchBarriers;
+                    pendingSegmentDispatch=false;
+                }
+                applyUploads(seg.uploadFrom,seg.uploadTo);
+                executeProgressiveSnapshot(cmds[seg.i]);
+                activeProgram=0;
+                continue;
+            }
             applyUploads(seg.uploadFrom,seg.uploadTo);
             if(pendingSegmentDispatch){
                 std::chrono::steady_clock::time_point segbarStarted{};
@@ -1155,6 +1299,21 @@ inline Device& gpuDevice() {
     Device*& slot=gpuDeviceSlot();
     if(!slot) slot=new Device();
     return *slot;
+}
+inline bool queueProgressiveSnapshot(uint64_t frame,U sourceFbp,U sourceFbw,U width,U height) {
+    if(sourceFbp>=512u||!sourceFbw||!width||!height||width>640u||height>512u)
+        return false;
+    pendingFootprint.rectangle(sourceFbp*32u,sourceFbw,0u,0u,0u,width-1u,height-1u);
+    Command marker{};
+    marker[0]=sourceFbp<<5u;
+    marker[1]=sourceFbw;
+    marker[2]=width;
+    marker[3]=height;
+    marker[4]=U(frame);
+    marker[5]=U(frame>>32u);
+    marker[27]=kProgressiveSnapshotMarker;
+    cmds.push_back(marker);
+    return true;
 }
 }
 inline void gpuDiscard() noexcept {
