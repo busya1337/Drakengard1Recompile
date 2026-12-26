@@ -15,11 +15,11 @@ function(drakengard_prepare_vu_writeback_header upstream_root header_dir)
 
     drakengard_replace_pinned(header
         "#include <array>\n#include <cstdint>\n"
-        "#include <array>\n#include <cstdint>\n#include \"vu_exec_plan.h\"\n"
+        "#include <array>\n#include <cstdint>\n#include <memory>\n#include \"vu_exec_plan.h\"\n"
         "micro VU execution plan declaration")
     drakengard_replace_pinned(header
         "    std::array<DecodedInstructionPair, kMaxDecodedPairs> m_decodedCodeCache{};\n"
-        "    std::array<DecodedInstructionPair, kMaxDecodedPairs> m_decodedCodeCache{};\n    std::array<drakengard::PairExecPlan, kMaxDecodedPairs> m_execPlanCache{};\n"
+        "    std::array<DecodedInstructionPair, kMaxDecodedPairs> m_decodedCodeCache{};\n    std::array<drakengard::PairExecPlan, kMaxDecodedPairs> m_execPlanCache{};\n    std::unique_ptr<uint8_t[]> m_fastBlockLengthCache;\n"
         "micro VU execution plan cache")
     drakengard_replace_pinned(header
         [=[    static constexpr uint32_t kMaxPendingStores = 8u;
@@ -82,7 +82,7 @@ function(drakengard_prepare_vu_writeback_header upstream_root header_dir)
         "micro VU direct store declaration")
     drakengard_replace_pinned(header
         "    void execUpper(uint32_t instr);\n"
-        "    bool execUpperPlanned(uint32_t instr, const drakengard::PairExecPlan &plan);\n    bool execLowerPlanned(uint32_t instr, const drakengard::PairExecPlan &plan, uint8_t *vuData, uint32_t dataSize);\n    void execUpper(uint32_t instr);\n"
+        "    bool execUpperPlanned(uint32_t instr, const drakengard::PairExecPlan &plan);\n    bool execLowerPlanned(const drakengard::PairExecPlan &plan, uint8_t *vuData, uint32_t dataSize);\n    void execUpper(uint32_t instr);\n"
         "micro VU planned executor declarations")
     drakengard_replace_pinned(header
         "    void execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSize, GS &gs, PS2Memory *memory, uint32_t upperInstr);\n"

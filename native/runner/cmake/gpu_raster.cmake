@@ -12,16 +12,22 @@ function(drakengard_track_gpu_upload variable)
         message(FATAL_ERROR "Missing end of GS upload method")
     endif()
     string(SUBSTRING "${tail}" 0 ${finish} body)
-    set(before_call "drakengard::gpuBridge.beforeUpload(this, m_transfer.bitbltbuf.dbp, m_transfer.bitbltbuf.dbw, m_transfer.bitbltbuf.dpsm, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, m_transfer.trxreg.rrw, m_transfer.trxreg.rrh, data && m_vram, sizeBytes, m_transferState.direction, m_transferState.copiedPixels, m_transferState.totalPixels, m_transferState.x, m_transferState.y);")
-    set(upload_scope "drakengard::GpuBridge::UploadScope gpuUploadScope(drakengard::gpuBridge, this);")
+    set(before_call "const bool gpuUploadTracked = drakengard::gpuBridge.beforeUpload(this, m_transfer.bitbltbuf.dbp, m_transfer.bitbltbuf.dbw, m_transfer.bitbltbuf.dpsm, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, m_transfer.trxreg.rrw, m_transfer.trxreg.rrh, data && m_vram, sizeBytes, m_transferState.direction, m_transferState.copiedPixels, m_transferState.totalPixels, m_transferState.x, m_transferState.y);")
+    set(upload_scope "drakengard::GpuBridge::UploadScope gpuUploadScope(drakengard::gpuBridge, this, gpuUploadTracked);")
     set(call "drakengard::gpuBridge.observeUpload(this, m_transfer.bitbltbuf.dbp, m_transfer.bitbltbuf.dbw, m_transfer.bitbltbuf.dpsm, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, m_transfer.trxreg.rrw, m_transfer.trxreg.rrh, data && m_vram, sizeBytes, m_transferState.direction, m_transferState.copiedPixels, m_transferState.totalPixels, m_transferState.x, m_transferState.y);\n    ${before_call}\n    ${upload_scope}")
     # Upgrade an already overlaid backend when regenerating in place.
     string(REPLACE "m_transferState.copiedPixels, m_transferState.totalPixels);"
         "m_transferState.copiedPixels, m_transferState.totalPixels, m_transferState.x, m_transferState.y);" body "${body}")
-    string(REPLACE "drakengard::gpuBridge.beforeUpload(this, m_transfer.bitbltbuf.dbp, m_transfer.bitbltbuf.dbw, m_transfer.bitbltbuf.dpsm, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, m_transfer.trxreg.rrw, m_transfer.trxreg.rrh);"
-        "${before_call}" body "${body}")
-    string(REPLACE "drakengard::gpuBridge.beforeUpload(this, m_transfer.bitbltbuf.dbp, m_transfer.bitbltbuf.dbw, m_transfer.bitbltbuf.dpsm, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, m_transfer.trxreg.rrw, m_transfer.trxreg.rrh, sizeBytes, m_transferState.copiedPixels, m_transferState.totalPixels, m_transferState.x, m_transferState.y);"
-        "${before_call}" body "${body}")
+    if(NOT body MATCHES "gpuUploadTracked")
+        string(REPLACE "drakengard::gpuBridge.beforeUpload(this, m_transfer.bitbltbuf.dbp, m_transfer.bitbltbuf.dbw, m_transfer.bitbltbuf.dpsm, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, m_transfer.trxreg.rrw, m_transfer.trxreg.rrh);"
+            "${before_call}" body "${body}")
+        string(REPLACE "drakengard::gpuBridge.beforeUpload(this, m_transfer.bitbltbuf.dbp, m_transfer.bitbltbuf.dbw, m_transfer.bitbltbuf.dpsm, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, m_transfer.trxreg.rrw, m_transfer.trxreg.rrh, sizeBytes, m_transferState.copiedPixels, m_transferState.totalPixels, m_transferState.x, m_transferState.y);"
+            "${before_call}" body "${body}")
+        string(REPLACE "drakengard::gpuBridge.beforeUpload(this, m_transfer.bitbltbuf.dbp, m_transfer.bitbltbuf.dbw, m_transfer.bitbltbuf.dpsm, m_transfer.trxpos.dsax, m_transfer.trxpos.dsay, m_transfer.trxreg.rrw, m_transfer.trxreg.rrh, data && m_vram, sizeBytes, m_transferState.direction, m_transferState.copiedPixels, m_transferState.totalPixels, m_transferState.x, m_transferState.y);"
+            "${before_call}" body "${body}")
+    endif()
+    string(REPLACE "drakengard::GpuBridge::UploadScope gpuUploadScope(drakengard::gpuBridge, this);"
+        "${upload_scope}" body "${body}")
     string(REPLACE "drakengard::gpuBridge.barrier(this, __func__);" "${call}" body "${body}")
     string(REPLACE "drakengard::gpuBridge.barrier(this);" "${call}" body "${body}")
     if(NOT body MATCHES "GpuBridge::UploadScope")

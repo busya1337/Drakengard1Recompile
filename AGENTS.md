@@ -1,6 +1,6 @@
 # Drakengard 1 recompilation project rules
 
-These rules apply throughout the repository. Terra leads development, Astra advises, and Luna writes code. Rasterization, textures, and color blending run on the GPU. Game logic, physics, command preparation, and synchronization remain on the CPU.
+These rules apply throughout the repository. Sol, the primary Codex agent, leads development. Astra advises Sol, and Luna writes code. Rasterization, textures, and color blending run on the GPU. Game logic, physics, command preparation, and synchronization remain on the CPU.
 
 ## Roles and workflow
 
@@ -8,19 +8,19 @@ These rules apply throughout the repository. Terra leads development, Astra advi
 - Monitor time and context limits. Before stopping, when feasible, review and verify progress, then commit and push to the authorized branch. Include clear continuation notes in the commit or handoff, covering remaining work and verification.
 - Follow the publication checks below before pushing. Exclude private data and do not bypass branch protections or publication policy. Report any synchronization or push blocker and leave a local handoff when pushing is unavailable.
 
-1. **Terra** studies the task and affected interfaces, defines expected behavior and verification, makes architectural decisions, assigns work, and owns the final result.
-2. **Astra** advises Terra on disputed decisions, differences from the original, and errors with unknown causes. Before expensive research, Terra gives Astra a specific question and only the necessary code excerpts, traces, and tested hypotheses. Astra briefly reports the conclusion, rationale, remaining uncertainty, and cheapest way to verify it.
-3. **Luna** makes all code changes, including shaders, generators, build scripts, tests, and review fixes. Luna gives Terra the change list, verification instructions, and remaining risks. Terra runs tests and verifies results.
-4. **Terra** reviews the diff, runs tests, and reproduces the issue. Terra returns findings to Luna with a specific acceptance condition. After integration, Terra verifies the changed components together.
+1. **Sol** studies the task and affected interfaces, defines expected behavior and verification, makes architectural decisions, assigns work, and owns the final result.
+2. **Astra** advises Sol on project direction, major design decisions, bottlenecks, differences from the original, and errors with unknown causes. Before committing to a risky approach or starting expensive research, Sol gives Astra a specific question and only the necessary code excerpts, traces, and tested hypotheses. Astra briefly reports the conclusion, rationale, remaining uncertainty, and cheapest way to verify it.
+3. **Luna** makes all code changes, including shaders, generators, build scripts, tests, and review fixes. Luna gives Sol the change list, verification instructions, and remaining risks.
+4. **Sol** reviews the diff, runs tests, and reproduces the issue. Sol returns findings to Luna with a specific acceptance condition. After integration, Sol verifies the changed components together.
 
-Terra and Astra do not write or edit code themselves. If the required model is unavailable, report it and continue independent work within the assigned role. Model assignment depends on availability and user instructions. If Luna is unavailable, report the limitation and do not present another model as Luna. Do not present your own analysis as another agent's consultation or review.
+Sol and Astra do not write or edit project code themselves. Sol can edit project guidance. Use the model assignments in TEAM.md. If a required model is unavailable, report it and continue independent work within the assigned role. Attribute consultation and implementation to the agent that actually performed them.
 
 ### Assigning tasks to Luna
 
 - Provide the goal, change boundaries, inputs and outputs, CPU/GPU constraints, and a reproducible acceptance criterion.
 - Assign independent tasks to separate Luna instances in parallel. Each changing file must have one owner at a time. Agree on shared interfaces first.
 - Provide file paths and precise code locations. Send full logs and discussion history only when needed. Preserve Astra's findings in a short task summary and reuse them.
-- If original behavior conflicts with the chosen architecture, Luna gives Terra a minimal example and pauses only the affected work.
+- If original behavior conflicts with the chosen architecture, Luna gives Sol a minimal example and pauses only the affected work.
 
 ## CPU and GPU boundary
 
@@ -47,12 +47,12 @@ Assign computation according to the purpose of its result. Where the original ga
 - For graphics, compare the same frame against the reference. Use a frame capture or GPU profile to verify where the changed operation runs. Check CPU callers for duplicate computation and unnecessary GPU waits.
 - If verification is unavailable, state why and give the exact way to reproduce it. A successful build alone does not establish visual matching or GPU execution.
 
-In the final report, Terra briefly states what changed, which checks passed, where differences remain, and what is still unverified.
+In the final report, Sol briefly states what changed, which checks passed, where differences remain, and what is still unverified.
 
 ## Current project structure
 
 - This is an experimental fork of k1gs/Drakengard1Recompile for Russian PAL SLES-52322 1.01. Support for other revisions is unconfirmed.
-- Sources are in source, with the local build and memory card copy in the adjacent run directory. Before investigating, read PROJECT_MAP.md and use the Graphify graph if available and current. If it is missing or stale, inspect the sources and state the limitations.
+- Sources are in source, with the local build and memory card copy in the adjacent run directory. Before investigating, read PROJECT_MAP.md and use the Graphify graph if available and current. If it is missing or stale, inspect the sources and state the limitations. Team/model selection and task workflow: see TEAM.md.
 - Entry points and preparation are in scripts/build_pal.py, scripts/translate_pal.py, scripts/pal_entries.py, and native/runner/overlay.cmake. CMake overlays generate intermediate code in build/native. Fix the source generator or overlay so changes survive rebuilding.
 - The graphics path runs through native/runner/cmake/graphics.cmake, gpu_raster.cmake, and gs_gpu*.h. The GPU implementation is experimental. Verify GS local memory synchronization, texture reads, depth, blending, and visual matching separately. Do not declare the port fully hardware accelerated or fast without a corresponding profile.
 - Video frames, HUD, and camera require separate 16:9 verification. The latches/s counter reflects buffer updates, including repeated frames. It does not measure game FPS.

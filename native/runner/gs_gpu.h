@@ -37,7 +37,7 @@ template<class Signature> auto load(const char* name) {
  // Conservative page footprints used only for CPU/GPU ownership tracking.
  struct Footprint {
     std::bitset<512> bits;
-    void rectangle(U base,U bw,U p,U x0,U y0,U x1,U y1) {
+    void rectangle(U base,U bw,U p,U x0,U y0,U x1,U y1,std::bitset<512>* also=nullptr) {
         if(x1<x0||y1<y0)return;
         U w=64,h=32;
         switch(p) {
@@ -45,26 +45,30 @@ template<class Signature> auto load(const char* name) {
         case 2: case 10: case 50: case 58: h=64;break;
         case 19: w=128;h=64;break;
         case 20: w=128;h=128;break;
-        default: bits.set();return;
+        default: bits.set();if(also)also->set();return;
         }
         // The base is in 256-byte blocks. A non-page-aligned base can
         // carry into the next page. Include that page for every span.
         const uint64_t pitch=uint64_t(bw)*64/w;
         const uint64_t rows=uint64_t(y1/h)-y0/h+1;
         const uint64_t cols=uint64_t(x1/w)-x0/w+1;
-        if(rows>512||cols>=512){bits.set();return;}
+        if(rows>512||cols>=512){bits.set();if(also)also->set();return;}
         for(uint64_t row=y0/h;row<=y1/h;row++){
             uint64_t first=(base>>5)+row*pitch+x0/w;
-            for(uint64_t col=0;col<cols+((base&31u)?1u:0u);col++)
-                bits.set((first+col)&511u);
+            for(uint64_t col=0;col<cols+((base&31u)?1u:0u);col++){
+                const auto page=(first+col)&511u;
+                bits.set(page);
+                if(also)also->set(page);
+            }
         }
     }
-    void command(const Command& c,bool dispatchOnly=false) {
-        rectangle(c[2],c[3],c[4],c[0],c[1],c[30],c[31]);
+    void command(const Command& c,bool dispatchOnly=false,Footprint* writes=nullptr) {
+        rectangle(c[2],c[3],c[4],c[0],c[1],c[30],c[31],writes?&writes->bits:nullptr);
         // writePixel reads depth only for ZTST 2/3 and writes it only
         // when ZMSK is zero. Keep depth in the CPU ownership footprint.
         if(!dispatchOnly||!c[11]||((c[8]>>17)&3u)>=2u)
-            rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);
+            rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31],
+                writes&&!c[11]?&writes->bits:nullptr);
         if(c[26]&1u) {
             if(!c[15]||!c[16]){bits.set();return;}
             U x=(c[17]&3u)>=2u?1023u:c[15]-1;
@@ -159,6 +163,12 @@ template<class Signature> auto load(const char* name) {
     std::bitset<512> reads,writes;
     bool readWrite;
     explicit DispatchHazards(bool rw=false):readWrite(rw) {}
+    static bool textureConflict(const std::bitset<512>& writes,
+                                const std::bitset<512>& textureReads,
+                                const std::bitset<512>& nextTextureReads,
+                                const std::bitset<512>& nextWrites) {
+        return (writes & nextTextureReads).any() || (textureReads & nextWrites).any();
+    }
     bool before(const Command& c) {
         if(readWrite) {
             DispatchAccess current(c);
@@ -297,6 +307,13 @@ template<class Signature> auto load(const char* name) {
     DispatchAccessProfile dispatchProfile;
     std::bitset<512> gpuNewer, gpuNewerColor, gpuNewerDepth;
     bool storageReady{};
+    // Shader-storage barriers alone do not order subsequent buffer updates.
+    bool dispatchNeedsBufferUpdateBarrier{};
+    void beforeBufferUpdate(int testMode) {
+        if (!dispatchNeedsBufferUpdateBarrier) return;
+        if (testMode != 5) barrier(0x2200);
+        dispatchNeedsBufferUpdateBarrier=false;
+    }
     std::vector<UploadEvent> uploadEvents;
     uint64_t stagedUploadBytes{};
      static bool gpuTimeProfilingEnabled() {
@@ -358,6 +375,7 @@ template<class Signature> auto load(const char* name) {
         uploadEvents.clear();
         stagedUploadBytes=0;
         storageReady=false;
+        dispatchNeedsBufferUpdateBarrier=false;
         gpuNewer.reset();
         gpuNewerColor.reset();
         gpuNewerDepth.reset();
@@ -465,6 +483,7 @@ template<class Signature> auto load(const char* name) {
             profileBarrierNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now()-barrierStarted).count();
         }else barrier(0x2200);
+        dispatchNeedsBufferUpdateBarrier=false;
         bind(ssbo,buffers[0]);
         const uint64_t callStart=readbackCalls,byteStart=reads;
         auto readPages=[&]{
@@ -752,6 +771,7 @@ template<class Signature> auto load(const char* name) {
         bool pendingSegmentDispatch=false;
         auto applyUploads=[&](std::size_t from,std::size_t to){
             if(from==to)return;
+            beforeBufferUpdate(testMode);
             bind(ssbo,buffers[0]);
             for(std::size_t i=from;i<to;++i){
                 const auto& event=uploadEvents[i];
@@ -906,7 +926,9 @@ template<class Signature> auto load(const char* name) {
                     if(cmdStatsEnabled)++cmdStats.splitTarget;
                     break;
                 }
-                if((segmentWrites&textureReads(candidate)).any()){
+                const auto candidatePages=commandPages(candidate);
+                if(DispatchHazards::textureConflict(segmentWrites,segmentTexRead,
+                       candidatePages.texRead,candidatePages.fbWrite|candidatePages.depthWrite)){
                     if(cmdStatsEnabled)++cmdStats.splitTexture;
                     break;
                 }
@@ -925,7 +947,6 @@ template<class Signature> auto load(const char* name) {
                     break;
                 }
                 minX=nextMinX;minY=nextMinY;maxX=nextMaxX;maxY=nextMaxY;
-                const auto candidatePages=commandPages(candidate);
                 segmentFbRead|=candidatePages.fbRead;
                 segmentFbWrite|=candidatePages.fbWrite;
                 segmentDepthRead|=candidatePages.depthRead;
@@ -1035,8 +1056,10 @@ template<class Signature> auto load(const char* name) {
             uniform(2,origin);
             uniform(3,seg.tileInfo);
             uniform(4,seg.tableBase);
-            if(testMode!=1&&testMode!=4)
+            if(testMode!=1&&testMode!=4){
                 dispatch((seg.maxX-seg.minX+8)/8,(seg.maxY-seg.minY+8)/8,1);
+                dispatchNeedsBufferUpdateBarrier=true;
+            }
             if(submitProfileEnabled)dispatchNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now()-dispatchStarted).count();
             pendingSegmentDispatch=true;
@@ -1050,7 +1073,8 @@ template<class Signature> auto load(const char* name) {
         gpuNewer=gpuNewerColor|gpuNewerDepth;
         std::chrono::steady_clock::time_point finalbarStarted{};
         if(submitProfileEnabled)finalbarStarted=std::chrono::steady_clock::now();
-        if(testMode!=5)barrier(0x2200);
+        // Host readback issues GL_BUFFER_UPDATE_BARRIER_BIT only when it consumes GPU-owned pages.
+        if(testMode!=5)barrier(0x2000);
         if(submitProfileEnabled)finalbarNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now()-finalbarStarted).count();
         timeQuery.finish();
@@ -1209,7 +1233,6 @@ template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,u
     const auto& s=batch.state;const auto& a=s.context;const auto& t=a.tex0;
     const drakengard::GsCpuPhaseScope cpuBuild(drakengard::GsCpuPhase::GpuCommandBuild);
     Command& c=cmds.emplace_back();
-    std::fill_n(c.begin(),64,0);
     c[2]=a.frame.fbp*32;c[3]=std::max<U>(a.frame.fbw,1);c[4]=a.frame.psm;c[5]=a.frame.fbmsk;
     c[6]=a.zbuf.zbp*32;c[7]=a.zbuf.psm|48;c[8]=a.test;c[9]=a.alpha&255;c[10]=(a.alpha>>32)&255;c[11]=a.zbuf.zmask;
     c[12]=t.tbp0;c[13]=t.tbw;c[14]=t.psm;c[15]=s.textureWidth;c[16]=s.textureHeight;
@@ -1253,9 +1276,7 @@ template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,u
     if(s.prim.tme&&t.psm>=16&&t.psm<48){ const drakengard::GsFeTimeScope feClut(drakengard::GsFeCat::ClutLookup); drakengard::GsFeNotePalettedCmd(); if(palette)std::memcpy(&c[64],palette,256*sizeof(U));else for(U i=0;i<256;i++)c[64+i]=lookup(i); }
     {
         const drakengard::GsCpuPhaseScope cpuFootprint(drakengard::GsCpuPhase::GpuFootprint);
-        pendingFootprint.command(c);
-        pendingWriteFootprint.rectangle(c[2],c[3],c[4],c[0],c[1],c[30],c[31]);
-        if(!c[11])pendingWriteFootprint.rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);
+        pendingFootprint.command(c,false,&pendingWriteFootprint);
     }
     static const uint64_t flushIntervalNs=[] {
         const char* value=std::getenv("DRAKENGARD_GS_FLUSH_INTERVAL_US");

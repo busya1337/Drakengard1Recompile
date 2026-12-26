@@ -274,7 +274,10 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
                 decodedFallback.upperVfShadowReg != 0u,
                 decodedFallback.lowerUsage.delaysNextBranchRead,
                 decodedFallback.lowerUsage.reserved || decodedFallback.upperUsage.reserved,
-                decodedFallback.lowerUsage.viWrite);
+                decodedFallback.lowerUsage.viWrite,
+                decodedFallback.eBit || decodedFallback.mBit || decodedFallback.dBit ||
+                    decodedFallback.tBit || decodedFallback.upperUsage.waitFlags != 0u ||
+                    decodedFallback.lowerUsage.waitFlags != 0u);
             execPlanPtr = &execPlanFallback;
         }
         const DecodedInstructionPair &decoded = *decodedPtr;
@@ -421,6 +424,101 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     string(SUBSTRING "${next}" 0 ${writeBegin} writePrefix)
     string(SUBSTRING "${next}" ${writeEnd} -1 writeSuffix)
     set(next "${writePrefix}${writeSuffix}")
+    drakengard_replace_pinned(next
+        "        const bool dependenciesReady = m_cycle >= m_dataReadyHighWater &&"
+        [=[        if ((execPlan.flags & drakengard::VuPlanFastLinear) != 0u &&
+            !m_state.branchPending && !m_state.ebit && !m_state.haltAfterDelaySlot &&
+            m_state.branchDelay == 0u && !m_viBranchBackupValid &&
+            m_cycle >= m_dataReadyHighWater && m_flagCount == 0u && m_efuSlots == 0u &&
+            !m_fdiv.valid && !m_xgkick.active && m_xgkick.cycleCredit == 0u)
+        {
+            if ((execPlan.flags & drakengard::VuPlanFastBlock) != 0u &&
+                m_fastBlockLengthCache &&
+#ifdef DRAKENGARD_VU_FAST_BLOCK_TEST
+                drakengard::vuFastBlockTest::enabled &&
+#endif
+                decodedCache != nullptr && (m_state.pc & 7u) == 0u &&
+                (m_state.pc >> 3) < decodedCachePairs)
+            {
+                const uint32_t blockIndex = m_state.pc >> 3;
+                const uint32_t blockCount = static_cast<uint32_t>(
+                    std::min<uint64_t>(m_fastBlockLengthCache[blockIndex], budgetEnd - m_cycle));
+                if (blockCount > 1u)
+                {
+                    if (m_unit == Unit::VU1 && drakengard::vuDecodeProfiling())
+                        drakengard::recordVuFastBlock(blockCount);
+#ifdef DRAKENGARD_VU_FAST_BLOCK_TEST
+                    ++drakengard::vuFastBlockTest::entries;
+                    if (blockCount > drakengard::vuFastBlockTest::longest)
+                        drakengard::vuFastBlockTest::longest = blockCount;
+#endif
+                    uint32_t blockPc = m_state.pc;
+                    uint64_t blockCycle = m_cycle;
+                    for (uint32_t pair = 0; pair < blockCount; ++pair)
+                    {
+                        const DecodedInstructionPair &blockDecoded = decodedCache[blockIndex + pair];
+                        const drakengard::PairExecPlan &blockPlan = m_execPlanCache[blockIndex + pair];
+                        m_state.pc = blockPc;
+                        m_cycle = blockCycle;
+                        if (blockPlan.upperOpId == drakengard::VuUpperOpId::Nop2ff)
+                            m_currentUpperInstruction = blockDecoded.upper;
+                        else
+                        {
+                            const drakengard::VuHotScope hot(
+                                drakengard::VuHotPhase::Upper, m_unit == Unit::VU1, blockDecoded.upper);
+                            (void)execUpperPlanned(blockDecoded.upper, blockPlan);
+                        }
+                        {
+                            drakengard::MicroVf0LowerScope vf0Phase;
+                            if (blockPlan.lowerOpId != drakengard::VuLowerOpId::Nop)
+                            {
+                                const drakengard::VuHotScope hot(
+                                    drakengard::VuHotPhase::Lower, m_unit == Unit::VU1, blockDecoded.lower);
+                                (void)execLowerPlanned(blockPlan, vuData, dataSize);
+                            }
+                        }
+                        m_viBranchBackupValid = false;
+                        markPairWrites(blockDecoded);
+                        m_state.vi[0] = 0;
+                        blockPc += 8u;
+                        ++blockCycle;
+                    }
+                    m_state.pc = blockPc >= codeSize ? 0u : blockPc;
+                    m_cycle = blockCycle;
+                    m_state.cycles = m_cycle;
+                    continue;
+                }
+            }
+            if (execPlan.upperOpId == drakengard::VuUpperOpId::Nop2ff)
+                m_currentUpperInstruction = decoded.upper;
+            else
+            {
+                const drakengard::VuHotScope hot(drakengard::VuHotPhase::Upper, m_unit == Unit::VU1, decoded.upper);
+                (void)execUpperPlanned(decoded.upper, execPlan);
+            }
+            {
+                drakengard::MicroVf0LowerScope vf0Phase;
+                if (execPlan.lowerOpId != drakengard::VuLowerOpId::Nop)
+                {
+                    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Lower, m_unit == Unit::VU1, decoded.lower);
+                    (void)execLowerPlanned(execPlan, vuData, dataSize);
+                }
+            }
+
+            m_viBranchBackupValid = false;
+            markPairWrites(decoded);
+            m_state.vi[0] = 0;
+            uint32_t nextPc = m_state.pc + 8u;
+            if (nextPc >= codeSize)
+                nextPc = 0u;
+            m_state.pc = nextPc;
+            ++m_cycle;
+            m_state.cycles = m_cycle;
+            continue;
+        }
+
+        const bool dependenciesReady = m_cycle >= m_dataReadyHighWater &&]=]
+        "micro VU planned linear-pair and superblock fast paths")
     drakengard_adapt_vu_pipeline_masks(next)
     file(CONFIGURE OUTPUT "${output}" CONTENT "${next}" @ONLY)
 endfunction()
@@ -1241,7 +1339,7 @@ function(drakengard_adapt_vu_hot_profile variable)
             set(call "execLower(decoded.lower, vuData, dataSize, gs, memory, decoded.upper);")
             set(expected 2)
             # Lower NOPs (0 and 0x8000033c) return immediately in execLower.
-            set(dispatch "if (execPlan.lowerOpId != drakengard::VuLowerOpId::Nop)\n            {\n                const drakengard::VuHotScope hot(drakengard::VuHotPhase::Lower, m_unit == Unit::VU1, decoded.lower);\n                if (!execLowerPlanned(decoded.lower, execPlan, vuData, dataSize)) ${call}\n            }")
+            set(dispatch "if (execPlan.lowerOpId != drakengard::VuLowerOpId::Nop)\n            {\n                const drakengard::VuHotScope hot(drakengard::VuHotPhase::Lower, m_unit == Unit::VU1, decoded.lower);\n                if (!execLowerPlanned(execPlan, vuData, dataSize)) ${call}\n            }")
         endif()
         # Literal replacement preserves the existing lower dispatch scope.
         string(FIND "${source}" "${call}" found)
@@ -1509,7 +1607,7 @@ function(drakengard_adapt_vu_exec_plan variable)
         [=[bool VU1Interpreter::execUpperPlanned(uint32_t instr, const drakengard::PairExecPlan &plan)
 {
     m_currentUpperInstruction = instr;
-    if (plan.upperOpcode > 0x2Fu || plan.upperOpId == drakengard::VuUpperOpId::Fallback)
+    if (plan.upperOpId == drakengard::VuUpperOpId::Fallback)
         return false;
 
     const uint8_t fd = plan.fd;
@@ -1518,36 +1616,192 @@ function(drakengard_adapt_vu_exec_plan variable)
     const drakengard::VuUpperLanes vt{m_state.vf[plan.ft]};
     const drakengard::VuUpperLanes acc{m_state.acc};
     const drakengard::VuUpperScalar q{m_state.q}, i{m_state.i};
-    const float bc = vt[plan.bcLane];
     float result[4]{};
+    if ((plan.flags & drakengard::VuPlanUpperSpecial) != 0u)
+    {
+        const uint8_t ft = plan.ft;
+        const auto floatToInt = [](float value, float scale) {
+            const double scaled = static_cast<double>(value) * static_cast<double>(scale);
+            if (scaled >= static_cast<double>(std::numeric_limits<int32_t>::max()))
+                return std::numeric_limits<int32_t>::max();
+            if (scaled <= static_cast<double>(std::numeric_limits<int32_t>::min()))
+                return std::numeric_limits<int32_t>::min();
+            return static_cast<int32_t>(scaled);
+        };
+        switch (plan.upperOpcode)
+        {
+        case 0x00: case 0x01: case 0x02: case 0x03:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] + vt[plan.bcLane];
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x04: case 0x05: case 0x06: case 0x07:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] - vt[plan.bcLane];
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x08: case 0x09: case 0x0A: case 0x0B:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = acc[c] + vs[c] * vt[plan.bcLane];
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x0C: case 0x0D: case 0x0E: case 0x0F:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = acc[c] - vs[c] * vt[plan.bcLane];
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x10: case 0x11: case 0x12: case 0x13:
+        case 0x14: case 0x15: case 0x16: case 0x17:
+        {
+            static constexpr float scaleByFraction[4] = {1.0f, 16.0f, 4096.0f, 32768.0f};
+            const float scale = scaleByFraction[plan.upperOpcode & 3u];
+            for (uint32_t c = 0; c < 4u; ++c)
+            {
+                int32_t value = 0;
+                std::memcpy(&value, &m_state.vf[plan.fs][c], sizeof(value));
+                if (plan.upperOpcode < 0x14u)
+                    result[c] = static_cast<float>(value) / scale;
+                else
+                {
+                    value = floatToInt(vs[c], scale);
+                    std::memcpy(&result[c], &value, sizeof(value));
+                }
+            }
+            applyDest(m_state.vf[ft], result, dest);
+            return true;
+        }
+        case 0x18: case 0x19: case 0x1A: case 0x1B:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] * vt[plan.bcLane];
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x1C:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] * q;
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x1D:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = std::fabs(vs[c]);
+            applyDest(m_state.vf[ft], result, dest);
+            return true;
+        case 0x1E:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] * i;
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x1F:
+        {
+            uint32_t wBits = 0u;
+            std::memcpy(&wBits, &m_state.vf[ft][3], sizeof(wBits));
+            const int32_t limit = (wBits & 0x7F800000u) != 0u
+                ? static_cast<int32_t>(wBits & 0x7FFFFFFFu) : 0x007FFFFF;
+            const auto exceedsClipPlane = [limit](float value, uint32_t signMask) {
+                uint32_t bits = 0u;
+                std::memcpy(&bits, &value, sizeof(bits));
+                bits ^= signMask;
+                int32_t orderedBits = 0;
+                std::memcpy(&orderedBits, &bits, sizeof(orderedBits));
+                return orderedBits > limit;
+            };
+            uint32_t flags = 0u;
+            for (uint32_t c = 0; c < 3u; ++c)
+            {
+                if (exceedsClipPlane(m_state.vf[plan.fs][c], 0u))
+                    flags |= 1u << (c * 2u);
+                if (exceedsClipPlane(m_state.vf[plan.fs][c], 0x80000000u))
+                    flags |= 1u << (c * 2u + 1u);
+            }
+            queueClip(flags);
+            return true;
+        }
+        case 0x20:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] + q;
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x21:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = acc[c] + vs[c] * q;
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x22:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] + i;
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x23:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = acc[c] + vs[c] * i;
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x24:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] - q;
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x25:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = acc[c] - vs[c] * q;
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x26:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] - i;
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x27:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = acc[c] - vs[c] * i;
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x28:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] + vt[c];
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x29:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = acc[c] + vs[c] * vt[c];
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x2A:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] * vt[c];
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x2C:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] - vt[c];
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x2D:
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = acc[c] - vs[c] * vt[c];
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x2E:
+            result[0] = vs[1] * vt[2];
+            result[1] = vs[2] * vt[0];
+            result[2] = vs[0] * vt[1];
+            result[3] = 0.0f;
+            applyFmacDestAcc(result, dest);
+            return true;
+        case 0x2F: case 0x30:
+            return true;
+        default:
+            return false;
+        }
+    }
+    if (plan.upperOpcode > 0x2Fu)
+        return false;
     switch (plan.upperOpcode)
     {
     case 0x00: case 0x01: case 0x02: case 0x03:
-        for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] + bc;
+        for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] + vt[plan.bcLane];
         applyFmacDest(m_state.vf[fd], result, dest);
         return true;
     case 0x04: case 0x05: case 0x06: case 0x07:
-        for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] - bc;
+        for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] - vt[plan.bcLane];
         applyFmacDest(m_state.vf[fd], result, dest);
         return true;
     case 0x08: case 0x09: case 0x0A: case 0x0B:
-        for (uint32_t c = 0; c < 4u; ++c) result[c] = acc[c] + vs[c] * bc;
+        for (uint32_t c = 0; c < 4u; ++c) result[c] = acc[c] + vs[c] * vt[plan.bcLane];
         applyFmacDest(m_state.vf[fd], result, dest);
         return true;
     case 0x0C: case 0x0D: case 0x0E: case 0x0F:
-        for (uint32_t c = 0; c < 4u; ++c) result[c] = acc[c] - vs[c] * bc;
+        for (uint32_t c = 0; c < 4u; ++c) result[c] = acc[c] - vs[c] * vt[plan.bcLane];
         applyFmacDest(m_state.vf[fd], result, dest);
         return true;
     case 0x10: case 0x11: case 0x12: case 0x13:
-        for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] > bc ? vs[c] : bc;
+        for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] > vt[plan.bcLane] ? vs[c] : vt[plan.bcLane];
         applyDest(m_state.vf[fd], result, dest);
         return true;
     case 0x14: case 0x15: case 0x16: case 0x17:
-        for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] < bc ? vs[c] : bc;
+        for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] < vt[plan.bcLane] ? vs[c] : vt[plan.bcLane];
         applyDest(m_state.vf[fd], result, dest);
         return true;
     case 0x18: case 0x19: case 0x1A: case 0x1B:
-        for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] * bc;
+        for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] * vt[plan.bcLane];
         applyFmacDest(m_state.vf[fd], result, dest);
         return true;
     case 0x1C:
@@ -1638,7 +1892,7 @@ function(drakengard_adapt_vu_exec_plan variable)
     }
 }
 
-bool VU1Interpreter::execLowerPlanned(uint32_t instr, const drakengard::PairExecPlan &plan,
+bool VU1Interpreter::execLowerPlanned(const drakengard::PairExecPlan &plan,
                                      uint8_t *vuData, uint32_t dataSize)
 {
     const auto address = [&](uint8_t base, int16_t immediate) {
@@ -1659,13 +1913,12 @@ bool VU1Interpreter::execLowerPlanned(uint32_t instr, const drakengard::PairExec
     case drakengard::VuLowerOpId::Nop:
         return true;
     case drakengard::VuLowerOpId::LqFull:
-    case drakengard::VuLowerOpId::LqMasked:
     {
         const uint32_t addr = address(plan.src1 & 0xFu, plan.imm);
         const uint8_t vf = plan.dst;
         if (addr + 16u <= dataSize)
         {
-            if (plan.destMask == 0xFu && vf != 0u)
+            if (vf != 0u)
                 std::memcpy(m_state.vf[vf], vuData + addr, 16u);
             else
             {
@@ -1676,7 +1929,34 @@ bool VU1Interpreter::execLowerPlanned(uint32_t instr, const drakengard::PairExec
         }
         return true;
     }
+    case drakengard::VuLowerOpId::LqMasked:
+    {
+        const uint32_t addr = address(plan.src1 & 0xFu, plan.imm);
+        if (addr + 16u <= dataSize)
+        {
+            float value[4];
+            std::memcpy(value, vuData + addr, 16u);
+            applyDest(m_state.vf[plan.dst], value, plan.destMask);
+        }
+        return true;
+    }
     case drakengard::VuLowerOpId::SqFull:
+    {
+        const uint32_t addr = address(plan.dst & 0xFu, plan.imm);
+        if (addr + 16u <= dataSize)
+        {
+            uint32_t words[4]{};
+            std::memcpy(words, m_state.vf[plan.src1], sizeof(words));
+            if (m_activeVuData && addr + 16u <= m_activeVuDataSize)
+            {
+                m_dataReadyHighWater = std::max(m_dataReadyHighWater, m_cycle + 1u);
+                std::memcpy(m_activeVuData + addr, words, 16u);
+            }
+            else
+                queueStore(addr, words, plan.destMask);
+        }
+        return true;
+    }
     case drakengard::VuLowerOpId::SqMasked:
     {
         const uint32_t addr = address(plan.dst & 0xFu, plan.imm);
@@ -1684,13 +1964,7 @@ bool VU1Interpreter::execLowerPlanned(uint32_t instr, const drakengard::PairExec
         {
             uint32_t words[4]{};
             std::memcpy(words, m_state.vf[plan.src1], sizeof(words));
-            if (plan.destMask == 0xFu && m_activeVuData && addr + 16u <= m_activeVuDataSize)
-            {
-                m_dataReadyHighWater = std::max(m_dataReadyHighWater, m_cycle + 1u);
-                std::memcpy(m_activeVuData + addr, words, 16u);
-            }
-            else
-                queueStore(addr, words, plan.destMask);
+            queueStore(addr, words, plan.destMask);
         }
         return true;
     }
@@ -1707,14 +1981,13 @@ bool VU1Interpreter::execLowerPlanned(uint32_t instr, const drakengard::PairExec
         return true;
     }
     case drakengard::VuLowerOpId::IswFull:
-    case drakengard::VuLowerOpId::IswMasked:
     {
         const uint32_t addr = address(plan.src1 & 0xFu, plan.imm);
         if (addr + 16u <= dataSize)
         {
             const uint32_t value = static_cast<uint32_t>(static_cast<uint16_t>(m_state.vi[plan.dst & 0xFu]));
             const uint32_t words[4] = {value, value, value, value};
-            if (plan.destMask == 0xFu && m_activeVuData && addr + 16u <= m_activeVuDataSize)
+            if (m_activeVuData && addr + 16u <= m_activeVuDataSize)
             {
                 m_dataReadyHighWater = std::max(m_dataReadyHighWater, m_cycle + 1u);
                 std::memcpy(m_activeVuData + addr, words, 16u);
@@ -1724,34 +1997,55 @@ bool VU1Interpreter::execLowerPlanned(uint32_t instr, const drakengard::PairExec
         }
         return true;
     }
+    case drakengard::VuLowerOpId::IswMasked:
+    {
+        const uint32_t addr = address(plan.src1 & 0xFu, plan.imm);
+        if (addr + 16u <= dataSize)
+        {
+            const uint32_t value = static_cast<uint32_t>(static_cast<uint16_t>(m_state.vi[plan.dst & 0xFu]));
+            const uint32_t words[4] = {value, value, value, value};
+            queueStore(addr, words, plan.destMask);
+        }
+        return true;
+    }
     case drakengard::VuLowerOpId::Iaddiu:
+    {
+        const uint8_t dst = plan.dst & 0xFu;
+        if (dst != 0u)
+            m_state.vi[dst] = static_cast<int16_t>(m_state.vi[plan.src1 & 0xFu] + plan.imm);
+        return true;
+    }
     case drakengard::VuLowerOpId::Isubiu:
     {
         const uint8_t dst = plan.dst & 0xFu;
         if (dst != 0u)
-            m_state.vi[dst] = static_cast<int16_t>(plan.lowerOpId == drakengard::VuLowerOpId::Iaddiu
-                ? m_state.vi[plan.src1 & 0xFu] + plan.imm
-                : m_state.vi[plan.src1 & 0xFu] - plan.imm);
+            m_state.vi[dst] = static_cast<int16_t>(m_state.vi[plan.src1 & 0xFu] - plan.imm);
         return true;
     }
     case drakengard::VuLowerOpId::Iadd:
+    {
+        if (plan.viD != 0u)
+            m_state.vi[plan.viD] = static_cast<int16_t>(
+                m_state.vi[plan.src1 & 0xFu] + m_state.vi[plan.src2]);
+        return true;
+    }
     case drakengard::VuLowerOpId::Isub:
+    {
+        if (plan.viD != 0u)
+            m_state.vi[plan.viD] = static_cast<int16_t>(
+                m_state.vi[plan.src1 & 0xFu] - m_state.vi[plan.src2]);
+        return true;
+    }
     case drakengard::VuLowerOpId::Iand:
+    {
+        if (plan.viD != 0u)
+            m_state.vi[plan.viD] = m_state.vi[plan.src1 & 0xFu] & m_state.vi[plan.src2];
+        return true;
+    }
     case drakengard::VuLowerOpId::Ior:
     {
         if (plan.viD != 0u)
-        {
-            const int32_t left = m_state.vi[plan.src1 & 0xFu];
-            const int32_t right = m_state.vi[plan.src2];
-            switch (plan.lowerOpId)
-            {
-            case drakengard::VuLowerOpId::Iadd: m_state.vi[plan.viD] = static_cast<int16_t>(left + right); break;
-            case drakengard::VuLowerOpId::Isub: m_state.vi[plan.viD] = static_cast<int16_t>(left - right); break;
-            case drakengard::VuLowerOpId::Iand: m_state.vi[plan.viD] = left & right; break;
-            case drakengard::VuLowerOpId::Ior: m_state.vi[plan.viD] = left | right; break;
-            default: break;
-            }
-        }
+            m_state.vi[plan.viD] = m_state.vi[plan.src1 & 0xFu] | m_state.vi[plan.src2];
         return true;
     }
     case drakengard::VuLowerOpId::Iaddi:
@@ -1762,9 +2056,8 @@ bool VU1Interpreter::execLowerPlanned(uint32_t instr, const drakengard::PairExec
         return true;
     }
     case drakengard::VuLowerOpId::MoveFull:
-    case drakengard::VuLowerOpId::MoveMasked:
     {
-        if (plan.destMask == 0xFu && plan.dst != 0u)
+        if (plan.dst != 0u)
             std::memmove(m_state.vf[plan.dst], m_state.vf[plan.src1], 16u);
         else
         {
@@ -1774,13 +2067,27 @@ bool VU1Interpreter::execLowerPlanned(uint32_t instr, const drakengard::PairExec
         }
         return true;
     }
+    case drakengard::VuLowerOpId::MoveMasked:
+    {
+        float value[4];
+        std::memcpy(value, m_state.vf[plan.src1], 16u);
+        applyDest(m_state.vf[plan.dst], value, plan.destMask);
+        return true;
+    }
+    case drakengard::VuLowerOpId::Mr32:
+    {
+        const float value[4] = {m_state.vf[plan.src1][1], m_state.vf[plan.src1][2],
+                                m_state.vf[plan.src1][3], m_state.vf[plan.src1][0]};
+        applyDest(m_state.vf[plan.dst], value, plan.destMask);
+        return true;
+    }
     case drakengard::VuLowerOpId::LqiFull:
     {
         const uint8_t base = plan.src1 & 0xFu;
         const uint32_t addr = (static_cast<uint32_t>(static_cast<uint16_t>(m_state.vi[base])) * 16u) & (dataSize - 1u);
         if (addr + 16u <= dataSize)
         {
-            if (plan.destMask == 0xFu && plan.dst != 0u)
+            if (plan.dst != 0u)
                 std::memcpy(m_state.vf[plan.dst], vuData + addr, 16u);
             else
             {
@@ -1873,6 +2180,106 @@ bool VU1Interpreter::execLowerPlanned(uint32_t instr, const drakengard::PairExec
         }
         return true;
     }
+    case drakengard::VuLowerOpId::Div:
+    {
+        const uint8_t fsf = plan.destMask & 3u;
+        const uint8_t ftf = (plan.destMask >> 2) & 3u;
+        const float num = normalizeOperand(m_state.vf[plan.src1][fsf]);
+        const float den = normalizeOperand(m_state.vf[plan.dst][ftf]);
+        uint32_t statusDi = 0u;
+        float result = 0.0f;
+        if (den == 0.0f)
+        {
+            statusDi = num == 0.0f ? 0x10u : 0x20u;
+            result = std::signbit(num) != std::signbit(den)
+                ? -std::numeric_limits<float>::max() : std::numeric_limits<float>::max();
+        }
+        else
+            result = num / den;
+        uint32_t ignoredFlags = 0u;
+        result = normalizeResult(result, ignoredFlags);
+        queueQ(result, 7u, statusDi);
+        return true;
+    }
+    case drakengard::VuLowerOpId::Sqrt:
+    {
+        const uint8_t ftf = (plan.destMask >> 2) & 3u;
+        const float value = normalizeOperand(m_state.vf[plan.dst][ftf]);
+        queueQ(std::sqrt(std::fabs(value)), 7u, value < 0.0f ? 0x10u : 0u);
+        return true;
+    }
+    case drakengard::VuLowerOpId::Rsqrt:
+    {
+        const uint8_t fsf = plan.destMask & 3u;
+        const uint8_t ftf = (plan.destMask >> 2) & 3u;
+        const float num = normalizeOperand(m_state.vf[plan.src1][fsf]);
+        const float radicand = normalizeOperand(m_state.vf[plan.dst][ftf]);
+        const float den = std::sqrt(std::fabs(radicand));
+        uint32_t statusDi = radicand < 0.0f ? 0x10u : 0u;
+        float result = 0.0f;
+        if (den != 0.0f)
+            result = num / den;
+        else
+        {
+            statusDi = num == 0.0f ? 0x10u : 0x20u;
+            result = std::signbit(num)
+                ? -std::numeric_limits<float>::max() : std::numeric_limits<float>::max();
+        }
+        uint32_t ignoredFlags = 0u;
+        result = normalizeResult(result, ignoredFlags);
+        queueQ(result, 13u, statusDi);
+        return true;
+    }
+    case drakengard::VuLowerOpId::Waitq:
+        return true;
+    case drakengard::VuLowerOpId::Mtir:
+    {
+        uint32_t value = 0u;
+        std::memcpy(&value, &m_state.vf[plan.src1][plan.destMask & 3u], sizeof(value));
+        const uint8_t dst = plan.dst & 0xFu;
+        if (dst != 0u)
+            m_state.vi[dst] = static_cast<int32_t>(static_cast<int16_t>(value & 0xFFFFu));
+        return true;
+    }
+    case drakengard::VuLowerOpId::Rnext:
+    case drakengard::VuLowerOpId::Rget:
+    {
+        if (plan.lowerOpId == drakengard::VuLowerOpId::Rnext)
+        {
+            const uint32_t x = (m_state.r >> 4) & 1u;
+            const uint32_t y = (m_state.r >> 22) & 1u;
+            m_state.r = ((m_state.r << 1) ^ x ^ y) & 0x007FFFFFu;
+            m_state.r |= 0x3F800000u;
+        }
+        float value = 0.0f;
+        std::memcpy(&value, &m_state.r, sizeof(value));
+        const float result[4] = {value, value, value, value};
+        applyDest(m_state.vf[plan.dst], result, plan.destMask);
+        return true;
+    }
+    case drakengard::VuLowerOpId::Rinit:
+    {
+        uint32_t value = 0u;
+        std::memcpy(&value, &m_state.vf[plan.src1][plan.destMask & 3u], sizeof(value));
+        m_state.r = 0x3F800000u | (value & 0x007FFFFFu);
+        return true;
+    }
+    case drakengard::VuLowerOpId::Rxor:
+    {
+        uint32_t value = 0u;
+        std::memcpy(&value, &m_state.vf[plan.src1][plan.destMask & 3u], sizeof(value));
+        m_state.r = 0x3F800000u | ((m_state.r ^ value) & 0x007FFFFFu);
+        return true;
+    }
+    case drakengard::VuLowerOpId::Xtop:
+    case drakengard::VuLowerOpId::Xitop:
+    {
+        const uint8_t dst = plan.dst & 0xFu;
+        if (dst != 0u)
+            m_state.vi[dst] = static_cast<int32_t>(
+                (plan.lowerOpId == drakengard::VuLowerOpId::Xtop ? m_state.top : m_state.itop) & 0x3FFu);
+        return true;
+    }
     case drakengard::VuLowerOpId::B:
         setBranch(target());
         return true;
@@ -1918,7 +2325,6 @@ bool VU1Interpreter::execLowerPlanned(uint32_t instr, const drakengard::PairExec
         startXgkick(static_cast<uint32_t>(static_cast<uint16_t>(m_state.vi[plan.src1 & 0xFu])));
         return true;
     default:
-        (void)instr;
         return false;
     }
 }
@@ -1940,11 +2346,14 @@ function(drakengard_adapt_vu_decode_profile variable)
     drakengard::VuDecodeRebuildScope profile(m_unit == Unit::VU1 && drakengard::vuDecodeProfiling(), pairCount);
     if (profile.enabled && !comparable)
         profile.cold = pairCount;
+    bool planCacheChanged = !comparable;
+    const bool buildFastBlocks = drakengard::vuFastBlockEnabled();
     for (uint32_t i = 0; i < pairCount; ++i)
     {
         if (comparable && !drakengard::vuPairChanged(vuCode + i * 8u,
                 m_decodedCodeCache[i].lower, m_decodedCodeCache[i].upper))
             continue;
+        planCacheChanged = true;
         if (profile.enabled && comparable)
             ++profile.changed;
         m_decodedCodeCache[i] = decodeInstructionPair(vuCode, i * 8u);
@@ -1953,7 +2362,62 @@ function(drakengard_adapt_vu_decode_profile variable)
             decoded.lower, decoded.upper, decoded.iBit, decoded.upperVfShadowReg != 0u,
             decoded.lowerUsage.delaysNextBranchRead,
             decoded.lowerUsage.reserved || decoded.upperUsage.reserved,
-            decoded.lowerUsage.viWrite);
+            decoded.lowerUsage.viWrite,
+            decoded.eBit || decoded.mBit || decoded.dBit || decoded.tBit ||
+                decoded.upperUsage.waitFlags != 0u || decoded.lowerUsage.waitFlags != 0u);
+        auto &plan = m_execPlanCache[i];
+        if (buildFastBlocks && (plan.flags & drakengard::VuPlanFastLinear) != 0u &&
+            drakengard::vuUpperFastBlockOp(plan.upperOpId) &&
+            drakengard::vuLowerFastBlockOp(plan.lowerOpId))
+            plan.flags |= drakengard::VuPlanFastBlock;
+    }
+    if (planCacheChanged && buildFastBlocks)
+    {
+        if (!m_fastBlockLengthCache)
+            m_fastBlockLengthCache = std::make_unique<uint8_t[]>(kMaxDecodedPairs);
+        for (uint32_t i = 0; i < pairCount; ++i)
+        {
+            m_fastBlockLengthCache[i] = 0u;
+            if ((m_execPlanCache[i].flags & drakengard::VuPlanFastBlock) == 0u)
+                continue;
+            std::array<uint8_t, 32> priorVfWrites{};
+            uint16_t priorViWrites = 0u;
+            uint8_t priorAccWrites = 0u;
+            uint8_t length = 0u;
+            for (uint32_t offset = 0; offset < 16u && i + offset < pairCount; ++offset)
+            {
+                const DecodedInstructionPair &candidate = m_decodedCodeCache[i + offset];
+                const drakengard::PairExecPlan &candidatePlan = m_execPlanCache[i + offset];
+                if ((candidatePlan.flags & drakengard::VuPlanFastBlock) == 0u)
+                    break;
+                bool hazard = (candidate.upperUsage.viRead & priorViWrites) != 0u ||
+                              (candidate.lowerUsage.viRead & priorViWrites) != 0u ||
+                              (candidate.upperUsage.accRead & priorAccWrites) != 0u ||
+                              (candidate.lowerUsage.accRead & priorAccWrites) != 0u;
+                for (uint32_t read = 0; !hazard && read < candidate.upperUsage.vfReadCount; ++read)
+                {
+                    const VfAccess &access = candidate.upperUsage.vfRead[read];
+                    hazard = (priorVfWrites[access.reg] & access.lanes) != 0u;
+                }
+                for (uint32_t read = 0; !hazard && read < candidate.lowerUsage.vfReadCount; ++read)
+                {
+                    const VfAccess &access = candidate.lowerUsage.vfRead[read];
+                    hazard = (priorVfWrites[access.reg] & access.lanes) != 0u;
+                }
+                if (hazard)
+                    break;
+                const VfAccess &upperWrite = candidate.upperUsage.vfWrite;
+                const VfAccess &lowerWrite = candidate.lowerUsage.vfWrite;
+                if (upperWrite.reg != 0u && upperWrite.lanes != 0u)
+                    priorVfWrites[upperWrite.reg] |= upperWrite.lanes;
+                if (lowerWrite.reg != 0u && lowerWrite.lanes != 0u)
+                    priorVfWrites[lowerWrite.reg] |= lowerWrite.lanes;
+                priorViWrites |= candidate.lowerUsage.viWrite & 0xFFFEu;
+                priorAccWrites |= candidate.upperUsage.accWrite;
+                ++length;
+            }
+            m_fastBlockLengthCache[i] = length;
+        }
     }]=] "VU1 decode rebuild profiling")
     set(${variable} "#include \"vu_decode_profile.h\"\n${source}" PARENT_SCOPE)
 endfunction()
