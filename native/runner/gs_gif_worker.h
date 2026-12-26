@@ -47,10 +47,12 @@ public:
         std::vector<uint8_t> packet;
         if (sizeBytes)
             packet.assign(data, data + sizeBytes);
+        bool notify;
         {
             std::lock_guard lock(m_mutex);
             if (m_stopping)
                 throw std::runtime_error("GS GIF worker is shutting down");
+            notify = m_queue.empty() && !m_active;
             m_outstanding.fetch_add(1, std::memory_order_release);
             try {
                 m_queue.push_back(std::move(packet));
@@ -60,7 +62,8 @@ public:
                 throw;
             }
         }
-        m_ready.notify_one();
+        if (notify)
+            m_ready.notify_one();
     }
 
     std::mutex& submissionMutex() noexcept {
@@ -110,6 +113,7 @@ private:
                 m_active = true;
             }
 
+            const auto batchSize = packets.size();
             while (!packets.empty()) {
                 auto& packet = packets.front();
                 try {
@@ -124,14 +128,12 @@ private:
                 }
 
                 packets.pop_front();
-                if (!packets.empty())
-                    m_outstanding.fetch_sub(1, std::memory_order_release);
             }
 
             {
                 std::lock_guard lock(m_mutex);
                 m_active = !m_queue.empty();
-                m_outstanding.fetch_sub(1, std::memory_order_release);
+                m_outstanding.fetch_sub(batchSize, std::memory_order_release);
                 if (!m_active)
                     m_idle.notify_all();
             }
@@ -178,11 +180,12 @@ inline std::shared_ptr<GsGifWorker> getOrCreateGsGifWorker(GS* gs) {
 
 class GsGifWorkerSyncScope {
 public:
-    explicit GsGifWorkerSyncScope(const GS* gs)
-        : m_worker(getOrCreateGsGifWorker(const_cast<GS*>(gs))),
-          m_submissionLock(m_worker->submissionMutex(), std::defer_lock) {
+    explicit GsGifWorkerSyncScope(const GS* gs) {
+        if (gs && gsGifWorkerContext == gs)
+            return;
+        m_worker = getOrCreateGsGifWorker(const_cast<GS*>(gs));
         if (gsGifWorkerContext != gs) {
-            m_submissionLock.lock();
+            m_submissionLock = std::unique_lock(m_worker->submissionMutex());
             m_worker->drain();
         }
     }
