@@ -170,6 +170,29 @@ void testAcPixelsAndPartialDma() {
     for (unsigned y=0;y<8;++y) for (unsigned x=0;x<8;++x) check(ram[(y*16+x)*2]==expected[x]);
     check(ram[16]==128 && ram[512]==128 && ram[640]==128);
 }
+void testEscapeRunBoundary() {
+    for (unsigned run: {62u,63u}) {
+        EeIpu ipu; setup(ipu);
+        Stream s;
+        s.dc(0);
+        s.put(1,6); s.put(run,6); s.put(1,12);
+        s.eob();
+        for (unsigned b=1;b<6;++b) s.block(0,b>=4);
+        s.put(0xabcdef01,32);
+        feed(ipu,s);
+        bool rejected=false;
+        try {
+            ipu.write(EeIpu::Command,0x2c010000);
+            if (run==62) check(drain(ipu).size()==768 && ipu.takeInterrupt());
+        } catch (const std::runtime_error& error) {
+            rejected=true;
+            const std::string message=error.what();
+            check(message.find("BDEC coefficient run exceeds block")==0);
+            check(message.find("run=63")!=std::string::npos && message.find("next=64")!=std::string::npos);
+        }
+        check(rejected==(run==63));
+    }
+}
 void testSkipAndFieldDct() {
     EeIpu ipu; setup(ipu);
     Stream s; s.put(0xa5,8); s.macro({32,32,-64,64,0,0}); s.put(0xabcdef01,32);
@@ -186,6 +209,6 @@ void testSkipAndFieldDct() {
 }
 }
 int main() {
-    try { testResidualPattern(); testLayoutAndPredictors(); testStarvationAndStartCode(); testScratchDma(); testAcPixelsAndPartialDma(); testSkipAndFieldDct(); std::cout<<"BDEC state/output regressions passed\n"; }
+    try { testResidualPattern(); testLayoutAndPredictors(); testStarvationAndStartCode(); testScratchDma(); testAcPixelsAndPartialDma(); testEscapeRunBoundary(); testSkipAndFieldDct(); std::cout<<"BDEC state/output regressions passed\n"; }
     catch (const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }
 }

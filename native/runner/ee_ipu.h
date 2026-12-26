@@ -136,7 +136,14 @@ class EeIpu {
                     if (!level || level==-2048) throw std::runtime_error("Forbidden MPEG2 BDEC escape level");
                 } else if ((bits>>(31-ac.length))&1) level=-level;
                 const unsigned next=coefficientIndex==64?run:coefficientIndex+run+1;
-                if (next>=64) throw std::runtime_error("BDEC coefficient run exceeds block");
+                if (next>=64)
+                    throw std::runtime_error("BDEC coefficient run exceeds block: command="+std::to_string(command)+
+                        " configuration="+std::to_string(configuration)+" bitPosition="+std::to_string(bitPosition)+
+                        " fifoCount="+std::to_string(fifoCount)+" buffered="+std::to_string(buffered)+
+                        " block="+std::to_string(blockNumber)+" codedPattern="+std::to_string(codedPattern)+
+                        " coefficientIndex="+std::to_string(coefficientIndex)+" acLength="+std::to_string(ac.length)+
+                        " escape="+std::to_string(ac.escape)+" run="+std::to_string(run)+
+                        " next="+std::to_string(next)+" intra="+std::to_string(intra)+" bits="+std::to_string(bits));
                 const unsigned scale=ipuQuantizerScale((command>>16)&31,(configuration&0x00400000u)!=0);
                 const int product=level*int(scale)*int(matrices[0][next]);
                 // Normal VLC sign is applied after magnitude truncation. Escape
