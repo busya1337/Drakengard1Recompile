@@ -96,8 +96,8 @@ public:
 
 private:
     void run() {
+        std::deque<std::vector<uint8_t>> packets;
         for (;;) {
-            std::vector<uint8_t> packet;
             {
                 std::unique_lock lock(m_mutex);
                 m_ready.wait(lock, [&] { return m_stopping || !m_queue.empty(); });
@@ -106,27 +106,33 @@ private:
                         return;
                     continue;
                 }
-                packet = std::move(m_queue.front());
-                m_queue.pop_front();
+                packets.swap(m_queue);
                 m_active = true;
             }
 
-            try {
-                GsGifWorkerContext context(m_gs);
-                processGsGifPacketOnWorker(m_gs, packet.data(), static_cast<uint32_t>(packet.size()));
-            } catch (...) {
-                std::lock_guard lock(m_mutex);
-                if (!m_failure) {
-                    m_failure = std::current_exception();
-                    m_hasFailure.store(true, std::memory_order_release);
+            while (!packets.empty()) {
+                auto& packet = packets.front();
+                try {
+                    GsGifWorkerContext context(m_gs);
+                    processGsGifPacketOnWorker(m_gs, packet.data(), static_cast<uint32_t>(packet.size()));
+                } catch (...) {
+                    std::lock_guard lock(m_mutex);
+                    if (!m_failure) {
+                        m_failure = std::current_exception();
+                        m_hasFailure.store(true, std::memory_order_release);
+                    }
                 }
+
+                packets.pop_front();
+                if (!packets.empty())
+                    m_outstanding.fetch_sub(1, std::memory_order_release);
             }
 
             {
                 std::lock_guard lock(m_mutex);
-                m_active = false;
+                m_active = !m_queue.empty();
                 m_outstanding.fetch_sub(1, std::memory_order_release);
-                if (m_queue.empty())
+                if (!m_active)
                     m_idle.notify_all();
             }
         }
