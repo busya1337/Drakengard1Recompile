@@ -25,6 +25,8 @@
 #include <unordered_set>
 #include <cstdlib>
 
+namespace drakengard { void syncActiveNativeSaveFiles(); }
+
 // Frequent SIF/mcserv diagnostics stay silent unless DRAKENGARD_VERBOSE_LOG is set.
 static const bool sifTransportVerboseLog = std::getenv("DRAKENGARD_VERBOSE_LOG") != nullptr;
 
@@ -596,6 +598,14 @@ public:
             std::cerr << "[sif-call] sid=0x" << std::hex << binding->sid
                       << " function=0x" << function << " handled=" << result.handled << std::dec << '\n';
         if (!result.handled || result.guestFunction != 0) return false;
+        if ((binding->sid == 0x80000400u || binding->sid == 0x80000480u) &&
+            (function == 0x06u || function == 0x74u ||
+             function == 0x03u || function == 0x72u ||
+             function == 0x0Au || function == 0x7Au ||
+             function == 0x0Fu || function == 0x79u ||
+             function == 0x10u || function == 0x77u ||
+             function == 0x11u || function == 0x80u))
+            syncActiveNativeSaveFiles();
         if (receiveSize && result.resultAddress != receive) {
             if (!result.resultAddress || !validEe(result.resultAddress, receiveSize))
                 throw std::runtime_error("RPC service did not provide a valid result range");

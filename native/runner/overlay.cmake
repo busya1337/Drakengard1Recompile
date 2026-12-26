@@ -32,6 +32,12 @@ function(drakengard_configure_runner)
     file(GLOB guest_sources CONFIGURE_DEPENDS "${GENERATED_DIR}/*.cpp")
     drakengard_prepare_vu0_registers(guest_sources "${GENERATED_DIR}" "${CMAKE_BINARY_DIR}/guest_vu0")
     include("${REPO_ROOT}/native/runner/cmake/player_probe.cmake")
+    include("${REPO_ROOT}/native/runner/cmake/test_menu.cmake")
+    drakengard_prepare_test_menu(guest_sources "${REPO_ROOT}")
+    include("${REPO_ROOT}/native/runner/cmake/direct_input.cmake")
+    drakengard_prepare_direct_input(guest_sources)
+    include("${REPO_ROOT}/native/runner/cmake/mouse_camera.cmake")
+    drakengard_prepare_mouse_camera(guest_sources)
     # Optional trace probes require the upstream Ghidra boundaries.
     include("${REPO_ROOT}/native/runner/cmake/body_probe.cmake")
 
@@ -53,9 +59,13 @@ function(drakengard_configure_runner)
         "${REPO_ROOT}/native/runner/host_pad_input.cpp"
         "${REPO_ROOT}/native/config/IniFile.cpp"
         "${REPO_ROOT}/native/config/DrakengardConfig.cpp"
+        "${REPO_ROOT}/native/config/ConfigManager.cpp"
         "${REPO_ROOT}/native/controls/ControlSettings.cpp"
         "${REPO_ROOT}/native/controls/ControlMapper.cpp"
         "${REPO_ROOT}/native/runner/host_audio_output.cpp"
+        "${REPO_ROOT}/native/runner/test_menu.cpp"
+        "${REPO_ROOT}/native/runner/direct_input.cpp"
+        "${REPO_ROOT}/native/runner/game_input.cpp"
         "${REPO_ROOT}/native/runner/pad_control_file.cpp"
         "${REPO_ROOT}/native/runner/host_arrow_input.cpp" ${guest_sources})
     # Keep raylib declarations out of the WinAPI input/control unity units.
@@ -63,6 +73,9 @@ function(drakengard_configure_runner)
         "${REPO_ROOT}/native/runner/host_audio_output.cpp"
         "${REPO_ROOT}/native/runner/host_arrow_input.cpp"
         "${REPO_ROOT}/native/runner/pad_control_file.cpp"
+        "${REPO_ROOT}/native/runner/test_menu.cpp"
+        "${REPO_ROOT}/native/runner/direct_input.cpp"
+        "${REPO_ROOT}/native/runner/game_input.cpp"
         TARGET_DIRECTORY ps2EntryRunner PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
@@ -94,6 +107,7 @@ function(drakengard_configure_runner)
     target_include_directories(ps2EntryRunner PRIVATE "${kernel_units}")
     target_include_directories(ps2EntryRunner PRIVATE "${GENERATED_DIR}")
     target_include_directories(ps2EntryRunner PRIVATE "${REPO_ROOT}/native/controls")
+    target_include_directories(ps2EntryRunner PRIVATE "${REPO_ROOT}/native/runner")
     target_include_directories(ps2EntryRunner PRIVATE "${REPO_ROOT}/native/config" "${CMAKE_BINARY_DIR}")
     target_compile_features(ps2EntryRunner PRIVATE cxx_std_20)
     set_target_properties(ps2EntryRunner PROPERTIES

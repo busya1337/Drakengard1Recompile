@@ -3,8 +3,11 @@
 #include "DrakengardDefaultConfig.h"
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
 #include <cwctype>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <sstream>
 
@@ -15,6 +18,42 @@ std::filesystem::path activePath;
 void error(std::string* out, std::string text) { if (out) *out = std::move(text); }
 bool integer(std::string_view s, int& v) {
     try { std::size_t n=0; v=std::stoi(std::string(s),&n); return n==s.size(); } catch (...) { return false; }
+}
+bool decimal(std::string_view s, float& value) {
+    std::size_t pos=0;
+    if(pos<s.size()&&s[pos]=='-')++pos;
+    const auto digits=pos;
+    while(pos<s.size()&&s[pos]>='0'&&s[pos]<='9')++pos;
+    if(pos==digits)return false;
+    if(pos<s.size()&&s[pos]=='.') {
+        ++pos;
+        const auto fraction=pos;
+        while(pos<s.size()&&s[pos]>='0'&&s[pos]<='9')++pos;
+        if(pos==fraction)return false;
+    }
+    if(pos!=s.size())return false;
+    const auto result=std::from_chars(s.data(),s.data()+s.size(),value,std::chars_format::general);
+    return result.ec==std::errc{}&&result.ptr==s.data()+s.size()&&std::isfinite(value);
+}
+std::string decimal(float value) {
+    char buffer[64];
+    const auto result=std::to_chars(buffer,buffer+sizeof(buffer),value,std::chars_format::fixed);
+    if(result.ec!=std::errc{})return {};
+    std::string output(buffer,result.ptr);
+    if(const auto dot=output.find('.');dot!=std::string::npos) {
+        while(output.back()=='0')output.pop_back();
+        if(output.back()=='.')output.pop_back();
+    }
+    return output;
+}
+bool boolean(std::string_view s, bool& value) {
+    if(s=="0"){value=false;return true;}
+    if(s=="1"){value=true;return true;}
+    return false;
+}
+bool validMouse(const Mouse& mouse) {
+    return std::isfinite(mouse.sensitivity)&&mouse.sensitivity>=0.0001f&&mouse.sensitivity<=1.0f&&
+           std::isfinite(mouse.centerRate)&&mouse.centerRate>=0.0f&&mouse.centerRate<=1.0f;
 }
 std::string readRaw(const std::filesystem::path& p, bool* ok) {
     std::ifstream f(p,std::ios::binary); if (!f) { *ok=false; return {}; }
@@ -78,6 +117,15 @@ bool parseText(std::string_view text, DrakengardConfig* out, std::string* err) {
         int v=0; const auto s=i.get(sec,key); return integer(s,v)&&v>=low&&v<=high?v:fallback;
     };
     c.controls=drakengard::ControlSettings::parse(text);
+    float mouseValue=0;
+    auto mouse=i.get("Mouse","sensitivity");
+    if(decimal(mouse,mouseValue)&&mouseValue>=0.0001f&&mouseValue<=1.0f)c.mouse.sensitivity=mouseValue;
+    mouse=i.get("Mouse","center_rate");
+    if(decimal(mouse,mouseValue)&&mouseValue>=0.0f&&mouseValue<=1.0f)c.mouse.centerRate=mouseValue;
+    bool mouseFlag=false;
+    mouse=i.get("Mouse","invert_x"); if(boolean(mouse,mouseFlag))c.mouse.invertX=mouseFlag;
+    mouse=i.get("Mouse","invert_y"); if(boolean(mouse,mouseFlag))c.mouse.invertY=mouseFlag;
+    mouse=i.get("Debug","test_menu"); if(boolean(mouse,mouseFlag))c.debug.testMenu=mouseFlag;
     c.volume=readRange("Audio","volume",5,0,100);
     c.lastVolume=readRange("Audio","last_volume",5,1,100);
     c.liveScale=readRange("Graphics","live_scale",1,1,4);
@@ -85,6 +133,7 @@ bool parseText(std::string_view text, DrakengardConfig* out, std::string* err) {
     c.windowHeight=readRange("Launcher","window_height",800,1,100000);
     c.activeCard=i.get("Saves","active_card","saves/Slot1.ps2");
     if (!safePath(c.activeCard)) c.activeCard="saves/Slot1.ps2";
+    c.activeSlot=readRange("Saves","active_slot",1,1,std::numeric_limits<int>::max());
     if (out) *out=std::move(c);
     return true;
 }
@@ -161,10 +210,16 @@ bool ensureConfig(const std::filesystem::path& gameDir, std::string* err) {
     { std::ifstream f(gameDir/"gs-live-scale.txt"); int v; if(oneInteger(f,1,4,v))c.liveScale=v; }
     IniFile doc; if(!IniFile::parse(defaultTemplateText(),&doc,err))return false;
     setFirmware(doc,c.firmware);
+    doc.set("Mouse","sensitivity",decimal(c.mouse.sensitivity));
+    doc.set("Mouse","invert_x",c.mouse.invertX?"1":"0");
+    doc.set("Mouse","invert_y",c.mouse.invertY?"1":"0");
+    doc.set("Mouse","center_rate",decimal(c.mouse.centerRate));
+    doc.set("Debug","test_menu",c.debug.testMenu?"1":"0");
     doc.set("Audio","volume",std::to_string(c.volume)); doc.set("Audio","last_volume",std::to_string(c.lastVolume));
     doc.set("Graphics","live_scale",std::to_string(c.liveScale));
     doc.set("Launcher","window_width",std::to_string(c.windowWidth)); doc.set("Launcher","window_height",std::to_string(c.windowHeight));
     doc.set("Saves","active_card",c.activeCard);
+    doc.set("Saves","active_slot",std::to_string(c.activeSlot));
     std::string text=c.controls.serialize();
     IniFile controls; if(IniFile::parse(text,&controls,err)) {
         doc.set("Input","version",controls.get("Input","version","1"));
@@ -175,7 +230,7 @@ bool ensureConfig(const std::filesystem::path& gameDir, std::string* err) {
             for(const auto& [k,v]:kv) if(k!="device")doc.set(s,k,v);
         }
     }
-    if(!hasValidFirmwareShape(c)){error(err,"invalid firmware configuration");return false;}
+    if(!hasValidFirmwareShape(c)||!validMouse(c.mouse)){error(err,"invalid firmware or mouse configuration");return false;}
     return writeAtomic(path,doc.serialize(),err);
 }
 bool loadConfig(const std::filesystem::path& gameDir, DrakengardConfig* out, std::string* raw, std::string* err) {
@@ -196,9 +251,14 @@ bool updateConfig(const std::filesystem::path& gameDir,const std::string& expect
     const auto controlsBefore=c.controls.serialize();
     if(!mutate(c)){error(err,"config update rejected");return false;}
     const bool controlsChanged=c.controls.serialize()!=controlsBefore;
-    if(!hasValidFirmwareShape(c)||(controlsChanged&&!c.controls.validate().empty())){error(err,"invalid config update");return false;}
+    if(!hasValidFirmwareShape(c) || c.activeSlot < 1 || !validMouse(c.mouse) || (controlsChanged && !c.controls.validate().empty())){error(err,"invalid config update");return false;}
     IniFile doc;if(!IniFile::parse(raw,&doc,err))return false;
     setFirmware(doc,c.firmware);
+    doc.set("Mouse","sensitivity",decimal(c.mouse.sensitivity));
+    doc.set("Mouse","invert_x",c.mouse.invertX?"1":"0");
+    doc.set("Mouse","invert_y",c.mouse.invertY?"1":"0");
+    doc.set("Mouse","center_rate",decimal(c.mouse.centerRate));
+    doc.set("Debug","test_menu",c.debug.testMenu?"1":"0");
     doc.set("Config","version",std::to_string(c.configVersion));
     if (controlsChanged) {
         doc.set("Input","version",std::to_string(c.controls.version)); doc.set("Input","active",c.controls.active);
@@ -210,6 +270,7 @@ bool updateConfig(const std::filesystem::path& gameDir,const std::string& expect
     doc.set("Graphics","live_scale",std::to_string(c.liveScale));
     doc.set("Launcher","window_width",std::to_string(c.windowWidth));doc.set("Launcher","window_height",std::to_string(c.windowHeight));
     doc.set("Saves","active_card",c.activeCard);
+    doc.set("Saves","active_slot",std::to_string(c.activeSlot));
     auto output=doc.serialize();if(!writeAtomic(path,output,err))return false;if(newRaw)*newRaw=output;return true;
 }
 void setActiveConfigPath(const std::filesystem::path& path) { std::lock_guard lock(activeMutex);activePath=path; }

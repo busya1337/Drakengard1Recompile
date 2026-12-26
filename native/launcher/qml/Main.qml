@@ -22,14 +22,12 @@ ApplicationWindow {
     property int wizardStep: 0
     property int wizardControlIndex: 0
     property string pickerMode: ""
+    property int importChoiceIndex: 0
+    property bool importChoiceWasOpen: false
     property bool wizardOpen: controller.configValid && !controller.ready && !controller.busy
     property bool initialSetupChecked: false
     property bool pathEditing: false
     property bool nameEditing: false
-    property bool confirmOpen: false
-    property string confirmAction: ""
-    property string confirmBackupId: ""
-    property int confirmIndex: 0
     property bool suppressNextKey: false
     property bool committingInlinePath: false
     property bool bigPicture: false
@@ -73,28 +71,27 @@ ApplicationWindow {
                 list.push({label:"Чувствительность +", kind:"sensitivity", axis:i, up:true, enabled:true})
                 list.push({label:"Инверсия", kind:"invert", axis:i, enabled:true})
             }
+            list.push({label:"Чувствительность мыши", kind:"mouse-sensitivity", enabled:true})
+            list.push({label:"Центрирование мыши", kind:"mouse-center-rate", enabled:true})
+            list.push({label:"Инверсия мыши X", kind:"mouse-invert-x", enabled:true})
+            list.push({label:"Инверсия мыши Y", kind:"mouse-invert-y", enabled:true})
             return list
         }
         if (currentPage === "Звук")
-            return [{label:"Тише", kind:"volume-down", enabled:!controller.gameActive},
-                    {label:"Громче", kind:"volume-up", enabled:!controller.gameActive},
+            return [{label:"Громкость", kind:"volume", enabled:!controller.gameActive},
                     {label:controller.muted ? "Включить звук" : "Выключить звук", kind:"mute", enabled:!controller.gameActive}]
+        if (currentPage === "Debug")
+            return [{label:controller.testMenuEnabled ? "Тестовое меню: вкл" : "Тестовое меню: выкл", kind:"test-menu", enabled:controller.configValid && !(controller.gameActive || controller.buildActive)}]
         if (currentPage === "Сохранения") {
-            const allowed = !controller.gameActive && !controller.cardInUse
-            const list = [
-                {label:"Выбрать карту",kind:"save-card",enabled:true},
-                {label:"Новая карта",kind:"new-card",enabled:allowed},
-                {label:"Открыть папку",kind:"open-saves",enabled:true},
-                {label:"Создать копию",kind:"manual-backup",enabled:allowed&&controller.cardValid},
-                {label:"Импортировать файл",kind:"import-file",enabled:allowed},
-                {label:"Импортировать из папки",kind:"import-folder",enabled:allowed},
-                {label:"Экспортировать в папку",kind:"export-folder",enabled:allowed&&controller.cardValid}
-            ]
-            for(let i=0;i<controller.backupEntries.length;++i) {
-                const entry=controller.backupEntries[i]
-                list.push({label:"Восстановить · "+entry.name,kind:"restore",id:entry.id,enabled:allowed&&entry.validCard})
-                list.push({label:"Удалить · "+entry.name,kind:"delete",id:entry.id,enabled:allowed})
+            const list = []
+            for (let i=0; i<controller.saveSlots.length; ++i) {
+                const slot = controller.saveSlots[i]
+                list.push({label:slot.fileName+" · "+slot.stateText,kind:"save-slot",
+                           slot:slot.slot,enabled:!slot.active&&!controller.gameActive})
             }
+            list.push({label:"Импортировать .ps2",kind:"import-ps2",enabled:!controller.gameActive})
+            list.push({label:"Экспортировать .ps2",kind:"export-ps2",enabled:controller.activeSaveSlotValid&&!controller.gameActive})
+            list.push({label:"Открыть папку",kind:"open-saves",enabled:true})
             return list
         }
         return []
@@ -124,7 +121,12 @@ ApplicationWindow {
         contentIndex = 0
         if (currentPage === "Сохранения") controller.refreshSaves()
     }
-    onCurrentPageChanged: { if (currentPage === "Сохранения") controller.refreshSaves(); if (currentPage === "Debug") refreshDebugLog() }
+    onCurrentPageChanged: {
+        const pageIndex = pages.indexOf(currentPage)
+        if (pageIndex >= 0) navIndex = pageIndex
+        if (currentPage === "Сохранения") controller.refreshSaves()
+        if (currentPage === "Debug") refreshDebugLog()
+    }
     Timer { interval: 500; repeat: true; running: window.currentPage === "Debug"; onTriggered: window.refreshDebugLog() }
     function setBigPicture(on) {
         if (bigPicture === on) return
@@ -157,19 +159,14 @@ ApplicationWindow {
         else if (item.kind === "invert") {
             const axis = controller.controlAxes[item.axis]
             controller.setAxisInvert(item.axis, !axis.invert)
-        } else if (item.kind === "volume-down") controller.setVolume(controller.volume - 5)
-        else if (item.kind === "volume-up") controller.setVolume(controller.volume + 5)
+        } else if (item.kind === "mouse-invert-x") controller.setMouseSettings(controller.mouseSensitivity, !controller.mouseInvertX, controller.mouseInvertY, controller.mouseCenterRate)
+        else if (item.kind === "mouse-invert-y") controller.setMouseSettings(controller.mouseSensitivity, controller.mouseInvertX, !controller.mouseInvertY, controller.mouseCenterRate)
+        else if (item.kind === "test-menu") controller.setTestMenuEnabled(!controller.testMenuEnabled)
         else if (item.kind === "mute") controller.setMuted(!controller.muted)
-        else if (item.kind === "save-card") controller.openBrowser("card",controller.activeCardPath)
-        else if (item.kind === "new-card") controller.createNewCard()
+        else if (item.kind === "save-slot") controller.setActiveSaveSlot(item.slot)
         else if (item.kind === "open-saves") controller.openSavesFolder()
-        else if (item.kind === "manual-backup") createManualBackupFromField()
-        else if (item.kind === "import-file") controller.openBrowser("cardImportFile",controller.savesFolderPath)
-        else if (item.kind === "import-folder") controller.openBrowser("cardImportFolder",controller.savesFolderPath)
-        else if (item.kind === "export-folder") controller.openBrowser("cardExportFolder",controller.savesFolderPath)
-        else if (item.kind === "restore" || item.kind === "delete") {
-            confirmAction=item.kind; confirmBackupId=item.id; confirmIndex=0; confirmOpen=true
-        }
+        else if (item.kind === "import-ps2") controller.openBrowser("importPs2",controller.savesFolderPath)
+        else if (item.kind === "export-ps2") controller.openBrowser("exportPs2Folder",controller.savesFolderPath)
     }
     function openSetupWizard() {
         if (controller.gameActive) return
@@ -192,10 +189,6 @@ ApplicationWindow {
         pathEditing = false
         nameEditing = false
         mainColumn.forceActiveFocus()
-    }
-    function createManualBackupFromField() {
-        restoreKeyboardFocus()
-        controller.createManualBackup(savesPage.backupNameText)
     }
     function activateMainControl(index) {
         const controls = pageControls()
@@ -228,16 +221,12 @@ ApplicationWindow {
             } else if (action === 2 || action === 5) focusZone = 0
             return
         }
-        if (confirmOpen) {
-            if (action===0||action===2) confirmIndex=0
-            else if (action===1||action===3) confirmIndex=1
-            else if (action===4) {
-                if(confirmIndex===0) {
-                    if(confirmAction==="restore") controller.restoreBackup(confirmBackupId)
-                    else controller.deleteBackup(confirmBackupId)
-                }
-                confirmOpen=false
-            } else if(action===5) confirmOpen=false
+        if (controller.importChoiceOpen) {
+            if (action === 0 || action === 2) importChoiceIndex = 0
+            else if (action === 1 || action === 3)
+                importChoiceIndex = controller.importChoiceCanCreateNew ? 1 : 0
+            else if (action === 4) controller.acceptImportChoice(importChoiceIndex === 1)
+            else if (action === 5) controller.cancelImportChoice()
             return
         }
         if (controller.capturing) {
@@ -263,6 +252,21 @@ ApplicationWindow {
         }
         if (action === 6) { setBigPicture(!bigPicture); return }
         const controls = pageControls()
+        if (focusZone === 1 && contentIndex < controls.length &&
+                ["volume", "mouse-sensitivity", "mouse-center-rate"].indexOf(controls[contentIndex].kind) >= 0 &&
+                (action === 2 || action === 3)) {
+            const item = controls[contentIndex]
+            const direction = action === 3 ? 1 : -1
+            if (item.kind === "volume") controller.setVolume(Math.max(0, Math.min(100, controller.volume + direction * 5)))
+            else if (item.kind === "mouse-sensitivity") {
+                const sensitivity = Math.round(Math.max(0.0001, Math.min(1, controller.mouseSensitivity + direction * 0.0005)) * 10000) / 10000
+                controller.setMouseSettings(sensitivity, controller.mouseInvertX, controller.mouseInvertY, controller.mouseCenterRate)
+            } else {
+                const rate = Math.round(Math.max(0, Math.min(1, controller.mouseCenterRate + direction * 0.01)) * 100) / 100
+                controller.setMouseSettings(controller.mouseSensitivity, controller.mouseInvertX, controller.mouseInvertY, rate)
+            }
+            return
+        }
         if (focusZone === 0) {
             if (action === 0) navIndex = (navIndex + pages.length - 1) % pages.length
             else if (action === 1) navIndex = (navIndex + 1) % pages.length
@@ -273,7 +277,7 @@ ApplicationWindow {
         else if (action === 0) contentIndex = firstEnabled(controls, contentIndex, -1)
         else if (action === 1) contentIndex = firstEnabled(controls, contentIndex, 1)
         else if (action === 4 && controls.length) {
-            if (currentPage === "Управление" || currentPage === "Звук" || currentPage === "Сохранения") activateControl(contentIndex)
+            if (currentPage === "Управление" || currentPage === "Звук" || currentPage === "Сохранения" || currentPage === "Debug") activateControl(contentIndex)
             else activateMainControl(contentIndex)
         }
     }
@@ -305,6 +309,13 @@ ApplicationWindow {
         target: controller
         function onGamepadAction(action) { window.handleGamepadAction(action) }
         function onSavesChanged() {
+            if (controller.importChoiceOpen) {
+                window.importChoiceIndex = 0
+                window.importChoiceWasOpen = true
+            } else if (window.importChoiceWasOpen) {
+                window.importChoiceWasOpen = false
+                mainColumn.forceActiveFocus()
+            }
             const controls = window.pageControls()
             if (window.currentPage==="Сохранения" && controls.length &&
                     (window.contentIndex>=controls.length || !controls[window.contentIndex].enabled))
@@ -360,7 +371,7 @@ ApplicationWindow {
         spacing: 0
         RowLayout {
             objectName: "mainInteractive"
-            enabled: !(window.wizardOpen || window.confirmOpen || controller.browserOpen || controller.capturing)
+            enabled: !(window.wizardOpen || controller.importChoiceOpen || controller.browserOpen || controller.capturing)
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
@@ -380,12 +391,15 @@ ApplicationWindow {
                         Layout.bottomMargin: 17
                     }
                     Repeater {
+                        objectName: "navRepeater"
                         model: window.pages
                         delegate: GButton {
                             required property string modelData
                             required property int index
+                            objectName: "navButton-" + index
                             Layout.fillWidth: true
                             text: modelData
+                            current: window.currentPage === modelData
                             selected: window.navIndex === index && window.focusZone === 0
                             onClicked: { window.navIndex = index; window.activateSidebar() }
                         }
@@ -501,26 +515,45 @@ ApplicationWindow {
                                 rowSpacing: 8
                                 GPanel {
                                     objectName: "homePlayTimeCard"
-                                    Layout.fillWidth: true; Layout.preferredHeight: 82
+                                    Layout.fillWidth: true; Layout.preferredHeight: 112
                                     ColumnLayout {
                                         anchors.fill: parent; anchors.margins: 10; spacing: 3
                                         Text { text: "Время в игре"; color: "#e0c47e"; font.pixelSize: 14 }
-                                        Text { text: "— · учёт пока не реализован"; color: "#d8cfc0"; font.pixelSize: 12; wrapMode: Text.WordWrap }
+                                        Text {
+                                            objectName: "homePlayTimeValue"
+                                            text: controller.savePlayTime.length > 0 ? controller.savePlayTime
+                                                : "— · " + (controller.saveDataMessage.length > 0
+                                                    ? controller.saveDataMessage : "сохранение не найдено")
+                                            color: "#d8cfc0"; font.pixelSize: 12; wrapMode: Text.WordWrap
+                                            Layout.fillWidth: true
+                                        }
                                     }
                                 }
                                 GPanel {
                                     objectName: "homeSaveCard"
-                                    Layout.fillWidth: true; Layout.preferredHeight: 82
+                                    Layout.fillWidth: true; Layout.preferredHeight: 112
                                     ColumnLayout {
                                         anchors.fill: parent; anchors.margins: 10; spacing: 3
-                                        Text { text: "Карта памяти"; color: "#e0c47e"; font.pixelSize: 14 }
+                            Text { text: "Слот сохранения"; color: "#e0c47e"; font.pixelSize: 14 }
                                         Text {
-                                            text: controller.activeCardName + " · " +
-                                                  (controller.cardInUse ? "используется" :
-                                                   controller.cardValid ? controller.activeCardInfo :
-                                                   controller.cardError.length ? controller.cardError : "не проверена")
-                                            color: controller.cardValid ? "#d8cfc0" : "#d58a81"
+                                            objectName: "homeSaveSlotSummary"
+                                            text: controller.activeSaveSlotName + " · " + controller.activeSaveSlotInfo
+                                            color: controller.activeSaveSlotValid ? "#d8cfc0" : "#d58a81"
                                             font.pixelSize: 12; wrapMode: Text.WordWrap; Layout.fillWidth: true
+                                        }
+                                        Text {
+                                            objectName: "homeSaveProgress"
+                                            text: controller.activeSaveSlotProgress
+                                            visible: text.length > 0
+                                            color: "#d8cfc0"; font.pixelSize: 11
+                                            elide: Text.ElideRight; Layout.fillWidth: true
+                                        }
+                                        Text {
+                                            objectName: "homeSaveDetails"
+                                            text: controller.activeSaveSlotDetails
+                                            visible: text.length > 0
+                                            color: "#a99e8e"; font.pixelSize: 10
+                                            wrapMode: Text.WordWrap; Layout.fillWidth: true
                                         }
                                     }
                                 }
@@ -851,17 +884,79 @@ ApplicationWindow {
                                             Text { text: "Левый стик  " + controller.gamepadLeftX.toFixed(2) + ", " + controller.gamepadLeftY.toFixed(2) + "     Правый стик  " + controller.gamepadRightX.toFixed(2) + ", " + controller.gamepadRightY.toFixed(2); color: "#a99e8e"; Layout.alignment: Qt.AlignHCenter }
                                         }
                                     }
+                                    GPanel {
+                                        objectName: "mouseSettingsPanel"
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 236
+                                        ColumnLayout {
+                                            anchors.fill: parent; anchors.margins: 10; spacing: 5
+                                            Text { text: "МЫШЬ · ОБЗОР КАМЕРОЙ"; color: "#e0c47e"; font.pixelSize: 15 }
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                Text { text: "Чувствительность · " + Number(controller.mouseSensitivity).toFixed(4); color: "#d8cfc0"; Layout.preferredWidth: 210 }
+                                                GSlider {
+                                                    objectName: "mouseSensitivitySlider"
+                                                    Layout.fillWidth: true
+                                                    from: 0.0001; to: 1.0; stepSize: 0.0001
+                                                    modelValue: controller.mouseSensitivity
+                                                    selectedIndex: 76
+                                                    selected: window.focusZone === 1 && window.contentIndex === 76
+                                                    onCommitRequested: function(value) {
+                                                        window.focusZone = 1; window.contentIndex = 76
+                                                        controller.setMouseSettings(Math.round(value * 10000) / 10000, controller.mouseInvertX, controller.mouseInvertY, controller.mouseCenterRate)
+                                                    }
+                                                }
+                                            }
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                Text { text: "Центрирование · " + Number(controller.mouseCenterRate).toFixed(2); color: "#d8cfc0"; Layout.preferredWidth: 210 }
+                                                GSlider {
+                                                    objectName: "mouseCenterRateSlider"
+                                                    Layout.fillWidth: true
+                                                    from: 0; to: 1; stepSize: 0.01
+                                                    modelValue: controller.mouseCenterRate
+                                                    selectedIndex: 77
+                                                    selected: window.focusZone === 1 && window.contentIndex === 77
+                                                    onCommitRequested: function(value) {
+                                                        window.focusZone = 1; window.contentIndex = 77
+                                                        controller.setMouseSettings(controller.mouseSensitivity, controller.mouseInvertX, controller.mouseInvertY, Math.round(value * 100) / 100)
+                                                    }
+                                                }
+                                            }
+                                            RowLayout {
+                                                GButton {
+                                                    objectName: "mouseInvertXButton"
+                                                    text: "Инверсия X: " + (controller.mouseInvertX ? "вкл" : "выкл")
+                                                    selected: window.focusZone === 1 && window.contentIndex === 78
+                                                    onClicked: { window.focusZone = 1; window.contentIndex = 78; controller.setMouseSettings(controller.mouseSensitivity, !controller.mouseInvertX, controller.mouseInvertY, controller.mouseCenterRate) }
+                                                }
+                                                GButton {
+                                                    objectName: "mouseInvertYButton"
+                                                    text: "Инверсия Y: " + (controller.mouseInvertY ? "вкл" : "выкл")
+                                                    selected: window.focusZone === 1 && window.contentIndex === 79
+                                                    onClicked: { window.focusZone = 1; window.contentIndex = 79; controller.setMouseSettings(controller.mouseSensitivity, controller.mouseInvertX, !controller.mouseInvertY, controller.mouseCenterRate) }
+                                                }
+                                            }
+                                            Text { objectName: "mouseErrorText"; text: controller.mouseError; visible: text.length > 0; color: "#d58a81"; wrapMode: Text.WordWrap }
+                                        }
+                                    }
                                 }
                             }
                         }
                         ColumnLayout {
                             anchors.fill: parent; enabled: !(controller.gameActive || controller.buildActive); visible: controller.configValid && window.currentPage === "Звук"; spacing: 18
                             Text { text: "Громкость игры · " + controller.volume + "%"; color:"#e0c47e"; font.pixelSize:22 }
-                            Rectangle { Layout.fillWidth:true; height:22; color:"#1a1011";border.color:"#806343"; Rectangle { width:parent.width*controller.volume/100;height:parent.height;color:"#94784a" } }
+                            GSlider {
+                                objectName: "volumeSlider"
+                                Layout.fillWidth: true
+                                from: 0; to: 100; stepSize: 1
+                                modelValue: controller.volume
+                                selectedIndex: 0
+                                selected: window.focusZone === 1 && window.contentIndex === 0
+                                onCommitRequested: function(value) { controller.setVolume(Math.round(value)) }
+                            }
                             RowLayout {
-                                GButton { text:"Тише −5"; selected:window.focusZone===1&&window.contentIndex===0; onClicked:{window.focusZone=1;window.contentIndex=0;controller.setVolume(controller.volume-5)} }
-                                GButton { text:"Громче +5"; selected:window.focusZone===1&&window.contentIndex===1; onClicked:{window.focusZone=1;window.contentIndex=1;controller.setVolume(controller.volume+5)} }
-                                GButton { text:controller.muted?"Включить звук":"Выключить звук"; selected:window.focusZone===1&&window.contentIndex===2; onClicked:{window.focusZone=1;window.contentIndex=2;controller.setMuted(!controller.muted)} }
+                                GButton { objectName:"muteButton"; text:controller.muted?"Включить звук":"Выключить звук"; selected:window.focusZone===1&&window.contentIndex===1; onClicked:{window.focusZone=1;window.contentIndex=1;controller.setMuted(!controller.muted)} }
                             }
                             Text { text:"Меняется только громкость игры. Системная громкость не затрагивается."; color:"#a99e8e"; wrapMode:Text.WordWrap; Layout.fillWidth:true }
                             Text { text:controller.audioError; color:"#d58a81"; visible:text.length>0 }
@@ -891,18 +986,26 @@ ApplicationWindow {
                             anchors.fill: parent
                             enabled: !(controller.gameActive || controller.buildActive)
                             visible: window.currentPage === "Сохранения"
-                            onConfirmRequested: function(actionName,id,name) {
-                                window.confirmAction=actionName
-                                window.confirmBackupId=id
-                                window.confirmIndex=0
-                                window.confirmOpen=true
-                            }
                         }
                         ColumnLayout {
                             objectName: "debugPage"
                             anchors.fill: parent
                             visible: window.currentPage === "Debug"
                             spacing: 8
+                            GButton {
+                                objectName: "testMenuToggle"
+                                text: controller.testMenuEnabled ? "Тестовое меню (F10): вкл" : "Тестовое меню (F10): выкл"
+                                enabled: controller.configValid && !(controller.gameActive || controller.buildActive)
+                                selected: window.focusZone === 1 && window.contentIndex === 0
+                                onClicked: { window.focusZone = 1; window.contentIndex = 0; window.activateControl(0) }
+                            }
+                            Text {
+                                objectName: "debugSettingsErrorText"
+                                text: controller.debugSettingsError
+                                visible: text.length > 0
+                                color: "#d58a81"
+                                wrapMode: Text.WordWrap
+                            }
                             Text { text: "Диагностические журналы"; color: "#e0c47e"; font.pixelSize: 17 }
                             Text { text: "Обновление в реальном времени · logs/launcher.log · logs/game.log · logs/build.log"; color: "#a99e8e"; wrapMode: Text.WordWrap }
                             Rectangle {
@@ -926,7 +1029,7 @@ ApplicationWindow {
         }
         GPanel {
             objectName: "bottomBar"
-            enabled: !(window.wizardOpen || controller.browserOpen || controller.capturing)
+            enabled: !(window.wizardOpen || controller.importChoiceOpen || controller.browserOpen || controller.capturing)
             Layout.fillWidth: true
             Layout.preferredHeight: window.bigPicture ? 84 : 72
             RowLayout {
@@ -968,7 +1071,7 @@ ApplicationWindow {
 
     Rectangle {
         anchors.fill: parent
-        visible: window.wizardOpen && !window.confirmOpen
+        visible: window.wizardOpen
         color: "#e00b0708"
         z: 10
         MouseArea {
@@ -1056,6 +1159,7 @@ ApplicationWindow {
         function onPickerRequested(mode, startFolder, title, nameFilters, folderMode) {
             window.pickerMode = mode
             if (folderMode) {
+                fileDialog.nameFilters = nameFilters
                 folderDialog.title = title
                 folderDialog.currentFolder = startFolder
                 folderDialog.open()
@@ -1111,24 +1215,48 @@ ApplicationWindow {
     }
 
     Rectangle {
-        objectName:"savesConfirmOverlay"
-        anchors.fill:parent
-        visible:window.confirmOpen
-        z:40
-        color:"#e00b0708"
-        MouseArea { anchors.fill:parent; onPressed:function(mouse){mouse.accepted=true} }
+        objectName: "importChoiceOverlay"
+        anchors.fill: parent
+        visible: controller.importChoiceOpen
+        z: 25
+        color: "#e00b0708"
+        MouseArea { anchors.fill: parent; onPressed: function(mouse) { mouse.accepted = true } }
         GPanel {
-            anchors.centerIn:parent
-            width:Math.min(parent.width-40,560); height:260
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 40, 620)
+            height: 245
             ColumnLayout {
-                anchors.fill:parent; anchors.margins:24; spacing:14
-                Text { text:window.confirmAction==="restore"?"Восстановить копию?":"Удалить копию?"; color:"#e0c47e"; font.family:window.serif; font.pixelSize:23 }
-                Text { text:window.confirmAction==="restore"?"Активная карта будет заменена. Перед заменой будет создана защитная копия.":"Резервная копия и её метаданные будут удалены."; color:"#d8cfc0"; wrapMode:Text.WordWrap; Layout.fillWidth:true }
-                Item { Layout.fillHeight:true }
+                anchors.fill: parent
+                anchors.margins: 24
+                spacing: 12
+                Text { text: "Куда импортировать сохранение?"; color: "#e0c47e"; font.family: window.serif; font.pixelSize: 22 }
+                Text { text: "Выберите, какой слот заменить или использовать для импорта."; color: "#d8cfc0"; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                Item { Layout.fillHeight: true }
                 RowLayout {
-                    Layout.alignment:Qt.AlignRight
-                    GButton { objectName:"confirmSavesAction"; text:"Подтвердить"; selected:window.confirmIndex===0; onClicked:{window.confirmIndex=0;window.handleGamepadAction(4)} }
-                    GButton { objectName:"cancelSavesAction"; text:"Отмена"; selected:window.confirmIndex===1; onClicked:{window.confirmIndex=1;window.handleGamepadAction(4)} }
+                    Layout.alignment: Qt.AlignRight
+                    GButton {
+                        objectName: "importCurrentSlotButton"
+                        text: "В текущий слот (" + controller.activeSaveSlotName + ")"
+                        selected: window.importChoiceIndex === 0
+                        onClicked: controller.acceptImportChoice(false)
+                    }
+                    GButton {
+                        objectName: "importNewSlotButton"
+                        text: controller.importChoiceCanCreateNew
+                            ? "В новый слот (slot" +
+                              (controller.importChoiceNewSlot < 10 ? "0" : "") +
+                              controller.importChoiceNewSlot + ".dat)"
+                            : "Новый слот недоступен"
+                        enabled: controller.importChoiceCanCreateNew
+                        selected: window.importChoiceIndex === 1
+                        onClicked: controller.acceptImportChoice(true)
+                    }
+                    GButton {
+                        objectName: "cancelImportChoiceButton"
+                        text: "Отмена"
+                        selected: false
+                        onClicked: controller.cancelImportChoice()
+                    }
                 }
             }
         }

@@ -9,7 +9,7 @@ configure_file(DefaultConfigText.h.in "${CMAKE_CURRENT_BINARY_DIR}/DrakengardDef
 if(NOT TARGET drakengard_controls)
     add_subdirectory("${DRAKENGARD_ROOT}/native/controls" "${CMAKE_CURRENT_BINARY_DIR}/controls")
 endif()
-add_library(drakengard_config STATIC IniFile.cpp DrakengardConfig.cpp)
+add_library(drakengard_config STATIC IniFile.cpp DrakengardConfig.cpp ConfigManager.cpp)
 target_compile_features(drakengard_config PUBLIC cxx_std_20)
 target_include_directories(drakengard_config PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${DRAKENGARD_ROOT}/native/controls")
 target_link_libraries(drakengard_config PUBLIC drakengard_controls)
