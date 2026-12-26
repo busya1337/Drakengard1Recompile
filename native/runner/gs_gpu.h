@@ -163,6 +163,12 @@ template<class Signature> auto load(const char* name) {
     std::bitset<512> reads,writes;
     bool readWrite;
     explicit DispatchHazards(bool rw=false):readWrite(rw) {}
+    static bool textureConflict(const std::bitset<512>& writes,
+                                const std::bitset<512>& textureReads,
+                                const std::bitset<512>& nextTextureReads,
+                                const std::bitset<512>& nextWrites) {
+        return (writes & nextTextureReads).any() || (textureReads & nextWrites).any();
+    }
     bool before(const Command& c) {
         if(readWrite) {
             DispatchAccess current(c);
@@ -301,6 +307,13 @@ template<class Signature> auto load(const char* name) {
     DispatchAccessProfile dispatchProfile;
     std::bitset<512> gpuNewer, gpuNewerColor, gpuNewerDepth;
     bool storageReady{};
+    // Shader-storage barriers alone do not order subsequent buffer updates.
+    bool dispatchNeedsBufferUpdateBarrier{};
+    void beforeBufferUpdate(int testMode) {
+        if (!dispatchNeedsBufferUpdateBarrier) return;
+        if (testMode != 5) barrier(0x2200);
+        dispatchNeedsBufferUpdateBarrier=false;
+    }
     std::vector<UploadEvent> uploadEvents;
     uint64_t stagedUploadBytes{};
      static bool gpuTimeProfilingEnabled() {
@@ -362,6 +375,7 @@ template<class Signature> auto load(const char* name) {
         uploadEvents.clear();
         stagedUploadBytes=0;
         storageReady=false;
+        dispatchNeedsBufferUpdateBarrier=false;
         gpuNewer.reset();
         gpuNewerColor.reset();
         gpuNewerDepth.reset();
@@ -469,6 +483,7 @@ template<class Signature> auto load(const char* name) {
             profileBarrierNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now()-barrierStarted).count();
         }else barrier(0x2200);
+        dispatchNeedsBufferUpdateBarrier=false;
         bind(ssbo,buffers[0]);
         const uint64_t callStart=readbackCalls,byteStart=reads;
         auto readPages=[&]{
@@ -756,6 +771,7 @@ template<class Signature> auto load(const char* name) {
         bool pendingSegmentDispatch=false;
         auto applyUploads=[&](std::size_t from,std::size_t to){
             if(from==to)return;
+            beforeBufferUpdate(testMode);
             bind(ssbo,buffers[0]);
             for(std::size_t i=from;i<to;++i){
                 const auto& event=uploadEvents[i];
@@ -910,7 +926,9 @@ template<class Signature> auto load(const char* name) {
                     if(cmdStatsEnabled)++cmdStats.splitTarget;
                     break;
                 }
-                if((segmentWrites&textureReads(candidate)).any()){
+                const auto candidatePages=commandPages(candidate);
+                if(DispatchHazards::textureConflict(segmentWrites,segmentTexRead,
+                       candidatePages.texRead,candidatePages.fbWrite|candidatePages.depthWrite)){
                     if(cmdStatsEnabled)++cmdStats.splitTexture;
                     break;
                 }
@@ -929,7 +947,6 @@ template<class Signature> auto load(const char* name) {
                     break;
                 }
                 minX=nextMinX;minY=nextMinY;maxX=nextMaxX;maxY=nextMaxY;
-                const auto candidatePages=commandPages(candidate);
                 segmentFbRead|=candidatePages.fbRead;
                 segmentFbWrite|=candidatePages.fbWrite;
                 segmentDepthRead|=candidatePages.depthRead;
@@ -1039,8 +1056,10 @@ template<class Signature> auto load(const char* name) {
             uniform(2,origin);
             uniform(3,seg.tileInfo);
             uniform(4,seg.tableBase);
-            if(testMode!=1&&testMode!=4)
+            if(testMode!=1&&testMode!=4){
                 dispatch((seg.maxX-seg.minX+8)/8,(seg.maxY-seg.minY+8)/8,1);
+                dispatchNeedsBufferUpdateBarrier=true;
+            }
             if(submitProfileEnabled)dispatchNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now()-dispatchStarted).count();
             pendingSegmentDispatch=true;

@@ -138,6 +138,17 @@ int main() {
         assert(h.before(c));
     }
     {
+        // A later framebuffer or depth write must not race an earlier texture read.
+        std::bitset<512> writes, textureReads, nextTextureReads, nextWrites;
+        writes.set(10); textureReads.set(20);
+        nextWrites.set(20);
+        assert(DispatchHazards::textureConflict(writes, textureReads, nextTextureReads, nextWrites));
+        nextWrites.reset(); nextTextureReads.set(10);
+        assert(DispatchHazards::textureConflict(writes, textureReads, nextTextureReads, nextWrites));
+        nextTextureReads.reset(); nextTextureReads.set(20); nextWrites.set(30);
+        assert(!DispatchHazards::textureConflict(writes, textureReads, nextTextureReads, nextWrites));
+    }
+    {
         Footprint a, b;
         a.rectangle(0, 4, 0, 0, 0, 63, 31);
         b.rectangle(0, 4, 0, 64, 0, 127, 31);

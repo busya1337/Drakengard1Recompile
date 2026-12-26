@@ -115,6 +115,42 @@ int main() {
 
 
 class OwnershipTests(unittest.TestCase):
+    def test_shader_to_buffer_update_order(self):
+        compiler = next((p for name in ("clang++", "g++", "c++") if (p := shutil.which(name))), None)
+        if compiler is None:
+            self.skipTest("C++ compiler unavailable")
+        source = (ROOT / "native/runner/gs_gpu.h").read_text(encoding="utf-8")
+        start = source.index("    void beforeBufferUpdate(")
+        end = source.index("\n    }", start) + len("\n    }")
+        method = source[start:end]
+        harness = r"""
+#include <cassert>
+struct Device {
+    bool dispatchNeedsBufferUpdateBarrier{};
+    unsigned barriers{};
+    void barrier(unsigned bits) { assert(bits == 0x2200); ++barriers; }
+""" + method + r"""
+};
+int main() {
+    Device d;
+    d.beforeBufferUpdate(0); assert(d.barriers == 0);
+    d.dispatchNeedsBufferUpdateBarrier = true; // Includes a prior submit.
+    d.beforeBufferUpdate(0); assert(d.barriers == 1);
+    d.beforeBufferUpdate(0); assert(d.barriers == 1);
+    d.dispatchNeedsBufferUpdateBarrier = true;
+    d.beforeBufferUpdate(0); assert(d.barriers == 2);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            cpp = pathlib.Path(tmp) / "update.cpp"
+            exe = pathlib.Path(tmp) / "update.exe"
+            cpp.write_text(harness, encoding="utf-8")
+            subprocess.run([compiler, "-std=c++20", str(cpp), "-o", str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+        uploads = source.index("auto applyUploads=")
+        self.assertLess(source.index("beforeBufferUpdate(testMode)", uploads), source.index("update(ssbo,pos,len", uploads))
+        self.assertIn("dispatchNeedsBufferUpdateBarrier=true;", source[source.index("dispatch((seg.maxX"):])
+
     def test_profile_accounting(self):
         compiler = next((p for name in ("clang++", "g++", "c++") if (p := shutil.which(name))), None)
         if compiler is None:

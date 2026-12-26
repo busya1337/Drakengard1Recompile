@@ -141,6 +141,14 @@ struct GpuBridge {
     void publishPages(const std::bitset<512>& pages, const std::bitset<512>& skipPages = {}) {
         auto* device = gpu_detail::gpuDeviceIfCreated();
         if (!device || !gpu_detail::vram || (device->gpuNewer & pages).none()) return;
+        const auto newer = device->gpuNewer & pages;
+        if ((newer & ~skipPages).none()) {
+            device->gpuNewer &= ~newer;
+            device->gpuNewerColor &= ~newer;
+            device->gpuNewerDepth &= ~newer;
+            gpuPublishGeneration.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
         runGpuTask([&]{ publishDevice(device, pages, gpu_detail::vram, skipPages, 0); });
         gpuPublishGeneration.fetch_add(1, std::memory_order_relaxed);
     }

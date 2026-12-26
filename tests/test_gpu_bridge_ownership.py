@@ -45,7 +45,8 @@ public:
     GpuContextScope() = default;
     ~GpuContextScope() = default;
 };
-template<class F> void runGpuTask(F&& fn) { fn(); }
+inline unsigned mockGpuTasks{};
+template<class F> void runGpuTask(F&& fn) { ++mockGpuTasks; fn(); }
 }
 """
 
@@ -220,6 +221,7 @@ static Device& reset() {
     gpuBridge.pendingUploadBackend = nullptr;
     vram = nullptr;
     events.clear();
+    mockGpuTasks = 0;
     mockFlushes = mockDiscards = drawCalls = 0;
     Device*& slot = gpuDeviceSlot();
     if (!slot) slot = new Device();
@@ -326,10 +328,27 @@ int main() {
         pendingWriteFootprint.bits.set(6);
         cmds.emplace_back();
         events.clear();
+        const auto tasksBefore = mockGpuTasks;
         uploadPage(&backend, host, 6);
         assert(mockFlushes == 1 && d.publishCalls == 0 && !d.gpuNewer[6]);
+        assert(mockGpuTasks == tasksBefore); // Full overwrite bypasses the raster thread.
+        assert(!d.gpuNewerColor[6] && !d.gpuNewerDepth[6]);
         assert(d.uploadEvents.size() == 1 && d.uploadEvents[0].commandIndex == 0);
         assert((events == std::vector<int>{1}));
+    }
+    {
+        // A partial overwrite still needs a raster-thread publication.
+        Device& d = reset();
+        d.storageReady = true;
+        gpuBridge.owner.store(&backend);
+        vram = host;
+        d.gpuNewer.set(7); d.gpuNewerColor.set(7);
+        d.gpuNewer.set(8); d.gpuNewerDepth.set(8);
+        std::bitset<512> pages, covered;
+        pages.set(7); pages.set(8); covered.set(7);
+        gpuBridge.publishPages(pages, covered);
+        assert(mockGpuTasks == 1 && d.publishCalls == 1);
+        assert(!d.published[7] && d.published[8] && d.gpuNewer.none());
     }
     {
         // Same-command uploads coalesce in ascending page order, refresh
