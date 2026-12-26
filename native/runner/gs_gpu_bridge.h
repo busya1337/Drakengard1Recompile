@@ -128,8 +128,10 @@ struct GpuBridge {
     struct UploadScope {
         GpuBridge& bridge;
         const void* backend;
-        UploadScope(GpuBridge& owner, const void* value) : bridge(owner), backend(value) {}
-        ~UploadScope() noexcept(false) { bridge.afterUpload(backend); }
+        bool tracked;
+        UploadScope(GpuBridge& owner, const void* value, bool hasUpload)
+            : bridge(owner), backend(value), tracked(hasUpload) {}
+        ~UploadScope() noexcept(false) { if (tracked) bridge.afterUpload(backend); }
     };
 
     void flushPending() { gpuFlush(); }
@@ -395,18 +397,18 @@ struct GpuBridge {
         return source.bits;
     }
     // Host uploads can pass queued commands when they do not overlap pending writes.
-    void beforeUpload(const void* backend, uint32_t base, uint32_t bw, uint32_t psm,
+    bool beforeUpload(const void* backend, uint32_t base, uint32_t bw, uint32_t psm,
                       uint32_t x, uint32_t y, uint32_t width, uint32_t height,
                       bool hasDataAndVram, uint32_t bytes, uint32_t direction,
                       uint32_t copied, uint32_t total,
                       uint32_t cursorX, uint32_t cursorY) {
         const auto pixels = copied < total ? gsUploadPossiblePixels(psm, bytes, total - copied) : 0;
-        if (!hasDataAndVram || direction != 0 || !width || !height || !pixels) return;
+        if (!hasDataAndVram || direction != 0 || !width || !height || !pixels) return false;
         if (owner.load(std::memory_order_acquire) != backend &&
-            !gpu_detail::ownershipProfileEnabled()) return;
+            !gpu_detail::ownershipProfileEnabled()) return false;
         std::lock_guard lock(queue);
         if (owner.load(std::memory_order_relaxed) != backend &&
-            (!gpu_detail::ownershipProfileEnabled() || profileOwner != backend)) return;
+            (!gpu_detail::ownershipProfileEnabled() || profileOwner != backend)) return false;
         gpu_detail::Footprint upload;
         // The backend writes only complete pixels from this packet. If the
         // cursor is inconsistent, retain the full transfer footprint.
@@ -420,7 +422,7 @@ struct GpuBridge {
         if (owner.load(std::memory_order_relaxed) != backend) {
             if (gpu_detail::ownershipProfileEnabled() && profileOwner == backend)
                 gpu_detail::ownershipProfile.cpuAccess(upload.bits,false);
-            return;
+            return false;
         }
         pendingUpload=upload;
         pendingUploadBackend=backend;
@@ -441,6 +443,7 @@ struct GpuBridge {
         if ((uploadConflicts + uploadDeferred) % 4096 == 0)
             std::cerr << "[gs-raster] upload_deferred=" << uploadDeferred
                       << " upload_conflicts=" << uploadConflicts << std::endl;
+        return true;
     }
     void queueCpuPages(const std::bitset<512>& pages) {
         if (!gpu_detail::vram || pages.none()) return;

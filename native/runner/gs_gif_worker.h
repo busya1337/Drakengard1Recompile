@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -50,7 +51,14 @@ public:
             std::lock_guard lock(m_mutex);
             if (m_stopping)
                 throw std::runtime_error("GS GIF worker is shutting down");
-            m_queue.push_back(std::move(packet));
+            m_outstanding.fetch_add(1, std::memory_order_release);
+            try {
+                m_queue.push_back(std::move(packet));
+            } catch (...) {
+                m_outstanding.fetch_sub(1, std::memory_order_release);
+                m_idle.notify_all();
+                throw;
+            }
         }
         m_ready.notify_one();
     }
@@ -62,11 +70,15 @@ public:
     void drain() {
         if (gsGifWorkerContext == m_gs)
             return;
+        if (m_outstanding.load(std::memory_order_acquire) == 0 &&
+            !m_hasFailure.load(std::memory_order_acquire))
+            return;
         std::exception_ptr failure;
         {
             std::unique_lock lock(m_mutex);
             m_idle.wait(lock, [&] { return m_queue.empty() && !m_active; });
             failure = std::exchange(m_failure, {});
+            m_hasFailure.store(false, std::memory_order_release);
         }
         if (failure)
             std::rethrow_exception(failure);
@@ -104,13 +116,16 @@ private:
                 processGsGifPacketOnWorker(m_gs, packet.data(), static_cast<uint32_t>(packet.size()));
             } catch (...) {
                 std::lock_guard lock(m_mutex);
-                if (!m_failure)
+                if (!m_failure) {
                     m_failure = std::current_exception();
+                    m_hasFailure.store(true, std::memory_order_release);
+                }
             }
 
             {
                 std::lock_guard lock(m_mutex);
                 m_active = false;
+                m_outstanding.fetch_sub(1, std::memory_order_release);
                 if (m_queue.empty())
                     m_idle.notify_all();
             }
@@ -125,6 +140,8 @@ private:
     std::condition_variable m_idle;
     std::deque<std::vector<uint8_t>> m_queue;
     std::exception_ptr m_failure;
+    std::atomic<uint64_t> m_outstanding{};
+    std::atomic<bool> m_hasFailure{};
     bool m_active{};
     bool m_stopping{};
 };

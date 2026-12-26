@@ -78,7 +78,11 @@ uint configAddr(TextureConfig c,ivec2 t){
 }
 ivec4 texelAt(TextureConfig c,ivec2 t){
     uint a=configAddr(c,t);
-    uint v=((mem[a>>5]>>(a&31u))>>c.readShift)&c.readMask;
+    uint word=mem[a>>5];
+    if(c.psm==0)return rgba(word);
+    if(c.psm==19)return rgba(D(c.command,64+int((word>>(a&31u))&255u)));
+    if(c.psm==20)return rgba(D(c.command,64+int((word>>(a&31u))&15u)));
+    uint v=c.psm==1?(word&0x00ffffffu):((word>>(a&31u)>>c.readShift)&c.readMask);
     if(c.palette)return rgba(D(c.command,64+int(v&255u)));
     ivec4 px=c.narrowFormat?expand16(v):rgba(v);
     if(c.alphaFix)px.w=px.w!=0?c.texa1:(c.texa0!=0&&all(equal(px.xyz,ivec3(0)))?0:c.texa2);
@@ -92,7 +96,11 @@ ivec4 sampleTexture(TextureConfig c,vec2 uv){
     vec2 p=uv-0.5;
     ivec2 i=ivec2(floor(p));
     vec2 d=fract(p);
-    int x0=wrapU(c,i.x),x1=wrapU(c,i.x+1),y0=wrapV(c,i.y),y1=wrapV(c,i.y+1);
+    int x0=wrapU(c,i.x),y0=wrapV(c,i.y);
+    if(d.x==0.0&&d.y==0.0)return texelAt(c,ivec2(x0,y0));
+    int x1=wrapU(c,i.x+1),y1=wrapV(c,i.y+1);
+    if(d.x==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x0,y1))),d.y)+0.5);
+    if(d.y==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x)+0.5);
     return ivec4(mix(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x),
                      mix(vec4(texelAt(c,ivec2(x0,y1))),vec4(texelAt(c,ivec2(x1,y1))),d.x),d.y)+0.5);
 }
@@ -418,7 +426,11 @@ uint configAddr(TextureConfig c,ivec2 t){
 }
 ivec4 texelAt(TextureConfig c,ivec2 t){
     uint a=configAddr(c,t);
-    uint v=((mem[a>>5]>>(a&31u))>>c.readShift)&c.readMask;
+    uint word=mem[a>>5];
+    if(c.psm==0)return rgba(word);
+    if(c.psm==19)return rgba(D(c.command,64+int((word>>(a&31u))&255u)));
+    if(c.psm==20)return rgba(D(c.command,64+int((word>>(a&31u))&15u)));
+    uint v=c.psm==1?(word&0x00ffffffu):((word>>(a&31u)>>c.readShift)&c.readMask);
     if(c.palette)return rgba(D(c.command,64+int(v&255u)));
     ivec4 px=c.narrowFormat?expand16(v):rgba(v);
     if(c.alphaFix)px.w=px.w!=0?c.texa1:(c.texa0!=0&&all(equal(px.xyz,ivec3(0)))?0:c.texa2);
@@ -432,7 +444,11 @@ ivec4 sampleTexture(TextureConfig c,vec2 uv){
     vec2 p=uv-0.5;
     ivec2 i=ivec2(floor(p));
     vec2 d=fract(p);
-    int x0=wrapU(c,i.x),x1=wrapU(c,i.x+1),y0=wrapV(c,i.y),y1=wrapV(c,i.y+1);
+    int x0=wrapU(c,i.x),y0=wrapV(c,i.y);
+    if(d.x==0.0&&d.y==0.0)return texelAt(c,ivec2(x0,y0));
+    int x1=wrapU(c,i.x+1),y1=wrapV(c,i.y+1);
+    if(d.x==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x0,y1))),d.y)+0.5);
+    if(d.y==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x)+0.5);
     return ivec4(mix(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x),
                      mix(vec4(texelAt(c,ivec2(x0,y1))),vec4(texelAt(c,ivec2(x1,y1))),d.x),d.y)+0.5);
 }
@@ -643,7 +659,11 @@ uint configAddr(TextureConfig c,ivec2 t){
 }
 ivec4 texelAt(TextureConfig c,ivec2 t){
     uint a=configAddr(c,t);
-    uint v=((mem[a>>5]>>(a&31u))>>c.readShift)&c.readMask;
+    uint word=mem[a>>5];
+    if(c.psm==0)return rgba(word);
+    if(c.psm==19)return rgba(D(c.command,64+int((word>>(a&31u))&255u)));
+    if(c.psm==20)return rgba(D(c.command,64+int((word>>(a&31u))&15u)));
+    uint v=c.psm==1?(word&0x00ffffffu):((word>>(a&31u)>>c.readShift)&c.readMask);
     if(c.palette)return rgba(D(c.command,64+int(v&255u)));
     ivec4 px=c.narrowFormat?expand16(v):rgba(v);
     if(c.alphaFix)px.w=px.w!=0?c.texa1:(c.texa0!=0&&all(equal(px.xyz,ivec3(0)))?0:c.texa2);
@@ -657,7 +677,11 @@ ivec4 sampleTexture(TextureConfig c,vec2 uv){
     vec2 p=uv-0.5;
     ivec2 i=ivec2(floor(p));
     vec2 d=fract(p);
-    int x0=wrapU(c,i.x),x1=wrapU(c,i.x+1),y0=wrapV(c,i.y),y1=wrapV(c,i.y+1);
+    int x0=wrapU(c,i.x),y0=wrapV(c,i.y);
+    if(d.x==0.0&&d.y==0.0)return texelAt(c,ivec2(x0,y0));
+    int x1=wrapU(c,i.x+1),y1=wrapV(c,i.y+1);
+    if(d.x==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x0,y1))),d.y)+0.5);
+    if(d.y==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x)+0.5);
     return ivec4(mix(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x),
                      mix(vec4(texelAt(c,ivec2(x0,y1))),vec4(texelAt(c,ivec2(x1,y1))),d.x),d.y)+0.5);
 }
@@ -915,7 +939,11 @@ uint configAddr(TextureConfig c,ivec2 t){
 }
 ivec4 texelAt(TextureConfig c,ivec2 t){
     uint a=configAddr(c,t);
-    uint v=((mem[a>>5]>>(a&31u))>>c.readShift)&c.readMask;
+    uint word=mem[a>>5];
+    if(c.psm==0)return rgba(word);
+    if(c.psm==19)return rgba(D(c.command,64+int((word>>(a&31u))&255u)));
+    if(c.psm==20)return rgba(D(c.command,64+int((word>>(a&31u))&15u)));
+    uint v=c.psm==1?(word&0x00ffffffu):((word>>(a&31u)>>c.readShift)&c.readMask);
     if(c.palette)return rgba(D(c.command,64+int(v&255u)));
     ivec4 px=c.narrowFormat?expand16(v):rgba(v);
     if(c.alphaFix)px.w=px.w!=0?c.texa1:(c.texa0!=0&&all(equal(px.xyz,ivec3(0)))?0:c.texa2);
@@ -929,7 +957,11 @@ ivec4 sampleTexture(TextureConfig c,vec2 uv){
     vec2 p=uv-0.5;
     ivec2 i=ivec2(floor(p));
     vec2 d=fract(p);
-    int x0=wrapU(c,i.x),x1=wrapU(c,i.x+1),y0=wrapV(c,i.y),y1=wrapV(c,i.y+1);
+    int x0=wrapU(c,i.x),y0=wrapV(c,i.y);
+    if(d.x==0.0&&d.y==0.0)return texelAt(c,ivec2(x0,y0));
+    int x1=wrapU(c,i.x+1),y1=wrapV(c,i.y+1);
+    if(d.x==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x0,y1))),d.y)+0.5);
+    if(d.y==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x)+0.5);
     return ivec4(mix(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x),
                      mix(vec4(texelAt(c,ivec2(x0,y1))),vec4(texelAt(c,ivec2(x1,y1))),d.x),d.y)+0.5);
 }

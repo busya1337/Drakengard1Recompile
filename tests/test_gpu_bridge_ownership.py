@@ -226,7 +226,8 @@ int main() {
     const auto uploadPage = [](const void* b, uint8_t* host, uint32_t page,
                                uint32_t x = 0, uint8_t value = 0x5a) {
         // 32-bit 64x32 transfer starting at page base.
-        gpuBridge.beforeUpload(b, page * 32, 1, 0, x, 0, 64, 32, true, 8192, 0, 0, 2048, x, 0);
+        assert(gpuBridge.beforeUpload(b, page * 32, 1, 0, x, 0, 64, 32,
+                                      true, 8192, 0, 0, 2048, x, 0));
         std::memset(host + page * 8192, value, 8192);
         gpuBridge.afterUpload(b);
     };
@@ -299,12 +300,12 @@ int main() {
         gpuBridge.pendingUpload.bits.reset();
         pendingFootprint.bits.set(5);
         pendingWriteFootprint.bits.set(5);
-        gpuBridge.beforeUpload(&backend, 5 * 32, 1, 0, 0, 0, 64, 32,
-                               false, 8192, 0, 0, 2048, 0, 0);
-        gpuBridge.beforeUpload(&backend, 5 * 32, 1, 0, 0, 0, 64, 32,
-                               true, 8192, 1, 0, 2048, 0, 0);
-        gpuBridge.beforeUpload(&backend, 5 * 32, 1, 0, 0, 0, 64, 32,
-                                true, 0, 0, 0, 2048, 0, 0);
+        assert(!gpuBridge.beforeUpload(&backend, 5 * 32, 1, 0, 0, 0, 64, 32,
+                                       false, 8192, 0, 0, 2048, 0, 0));
+        assert(!gpuBridge.beforeUpload(&backend, 5 * 32, 1, 0, 0, 0, 64, 32,
+                                       true, 8192, 1, 0, 2048, 0, 0));
+        assert(!gpuBridge.beforeUpload(&backend, 5 * 32, 1, 0, 0, 0, 64, 32,
+                                       true, 0, 0, 0, 2048, 0, 0));
         assert(mockFlushes == 0 && d.publishCalls == 0 && d.gpuNewer[5]);
         assert(d.uploadEvents.empty() && events.empty());
     }

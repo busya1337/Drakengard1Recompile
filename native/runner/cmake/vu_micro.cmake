@@ -274,7 +274,10 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
                 decodedFallback.upperVfShadowReg != 0u,
                 decodedFallback.lowerUsage.delaysNextBranchRead,
                 decodedFallback.lowerUsage.reserved || decodedFallback.upperUsage.reserved,
-                decodedFallback.lowerUsage.viWrite);
+                decodedFallback.lowerUsage.viWrite,
+                decodedFallback.eBit || decodedFallback.mBit || decodedFallback.dBit ||
+                    decodedFallback.tBit || decodedFallback.upperUsage.waitFlags != 0u ||
+                    decodedFallback.lowerUsage.waitFlags != 0u);
             execPlanPtr = &execPlanFallback;
         }
         const DecodedInstructionPair &decoded = *decodedPtr;
@@ -424,9 +427,8 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     drakengard_replace_pinned(next
         "        const bool dependenciesReady = m_cycle >= m_dataReadyHighWater &&"
         [=[        if ((execPlan.flags & drakengard::VuPlanFastLinear) != 0u &&
-            !decoded.eBit && !decoded.mBit && !decoded.dBit && !decoded.tBit &&
             !m_state.branchPending && !m_state.ebit && !m_state.haltAfterDelaySlot &&
-            decoded.upperUsage.waitFlags == 0u && decoded.lowerUsage.waitFlags == 0u &&
+            m_state.branchDelay == 0u && !m_viBranchBackupValid &&
             m_cycle >= m_dataReadyHighWater && m_flagCount == 0u && m_efuSlots == 0u &&
             !m_fdiv.valid && !m_xgkick.active && m_xgkick.cycleCredit == 0u)
         {
@@ -453,7 +455,8 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
             if (nextPc >= codeSize)
                 nextPc = 0u;
             m_state.pc = nextPc;
-            advanceOneCycle();
+            ++m_cycle;
+            m_state.cycles = m_cycle;
             continue;
         }
 
@@ -1970,6 +1973,13 @@ bool VU1Interpreter::execLowerPlanned(const drakengard::PairExecPlan &plan,
         }
         return true;
     }
+    case drakengard::VuLowerOpId::Mr32:
+    {
+        const float value[4] = {m_state.vf[plan.src1][1], m_state.vf[plan.src1][2],
+                                m_state.vf[plan.src1][3], m_state.vf[plan.src1][0]};
+        applyDest(m_state.vf[plan.dst], value, plan.destMask);
+        return true;
+    }
     case drakengard::VuLowerOpId::LqiFull:
     {
         const uint8_t base = plan.src1 & 0xFu;
@@ -2153,6 +2163,22 @@ bool VU1Interpreter::execLowerPlanned(const drakengard::PairExecPlan &plan,
         m_state.r = 0x3F800000u | (value & 0x007FFFFFu);
         return true;
     }
+    case drakengard::VuLowerOpId::Rxor:
+    {
+        uint32_t value = 0u;
+        std::memcpy(&value, &m_state.vf[plan.src1][plan.destMask & 3u], sizeof(value));
+        m_state.r = 0x3F800000u | ((m_state.r ^ value) & 0x007FFFFFu);
+        return true;
+    }
+    case drakengard::VuLowerOpId::Xtop:
+    case drakengard::VuLowerOpId::Xitop:
+    {
+        const uint8_t dst = plan.dst & 0xFu;
+        if (dst != 0u)
+            m_state.vi[dst] = static_cast<int32_t>(
+                (plan.lowerOpId == drakengard::VuLowerOpId::Xtop ? m_state.top : m_state.itop) & 0x3FFu);
+        return true;
+    }
     case drakengard::VuLowerOpId::B:
         setBranch(target());
         return true;
@@ -2232,7 +2258,9 @@ function(drakengard_adapt_vu_decode_profile variable)
             decoded.lower, decoded.upper, decoded.iBit, decoded.upperVfShadowReg != 0u,
             decoded.lowerUsage.delaysNextBranchRead,
             decoded.lowerUsage.reserved || decoded.upperUsage.reserved,
-            decoded.lowerUsage.viWrite);
+            decoded.lowerUsage.viWrite,
+            decoded.eBit || decoded.mBit || decoded.dBit || decoded.tBit ||
+                decoded.upperUsage.waitFlags != 0u || decoded.lowerUsage.waitFlags != 0u);
     }]=] "VU1 decode rebuild profiling")
     set(${variable} "#include \"vu_decode_profile.h\"\n${source}" PARENT_SCOPE)
 endfunction()

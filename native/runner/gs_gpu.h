@@ -1054,7 +1054,8 @@ template<class Signature> auto load(const char* name) {
         gpuNewer=gpuNewerColor|gpuNewerDepth;
         std::chrono::steady_clock::time_point finalbarStarted{};
         if(submitProfileEnabled)finalbarStarted=std::chrono::steady_clock::now();
-        if(testMode!=5)barrier(0x2200);
+        // Host readback issues GL_BUFFER_UPDATE_BARRIER_BIT only when it consumes GPU-owned pages.
+        if(testMode!=5)barrier(0x2000);
         if(submitProfileEnabled)finalbarNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now()-finalbarStarted).count();
         timeQuery.finish();
