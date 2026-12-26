@@ -380,6 +380,11 @@ int main(int argc, char** argv) {
         pollVirtualPadInput();
         diagnostics.capture.enable(runtime->gs());
         if (!runtime->loadELF(elfPath.string().c_str())) return 4;
+        // loadELF derives I/O paths from the ELF location, including mcRoot.
+        // Keep those paths and restore the isolated native-save staging root.
+        auto loadedPaths = PS2Runtime::getIoPaths();
+        loadedPaths.mcRoot = nativeSaves->stagingRoot();
+        PS2Runtime::setIoPaths(loadedPaths);
         drakengard::trace::checkpoint(2);
         try { runtime->run(); }
         catch (...) {
