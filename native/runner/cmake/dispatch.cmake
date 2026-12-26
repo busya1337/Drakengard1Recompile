@@ -59,12 +59,24 @@ drakengard_replace_pinned(runtime_presentation_metric
     "static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight, drakengard::GsLivePresenter& livePresenter)"
     "host live GS frame upload")
 drakengard_replace_pinned(runtime_presentation_metric
+    "static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight, drakengard::GsLivePresenter& livePresenter)\n{"
+    [=[static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight, drakengard::GsLivePresenter& livePresenter)
+{
+    struct ProgressiveTextureScope {
+        uint32_t previous;
+        explicit ProgressiveTextureScope(uint32_t texture) : previous(drakengard::progressiveTargetTexture) {
+            drakengard::progressiveTargetTexture = texture;
+        }
+        ~ProgressiveTextureScope() { drakengard::progressiveTargetTexture = previous; }
+    };]=]
+    "host progressive presentation target scope")
+drakengard_replace_pinned(runtime_presentation_metric
     "        rt->gs().latchHostPresentationFrame();"
-    "        livePresenter.beforeLatch();\n        replayExport.arm(currentTick);\n        drakengard::gsLatchedHostTick = currentTick;\n        {\n            const drakengard::NativePhaseTime timing(drakengard::latchWallNanoseconds);\n            rt->gs().latchHostPresentationFrame();\n        }\n        replayExport.finish();\n        livePresenter.afterLatch();"
+    "        livePresenter.beforeLatch();\n        replayExport.arm(currentTick);\n        drakengard::gsLatchedHostTick = currentTick;\n        {\n            ProgressiveTextureScope progressiveTexture(tex.id);\n            drakengard::latchedHostProgressive = false;\n            drakengard::latchedHostHasPixels = false;\n            const drakengard::NativePhaseTime timing(drakengard::latchWallNanoseconds);\n            rt->gs().latchHostPresentationFrame();\n        }\n        replayExport.finish();\n        livePresenter.afterLatch();"
     "host GS frame replay export boundary")
 drakengard_replace_pinned(runtime_presentation_metric
-    "        s_lastPresentationTick = currentTick;"
-    "        s_lastPresentationTick = drakengard::gsLatchedHostTick;"
+    "        s_lastPresentationTick = currentTick;\n        s_hasLatchedInitialFrame = true;"
+    "        s_lastPresentationTick = drakengard::gsLatchedHostTick;\n        s_hasLatchedInitialFrame = true;\n        if (drakengard::latchedHostProgressive && !drakengard::latchedHostHasPixels) {\n            outWidth = drakengard::latchedHostFrameWidth;\n            outHeight = drakengard::latchedHostFrameHeight;\n            s_lastWidth = outWidth;\n            s_lastHeight = outHeight;\n            s_hasUploadedFrame = true;\n            livePresenter.hostUploaded();\n            return;\n        }"
     "remember the exact GS interval consumed by the window")
 drakengard_replace_pinned(runtime_presentation_metric
     "    drakengard::observeGsUiTick(currentTick);"
@@ -72,14 +84,14 @@ drakengard_replace_pinned(runtime_presentation_metric
     "host GS replay exporter lifetime")
 drakengard_replace_pinned(runtime_presentation_metric
     "    drakengard::observeGsRgb(s_scratch, width, height);"
-    "    replayExport.observe(currentTick, s_scratch);\n    drakengard::observeGsRgb(s_scratch, width, height);\n    const uint32_t rowStep = drakengard::hostScanoutRowStep(drakengard::latchedHostScanoutMode);\n    const uint32_t textureHeight = gsScanoutReadHeight(height, drakengard::latchedHostScanoutMode);"
+    "    replayExport.observe(currentTick, s_scratch);\n    drakengard::observeGsRgb(s_scratch, width, height);\n    const bool progressive = drakengard::latchedHostProgressive;\n    const uint32_t rowStep = drakengard::hostScanoutRowStep(drakengard::latchedHostScanoutMode, progressive);\n    const uint32_t textureHeight = gsScanoutReadHeight(height, drakengard::latchedHostScanoutMode, progressive);"
     "host GS replay visible frame trigger")
 drakengard_replace_pinned(runtime_presentation_metric
     "            height != s_lastHeight)"
     "            textureHeight != s_lastHeight)" "host upload dimension logging")
 drakengard_replace_pinned(runtime_presentation_metric
     "    s_lastHeight = height;\n\n    std::fill(s_uploadBuffer"
-    "    s_lastHeight = textureHeight;\n\n    std::fill(s_uploadBuffer" "host upload cached dimensions")
+    "    s_lastHeight = textureHeight;\n\n    if (progressive) {\n        outWidth = width;\n        outHeight = textureHeight;\n        s_hasUploadedFrame = true;\n        if (!s_scratch.empty() && width && height) livePresenter.hostUploaded();\n        return;\n    }\n\n    std::fill(s_uploadBuffer" "host upload cached dimensions")
 drakengard_replace_pinned(runtime_presentation_metric
     "const uint32_t copyHeight = std::min<uint32_t>(height, FB_HEIGHT);"
     "const uint32_t copyHeight = std::min<uint32_t>(textureHeight, FB_HEIGHT);" "host upload source rows")
@@ -130,7 +142,7 @@ drakengard_replace_pinned(runtime_presentation_metric
             dstWidth,
             dstHeight};
         DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);]=]
-    "        const auto screenWidth = static_cast<float>(GetScreenWidth());\n        const auto screenHeight = static_cast<float>(GetScreenHeight());\n        const bool liveDrawn = livePresenter.draw(screenWidth, screenHeight);\n        if (!liveDrawn)\n            framePresenter.draw(presentWidth, presentHeight, screenWidth, screenHeight,\n                drakengard::hostFieldSampleOffset(drakengard::latchedHostScanoutMode, drakengard::gsLatchedHostTick));\n        livePresenter.drawFpsOverlay();"
+    "        const auto screenWidth = static_cast<float>(GetScreenWidth());\n        const auto screenHeight = static_cast<float>(GetScreenHeight());\n        const bool liveDrawn = livePresenter.draw(screenWidth, screenHeight);\n        if (!liveDrawn)\n            framePresenter.draw(presentWidth, presentHeight, screenWidth, screenHeight,\n                drakengard::hostFieldSampleOffset(drakengard::latchedHostScanoutMode,\n                    drakengard::gsLatchedHostTick, drakengard::latchedHostProgressive));\n        livePresenter.drawFpsOverlay();"
     "host frame draw")
 drakengard_replace_pinned(runtime_presentation_metric
     "        EndDrawing();"

@@ -16,19 +16,25 @@ int main(int argc, char** argv) {
 #endif
     std::array<uint8_t, 16> pixels{};
     drakengard::gsFieldRegisters = {0x2000, 10, {8, 24}};
+    drakengard::gsFieldSourceFrame = 41;
     drakengard::captureGsFields(9, 3, 2, 2, pixels, 1, 2);
     drakengard::captureGsFields(10, 3, 2, 2, pixels, 1, 2);
     drakengard::captureGsFields(10, 3, 2, 2, pixels, 1, 2);
     pixels[0] = 100;
     drakengard::gsFieldRegisters = {0, 11, {8, 24}};
+    drakengard::gsFieldUsedProgressive = true;
+    drakengard::gsFieldSourceFrame = 42;
     drakengard::captureGsFields(11, 3, 2, 2, pixels, 1, 2);
     drakengard::gsFieldRequestReplaced = true;
+    drakengard::gsFieldUsedProgressive = false;
+    drakengard::gsFieldSourceFrame = 43;
     drakengard::captureGsFields(13, 1, 2, 2, pixels, 1, 2);
     const auto read = [&](const char* name) {
         std::ifstream file(dir / name);
         return std::string((std::istreambuf_iterator<char>(file)), {});
     };
     const auto replaced = read("field-13.txt");
+    const auto interlaced = read("field-10.txt");
     std::ifstream log(dir / "field-11.txt");
     const std::string contents((std::istreambuf_iterator<char>(log)), {});
     const bool ok = contents.find("previous=10") != std::string::npos &&
@@ -36,8 +42,13 @@ int main(int argc, char** argv) {
         contents.find("field_expected=1 field=0 field_mismatch=1") != std::string::npos &&
         contents.find("ofy0=8 ofy1=24") != std::string::npos &&
         contents.find("changed_rgb_pixels=1") != std::string::npos &&
+        contents.find("used_progressive=1 source_frame=42 has_pref=") != std::string::npos &&
+        interlaced.find("used_progressive=0 has_pref=") != std::string::npos &&
+        interlaced.find("source_frame=") == std::string::npos &&
         replaced.find("adjacent=0 request_replaced=1 registers_valid=0") != std::string::npos &&
         replaced.find("field=-1 field_mismatch=-1 csr=unavailable smode2=1 ofy0=-1 ofy1=-1") != std::string::npos &&
+        replaced.find("used_progressive=0 has_pref=") != std::string::npos &&
+        replaced.find("source_frame=") == std::string::npos &&
         !std::filesystem::exists(dir / "field-9.txt") &&
         std::filesystem::file_size(dir / "field-11.ppm") > 12;
     log.close();

@@ -23,6 +23,8 @@ struct GsFieldRegisters {
 inline thread_local GsFieldRegisters gsFieldRegisters{};
 inline thread_local bool gsFieldRequestReplaced = false;
 inline thread_local bool gsFieldUsedPreferred = false;
+inline thread_local bool gsFieldUsedProgressive = false;
+inline thread_local uint64_t gsFieldSourceFrame = 0;
 inline bool gsFieldCaptureEnabled() {
     static const char* directory = std::getenv("DRAKENGARD_FIELD_CAPTURE_DIR");
     return directory && *directory;
@@ -99,6 +101,8 @@ inline void captureGsFields(uint64_t tick, uint64_t latchedMode, uint32_t width,
             << " width=" << width << " height=" << height
             << " display_fbp=" << displayFbp << " source_fbp=" << sourceFbp
             << " used_preferred=" << gsFieldUsedPreferred
+            << " used_progressive=" << gsFieldUsedProgressive
+            << (gsFieldUsedProgressive ? " source_frame=" + std::to_string(gsFieldSourceFrame) : "")
             << " has_pref=" << (registersValid ? int(gsFieldRegisters.hasPreferred) : -1)
             << " pref_fbp=" << (registersValid ? int(gsFieldRegisters.prefFbp) : -1)
             << " pref_fbw=" << (registersValid ? int(gsFieldRegisters.prefFbw) : -1)

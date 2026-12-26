@@ -9,13 +9,16 @@ void check(bool value) { if (!value) std::abort(); }
 int main() {
     using namespace drakengard;
     check(hostScanoutRowStep(3) == 2);
+    check(hostScanoutRowStep(3, true) == 1);
     check(hostScanoutRowStep(2) == 1);
     check(hostScanoutRowStep(0) == 1);
     check(hostFieldSampleOffset(3, 0) == 0.30f);
+    check(hostFieldSampleOffset(3, 0, true) == 0.0f);
     check(hostFieldSampleOffset(3, 1) == -0.30f);
     check(hostFieldSampleOffset(2, 1) == 0.0f);
 
     check(gsScanoutReadHeight(511, 3) == 256);
+    check(gsScanoutReadHeight(480, 3, true) == 480);
     check(gsScanoutReadHeight(511, 2) == 511);
     check(gsScanoutReadHeight(448, 3) == 224);
     check(gsScanoutReadHeight(63, 3) == 32);

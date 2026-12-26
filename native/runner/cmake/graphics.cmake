@@ -127,6 +127,11 @@ file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/private_headers/runtime/gs/gs_cpu_bac
     CONTENT "#pragma once\n#include \"${gs_backend_header}\"\n" @ONLY)
 target_include_directories(ps2_runtime BEFORE INTERFACE
     "$<BUILD_INTERFACE:$<$<NOT:$<STREQUAL:$<TARGET_PROPERTY:NAME>,ps2EntryRunner>>:${gs_backend_include}>>")
+include("${CMAKE_CURRENT_LIST_DIR}/gs_progressive_types.cmake")
+drakengard_generate_progressive_gs_types(
+    "${CMAKE_SOURCE_DIR}/ps2xRuntime/include/runtime/gs/gs_types.h"
+    "${CMAKE_BINARY_DIR}/private_headers")
+target_include_directories(ps2_runtime BEFORE PUBLIC "${CMAKE_BINARY_DIR}/private_headers")
 set(gs_pinned_decl "#include \"runtime/gs/gs_cpu_backend.h\"")
 set(gs_owned_decl "#include \"${gs_backend_header}\"")
 drakengard_replace_pinned(graphics_clut_measured "${gs_pinned_decl}" "${gs_owned_decl}" "GS CPU backend include")
@@ -367,7 +372,8 @@ drakengard_replace_pinned(graphics_clut_measured
 }
 
 void GSCpuBackend::ResetUnlocked()
-{]=] "GS CLUT page dirty tracking")
+{
+    drakengard::gpuBridge.invalidateProgressiveSnapshots(this);]=] "GS CLUT page dirty tracking")
 drakengard_replace_pinned(graphics_clut_measured
     "    LoadClutUnlocked(tex0, texclut);"
     "    LoadClutUnlocked(tex0, texclut);\n    drakengard::gsSnapshotCache.onClutLoad(this, m_clut);"
@@ -622,10 +628,40 @@ drakengard_prepare_p8_sprites(graphics_clut_measured)
 drakengard_fifo_backend(graphics_clut_measured)
 include("${CMAKE_CURRENT_LIST_DIR}/gpu_raster.cmake")
 drakengard_gpu_raster(graphics_clut_measured)
+drakengard_replace_pinned(graphics_clut_measured
+    "    thread_local std::vector<uint8_t> snapshot;"
+    [=[    if (request.hasProgressiveSource && request.progressiveSource.frame <= request.vsyncTick &&
+        drakengard::useGpuRaster() && drakengard::progressiveTargetTexture &&
+        !drakengard::gsFrameReplayCapture.active()) {
+        const auto& source = request.progressiveSource;
+        PresentationFrame result{};
+        result.width = source.width;
+        result.height = source.height;
+        result.displayFbp = source.destFbp;
+        result.sourceFbp = source.sourceFbp;
+        result.progressive = true;
+        result.sourceFrame = source.frame;
+        std::vector<uint8_t>* optionalPixels = nullptr;
+        static const bool frameOutput = [] {
+            const char* value = std::getenv("DRAKENGARD_FRAME_OUTPUT");
+            return value && *value;
+        }();
+        static const bool frameRateTrace = std::getenv("DRAKENGARD_FRAME_RATE_TRACE") != nullptr;
+        if (frameOutput || drakengard::gsMetricPath() || frameRateTrace ||
+            drakengard::gsFieldCaptureEnabled())
+            optionalPixels = &result.pixels;
+        const bool presented = drakengard::gpuBridge.presentProgressiveSnapshot(this, source.frame,
+                source.sourceFbp, source.sourceFbw, source.width, source.height,
+                drakengard::progressiveTargetTexture, optionalPixels);
+        if (presented)
+            return result;
+    }
+    thread_local std::vector<uint8_t> snapshot;]=]
+    "GS direct GPU progressive presentation gate")
 include("${CMAKE_CURRENT_LIST_DIR}/gs_latch_profile.cmake")
 drakengard_profile_scanout(graphics_clut_measured)
 file(CONFIGURE OUTPUT "${graphics_file}"
-    CONTENT "#include \"caim_vif_trace.h\"\n#include \"gs_production_metrics.h\"\n#include \"gs_bilinear.h\"\n#include \"gs_scanout.h\"\n#include \"gs_vblank_capture.h\"\n#include \"gs_cpu_fastpath.h\"\n#include \"gs_scanout_fast.h\"\n#include \"gs_cpu_rows.h\"\n#include \"gs_gouraud_uv.h\"\n#include \"capture/gs_color_diagnostic.h\"\n${graphics_clut_measured}" @ONLY)
+    CONTENT "#include \"caim_vif_trace.h\"\n#include \"gs_production_metrics.h\"\n#include \"gs_field_diagnostic.h\"\n#include \"gs_bilinear.h\"\n#include \"gs_scanout.h\"\n#include \"gs_vblank_capture.h\"\n#include \"gs_cpu_fastpath.h\"\n#include \"gs_scanout_fast.h\"\n#include \"gs_cpu_rows.h\"\n#include \"gs_gouraud_uv.h\"\n#include \"capture/gs_color_diagnostic.h\"\n${graphics_clut_measured}" @ONLY)
 set_source_files_properties("${graphics_file}" TARGET_DIRECTORY ps2_runtime PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/gs")
 get_target_property(runtime_sources ps2_runtime SOURCES)
@@ -656,6 +692,17 @@ endfunction()
 file(READ "${CMAKE_SOURCE_DIR}/ps2xRuntime/include/runtime/gs/gs_frontend.h" gs_frontend_decl)
 drakengard_replace_pinned(gs_frontend_decl "#include <vector>"
     "#include <vector>\n#include \"${REPO_ROOT}/native/runner/gs_gif_worker.h\"" "GS GIF worker declaration include")
+drakengard_replace_pinned(gs_frontend_decl
+    "#include \"runtime/gs/gs_backend.h\""
+    [=[#include "runtime/gs/gs_backend.h"
+
+namespace drakengard { class GsProgressiveSourceTracker; }]=]
+    "GS progressive tracker forward declaration")
+drakengard_replace_pinned(gs_frontend_decl
+    "    std::unique_ptr<GSRasterBackend> m_backend;"
+    [=[    std::unique_ptr<drakengard::GsProgressiveSourceTracker> m_progressiveSource;
+    std::unique_ptr<GSRasterBackend> m_backend;]=]
+    "GS progressive tracker member")
 drakengard_replace_pinned(gs_frontend_decl "    ~GS() = default;" "    ~GS();" "GS GIF worker destructor declaration")
 drakengard_replace_pinned(gs_frontend_decl
     "        return m_ctx[(index != 0) ? 1 : 0].frame;"
@@ -689,6 +736,15 @@ void GS::init(uint8_t *vram, uint32_t vramSize, GSRegisters *privRegs)
 {]=]
     "GS GIF worker teardown")
 drakengard_replace_pinned(frontend_source
+    "GS::GS()\n    : m_backend(std::make_unique<GSCpuBackend>())\n{\n    reset();\n}"
+    [=[GS::GS()
+    : m_progressiveSource(std::make_unique<drakengard::GsProgressiveSourceTracker>()),
+      m_backend(std::make_unique<GSCpuBackend>())
+{
+    reset();
+}]=]
+    "GS progressive tracker ownership")
+drakengard_replace_pinned(frontend_source
     "void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)\n{\n    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);"
     "void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::ProcessGif);\n    const drakengard::GsCpuPhaseScope cpuProcessGif(drakengard::GsCpuPhase::ProcessGifTotal);\n    std::unique_lock<std::recursive_mutex> lock(m_stateMutex, std::defer_lock);\n    { const drakengard::GsFeTimeScope feLock(drakengard::GsFeCat::ProcessLock); const drakengard::GsCpuPhaseScope cpuLock(drakengard::GsCpuPhase::ProcessLock); lock.lock(); }"
     "GS frontend processGIFPacket timer and lock")
@@ -702,7 +758,8 @@ drakengard_replace_pinned(frontend_source
             drakengard::gsPath1CaptureNeedsCopiedIdentity()) {
             gifSync.emplace(this);
         } else {
-            drakengard::enqueueGsGifPacket(this, data, sizeBytes);
+            drakengard::enqueueGsGifPacket(this, data, sizeBytes,
+                m_privRegs ? m_privRegs->vsyncTick.load(std::memory_order_acquire) : 0u);
             return;
         }
     }
@@ -748,8 +805,39 @@ drakengard_replace_pinned(frontend_source
     "GS frontend buildDrawBatch timer")
 drakengard_replace_pinned(frontend_source
     "        GSPrimitiveBatch batch = buildDrawBatch(needed);\n        updatePreferredDisplaySourceForDraw(batch);\n        m_backend->Submit(batch);\n        recordDrawDebugEventUnlocked(needed);"
-    "        GSPrimitiveBatch batch = buildDrawBatch(needed);\n        updatePreferredDisplaySourceForDraw(batch);\n        { const drakengard::GsFeTimeScope feSubmit(drakengard::GsFeCat::BackendSubmit); m_backend->Submit(batch); }\n        { const drakengard::GsFeTimeScope feDebug(drakengard::GsFeCat::DebugRecord); recordDrawDebugEventUnlocked(needed); }\n        drakengard::GsFeNoteDraw();"
+    [=[        GSPrimitiveBatch batch = buildDrawBatch(needed);
+        updatePreferredDisplaySourceForDraw(batch);
+        const uint64_t gsTick = drakengard::gsGifSubmissionTick ? *drakengard::gsGifSubmissionTick : (m_privRegs ? m_privRegs->vsyncTick.load(std::memory_order_acquire) : 0u);
+        bool progressiveCompleted = false;
+        if (drakengard::gsProgressiveEnabled() && drakengard::useGpuRaster()) {
+            if (drakengard::gsFrameReplayCapture.active())
+                m_progressiveSource->reset();
+            else
+                progressiveCompleted = m_progressiveSource->observe(batch, gsTick);
+        }
+        { const drakengard::GsFeTimeScope feSubmit(drakengard::GsFeCat::BackendSubmit); m_backend->Submit(batch); }
+        if (progressiveCompleted) {
+            GSProgressiveSource source{};
+            const bool haveSnapshot = m_progressiveSource->completedSnapshot(gsTick, source);
+            if (haveSnapshot && !drakengard::gpuBridge.queueProgressiveSnapshot(m_backend.get(), source.frame,
+                    source.sourceFbp, source.sourceFbw, source.width, source.height))
+                m_progressiveSource->reset();
+        }
+        { const drakengard::GsFeTimeScope feDebug(drakengard::GsFeCat::DebugRecord); recordDrawDebugEventUnlocked(needed); }
+        drakengard::GsFeNoteDraw();]=]
     "GS frontend draw submit and debug timers")
+drakengard_replace_pinned(frontend_source
+    "            m_backend->BeginTransfer(command);"
+    [=[            if (drakengard::gsProgressiveEnabled() && drakengard::useGpuRaster()) {
+                if (drakengard::gsFrameReplayCapture.active())
+                    m_progressiveSource->reset();
+                else {
+                    const uint64_t gsTick = drakengard::gsGifSubmissionTick ? *drakengard::gsGifSubmissionTick : (m_privRegs ? m_privRegs->vsyncTick.load(std::memory_order_acquire) : 0u);
+                    m_progressiveSource->observeTransfer(command, gsTick);
+                }
+            }
+            m_backend->BeginTransfer(command);]=]
+    "GS progressive transfer source observation")
 drakengard_replace_pinned(frontend_source
     "void GS::latchHostPresentationFrame()\n{\n    GSPresentationRequest request{};"
     [=[void GS::latchHostPresentationFrame()
@@ -779,8 +867,12 @@ drakengard_replace_pinned(frontend_source
             if (drakengard::gsFieldCaptureEnabled()) drakengard::gsFieldUsedPreferred = frame.usedPreferred;]=]
     "GS CPU and HD presentation from the same completed VBlank")
 drakengard_replace_pinned(frontend_source
+    "            m_hostPresentationFrame.clear();\n            m_hasHostPresentationFrame = false;\n            m_hostPresentationWidth = m_hostPresentationHeight = 0u;\n            return;"
+    "            m_hostPresentationFrame.clear();\n            m_hasHostPresentationFrame = false;\n            m_hostPresentationWidth = m_hostPresentationHeight = 0u;\n            drakengard::latchedHostProgressive = false;\n            drakengard::latchedHostHasPixels = false;\n            return;"
+    "clear progressive latch on failed UI presentation")
+drakengard_replace_pinned(frontend_source
     "    const bool hasFrame = static_cast<bool>(frame);"
-    "    const bool hasFrame = static_cast<bool>(frame);\n    drakengard::gsLatchedHostTick = request.vsyncTick;\n    drakengard::latchedHostScanoutMode = hasFrame ? request.smode2 : 0;"
+    "    const bool hasFrame = static_cast<bool>(frame);\n    drakengard::gsLatchedHostTick = request.vsyncTick;\n    drakengard::latchedHostScanoutMode = hasFrame ? request.smode2 : 0;\n    drakengard::latchedHostProgressive = hasFrame && frame.progressive;\n    drakengard::latchedHostHasPixels = !frame.pixels.empty();\n    drakengard::latchedHostFrameWidth = hasFrame ? frame.width : 0u;\n    drakengard::latchedHostFrameHeight = hasFrame ? frame.height : 0u;\n    drakengard::gsFieldUsedProgressive = hasFrame && frame.progressive;\n    drakengard::gsFieldSourceFrame = frame.sourceFrame;"
     "host scanout mode from the latched presentation request")
 drakengard_replace_pinned(frontend_source
     "        request = buildPresentationRequestUnlocked();"
@@ -790,6 +882,30 @@ drakengard_replace_pinned(frontend_source
     "    request.vsyncTick = m_privRegs->vsyncTick.load(std::memory_order_acquire);"
     "    request.vsyncTick = m_privRegs->vsyncTick.load(std::memory_order_acquire);\n    if (drakengard::gsFieldCaptureEnabled()) drakengard::gsFieldRegisters = {m_privRegs->csr.load(std::memory_order_acquire), request.vsyncTick, {m_ctx[0].xyoffset.ofy, m_ctx[1].xyoffset.ofy}, request.display2, request.dispfb2, request.hasPreferredSource, request.preferredSource.fbp, request.preferredSource.fbw, request.preferredSource.psm, request.preferredDestFbp};"
     "field diagnostic register snapshot")
+drakengard_replace_pinned(frontend_source
+    "    request.hasPreferredSource = m_hasPreferredDisplaySource;\n    return request;"
+    "    request.hasPreferredSource = m_hasPreferredDisplaySource;\n    (void)drakengard::fillGsProgressiveRequest(request, *m_progressiveSource);\n    return request;"
+    "GS progressive request metadata")
+drakengard_replace_pinned(frontend_source
+    "    m_hasPreferredDisplaySource = false;\n    if (m_backend)"
+    "    m_hasPreferredDisplaySource = false;\n    m_progressiveSource->reset();\n    if (m_backend)"
+    "reset GS progressive source tracker")
+drakengard_replace_pinned(frontend_source
+    "bool GS::clearFramebufferContext(uint32_t contextIndex, uint32_t rgba)\n{\n    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);"
+    "bool GS::clearFramebufferContext(uint32_t contextIndex, uint32_t rgba)\n{\n    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);\n    m_progressiveSource->reset();"
+    "GS progressive source reset on framebuffer context clear")
+drakengard_replace_pinned(frontend_source
+    "bool GS::clearActiveFramebuffer(uint32_t rgba)\n{\n    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);"
+    "bool GS::clearActiveFramebuffer(uint32_t rgba)\n{\n    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);\n    m_progressiveSource->reset();"
+    "GS progressive source reset on active framebuffer clear")
+drakengard_replace_pinned(frontend_source
+    "void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)\n{\n    if (!backend)\n        backend = std::make_unique<GSCpuBackend>();\n\n    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);"
+    "void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)\n{\n    if (!backend)\n        backend = std::make_unique<GSCpuBackend>();\n\n    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);\n    m_progressiveSource->reset();"
+    "GS progressive source reset on raster backend replacement")
+drakengard_replace_pinned(frontend_source
+    "void GS::WriteVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value)\n{\n    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);"
+    "void GS::WriteVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value)\n{\n    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);\n    m_progressiveSource->reset();"
+    "GS progressive source reset on direct VRAM write")
 drakengard_replace_pinned(frontend_source
     "        vtx.fog = f;\n        vertexKick(!adk);"
     "        vtx.fog = f;\n        drakengard::observeGsRawVertex(0x104u,lo,hi);\n        vertexKick(!adk);" "packed XYZF2 sample")
@@ -1050,8 +1166,12 @@ foreach(read_method IN ITEMS ConsumeLocalToHostBytes ReadVram)
         "GS ${read_method} timing")
 endforeach()
 drakengard_fifo_frontend(frontend_source)
+drakengard_replace_pinned(frontend_source
+    "if (!completed) {\n                m_backend->Flush();"
+    "const bool directProgressive = request.hasProgressiveSource &&\n                drakengard::progressiveTargetTexture && drakengard::useGpuRaster() &&\n                !drakengard::gsFrameReplayCapture.active() &&\n                dynamic_cast<GSCpuBackend*>(m_backend.get());\n            if (!completed && !directProgressive) {\n                m_backend->Flush();"
+    "skip legacy latch flush on direct GPU progressive path")
 drakengard_profile_frontend(frontend_source)
-set(frontend_source "#include \"gs_field_diagnostic.h\"\n${frontend_source}")
+set(frontend_source "#include \"gs_field_diagnostic.h\"\n#include \"gs_progressive_source.h\"\n${frontend_source}")
 foreach(gs_drain_method IN ITEMS
         init setRasterBackend lockDisplaySnapshot getDebugSnapshot getDebugHistory
         clearDebugHistory isDebugHistoryPaused setDebugHistoryPaused getPreferredDisplaySource
@@ -1061,7 +1181,7 @@ foreach(gs_drain_method IN ITEMS
     drakengard_drain_gs_frontend_method(frontend_source "${gs_drain_method}")
 endforeach()
 file(CONFIGURE OUTPUT "${frontend_file}"
-    CONTENT "#include \"gs_frontend_profile.h\"\n#include \"gs_cpu_phases.h\"\n#include \"caim_vif_trace.h\"\n#include \"gs_production_metrics.h\"\n#include \"gs_gif_worker.h\"\n#include \"gs_scanout.h\"\n#include \"gs_vblank_capture.h\"\n${frontend_source}" @ONLY)
+    CONTENT "#include \"gs_frontend_profile.h\"\n#include \"gs_cpu_phases.h\"\n#include \"caim_vif_trace.h\"\n#include \"gs_production_metrics.h\"\n#include \"gs_gif_worker.h\"\n#include \"gs_gpu_bridge.h\"\n#include \"gs_scanout.h\"\n#include \"gs_vblank_capture.h\"\n${frontend_source}" @ONLY)
 set_source_files_properties("${frontend_file}" TARGET_DIRECTORY ps2_runtime PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/gs")
 get_target_property(runtime_sources ps2_runtime SOURCES)
