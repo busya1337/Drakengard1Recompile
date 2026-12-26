@@ -124,14 +124,21 @@ struct Device {
     }
 __PRODUCTION_QUEUE_UPLOAD__
     void publish(const std::bitset<512>& pages, uint8_t* host) {
-        std::bitset<512> download = pages & gpuNewer;
-        if (!host || download.none()) return;
-        published |= download;
-        ++publishCalls;
-        events.push_back(2);
-        gpuNewer &= ~download;
-        gpuNewerColor &= ~download;
-        gpuNewerDepth &= ~download;
+        publish(pages, host, {});
+    }
+    void publish(const std::bitset<512>& pages, uint8_t* host,
+                 const std::bitset<512>& skip) {
+        std::bitset<512> newer = pages & gpuNewer;
+        std::bitset<512> download = newer & ~skip;
+        if (!host) return;
+        if (download.any()) {
+            published |= download;
+            ++publishCalls;
+            events.push_back(2);
+        }
+        gpuNewer &= ~newer;
+        gpuNewerColor &= ~newer;
+        gpuNewerDepth &= ~newer;
     }
 };
 inline Device*& gpuDeviceSlot() { static Device* device{}; return device; }
@@ -232,6 +239,64 @@ int main() {
         gpuBridge.afterUpload(b);
     };
     {
+        // A three-page rectangle has partial edges and a fully overwritten
+        // middle page. A pending write must precede the upload; unrelated
+        // color/depth ownership must survive it.
+        Device& d = reset();
+        d.storageReady = true;
+        gpuBridge.owner.store(&backend);
+        vram = host;
+        d.gpuNewer.set(10); d.gpuNewerColor.set(10);
+        d.gpuNewer.set(11); d.gpuNewerDepth.set(11);
+        d.gpuNewer.set(12); d.gpuNewerDepth.set(12);
+        d.gpuNewer.set(13); d.gpuNewerColor.set(13);
+        d.gpuNewer.set(14); d.gpuNewerDepth.set(14);
+        cmds.emplace_back(); cmds.back()[0] = 7;
+        pendingFootprint.bits.set(11);
+        pendingWriteFootprint.bits.set(11);
+        assert(gpuBridge.beforeUpload(&backend, 10 * 32, 3, 0, 32, 0, 128, 32,
+                                      true, 128 * 32 * 4, 0, 0, 128 * 32, 32, 0));
+        assert((events == std::vector<int>{1, 2}));
+        assert(d.published.count() == 2 && d.published[10] && d.published[12]);
+        assert(!d.gpuNewer[11] && !d.gpuNewerDepth[11] && !d.published[11]);
+        assert(d.gpuNewer.count() == 2 && d.gpuNewer[13] && d.gpuNewer[14]);
+        assert(d.gpuNewerColor[13] && d.gpuNewerDepth[14]);
+        assert(!d.gpuNewerColor[10] && !d.gpuNewerDepth[12]);
+        // The mock has no VRAM readback. Supply the host bytes explicitly
+        // and check the actual queued snapshot and subsequent command order.
+        std::memset(host + 10 * 8192, 0x66, 3 * 8192);
+        gpuBridge.afterUpload(&backend);
+        assert(d.uploadEvents.size() == 1 && d.uploadEvents[0].pages.count() == 3);
+        assert(d.uploadEvents[0].commandIndex == 0);
+        assert(d.uploadEvents[0].snapshot[0] == 0x66 &&
+               d.uploadEvents[0].snapshot[2 * 8192] == 0x66);
+        cmds.emplace_back(); cmds.back()[0] = 8; // next draw reads uploaded texture
+        gpuFlush();
+        assert((d.submissionOrder == std::vector<int>{7, 100, 8}));
+        assert(d.gpuNewerColor[13] && d.gpuNewerDepth[14]);
+    }
+    {
+        // A 24-bit upload preserves the high byte of every word even for
+        // page-sized rectangles, so it must publish instead of skipping.
+        Device& d = reset();
+        d.storageReady = true;
+        gpuBridge.owner.store(&backend);
+        vram = host;
+        d.gpuNewer.set(20); d.gpuNewerDepth.set(20);
+        d.gpuNewer.set(21); d.gpuNewerColor.set(21);
+        assert(gpuBridge.beforeUpload(&backend, 20 * 32, 1, 1, 0, 0, 64, 32,
+                                      true, 64 * 32 * 3, 0, 0, 64 * 32, 0, 0));
+        assert(d.published[20]);
+        assert(d.gpuNewer[21] && d.gpuNewerColor[21]);
+        gpuBridge.afterUpload(&backend);
+        struct Tex { uint32_t csm, cbp, cpsm; };
+        struct Clut { uint32_t cou, cov, cbw; };
+        gpuBridge.beforeClut(&backend, Tex{0, 20 * 32, 0}, Clut{0, 0, 1});
+        cmds.emplace_back(); cmds.back()[0] = 9;
+        gpuFlush();
+        assert((d.submissionOrder == std::vector<int>{100, 9}));
+    }
+    {
         // A texture WAR overlap stays queued and captures the post-upload page
         // at the number of draws already queued.
         Device& d = reset();
@@ -251,7 +316,8 @@ int main() {
         cmds.back()[0] = 2;
         gpuFlush();
         assert((d.submissionOrder == std::vector<int>{1, 100, 2}));
-        // Only a pending GPU write overlap dispatches and publishes first.
+        // A pending GPU write dispatches first, but a full overwrite
+        // discards its result without a readback.
         d = reset();
         d.storageReady = true;
         gpuBridge.owner.store(&backend);
@@ -261,9 +327,9 @@ int main() {
         cmds.emplace_back();
         events.clear();
         uploadPage(&backend, host, 6);
-        assert(mockFlushes == 1 && d.publishCalls == 1 && d.published[6]);
+        assert(mockFlushes == 1 && d.publishCalls == 0 && !d.gpuNewer[6]);
         assert(d.uploadEvents.size() == 1 && d.uploadEvents[0].commandIndex == 0);
-        assert((events == std::vector<int>{1, 2}));
+        assert((events == std::vector<int>{1}));
     }
     {
         // Same-command uploads coalesce in ascending page order, refresh
