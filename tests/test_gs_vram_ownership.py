@@ -1,9 +1,9 @@
 """Synthetic tests for the standalone, unintegrated VRAM ownership model."""
 import pathlib
-import shutil
 import subprocess
 import tempfile
 import unittest
+from test_gpu_bridge_ownership import compiler as find_compiler
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 HARNESS = r"""
@@ -116,7 +116,7 @@ int main() {
 
 class OwnershipTests(unittest.TestCase):
     def test_shader_to_buffer_update_order(self):
-        compiler = next((p for name in ("clang++", "g++", "c++") if (p := shutil.which(name))), None)
+        compiler = find_compiler()
         if compiler is None:
             self.skipTest("C++ compiler unavailable")
         source = (ROOT / "native/runner/gs_gpu.h").read_text(encoding="utf-8")
@@ -145,14 +145,15 @@ int main() {
             cpp = pathlib.Path(tmp) / "update.cpp"
             exe = pathlib.Path(tmp) / "update.exe"
             cpp.write_text(harness, encoding="utf-8")
-            subprocess.run([compiler, "-std=c++20", str(cpp), "-o", str(exe)], check=True)
+            subprocess.run([compiler, "-std=c++20", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
+                            str(cpp), "-o", str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
         uploads = source.index("auto applyUploads=")
         self.assertLess(source.index("beforeBufferUpdate(testMode)", uploads), source.index("update(ssbo,pos,len", uploads))
         self.assertIn("dispatchNeedsBufferUpdateBarrier=true;", source[source.index("dispatch((seg.maxX"):])
 
     def test_profile_accounting(self):
-        compiler = next((p for name in ("clang++", "g++", "c++") if (p := shutil.which(name))), None)
+        compiler = find_compiler()
         if compiler is None:
             self.skipTest("C++ compiler unavailable")
         source = (ROOT / "native/runner/gs_gpu.h").read_text(encoding="utf-8")
@@ -187,7 +188,7 @@ int main() {
             subprocess.run([str(exe)], check=True)
 
     def test_synthetic_model(self):
-        compiler = next((p for name in ("clang++", "g++", "c++") if (p := shutil.which(name))), None)
+        compiler = find_compiler()
         if compiler is None:
             self.skipTest("C++ compiler unavailable")
         with tempfile.TemporaryDirectory() as tmp:

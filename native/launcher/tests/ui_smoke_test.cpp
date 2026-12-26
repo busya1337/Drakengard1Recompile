@@ -802,6 +802,7 @@ private slots:
         QFile cfg(launcher::GameConfig::configPath(f.root));
         QVERIFY(cfg.open(QIODevice::ReadOnly));
         QVERIFY(cfg.readAll().contains("active_slot=2"));
+        cfg.close();
         launcher::LauncherController restarted(f.root, f.expected);
         QCOMPARE(restarted.activeSaveSlot(), 2);
 
@@ -826,6 +827,7 @@ private slots:
         QFile originalSlot(f.root + "/saves/slot01.dat");
         QVERIFY(originalSlot.open(QIODevice::ReadOnly));
         QCOMPARE(originalSlot.readAll(), launcher_test::testGameSaveBlob());
+        originalSlot.close();
         controller.openBrowser("importPs2", f.root);
         controller.applyPickedPath("importPs2", QUrl::fromLocalFile(card));
         QVERIFY(controller.importChoiceOpen());

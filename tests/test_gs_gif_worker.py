@@ -1,8 +1,8 @@
 import pathlib
-import shutil
 import subprocess
 import tempfile
 import unittest
+from test_gpu_bridge_ownership import compiler as find_compiler
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 HARNESS = r"""
@@ -235,7 +235,7 @@ int main() {
 
 class GifWorkerTests(unittest.TestCase):
     def test_fifo_stress_and_shutdown(self):
-        compiler = shutil.which("clang++") or shutil.which("g++") or shutil.which("c++")
+        compiler = find_compiler()
         if compiler is None:
             self.skipTest("C++ compiler unavailable")
         with tempfile.TemporaryDirectory() as tmp:
@@ -243,14 +243,14 @@ class GifWorkerTests(unittest.TestCase):
             exe = pathlib.Path(tmp) / "gif_worker_stress.exe"
             cpp.write_text(STRESS_HARNESS, encoding="utf-8")
             subprocess.run(
-                [compiler, "-std=c++20", "-O3", "-DNDEBUG", "-pthread", "-I",
+                [compiler, "-std=c++20", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH", "-O3", "-DNDEBUG", "-pthread", "-I",
                  str(ROOT / "native/runner"), str(cpp), "-o", str(exe)],
                 check=True,
             )
             subprocess.run([str(exe)], check=True, timeout=60)
 
     def test_fifo_copy_reentrant_drain_enqueue_and_failure_delivery(self):
-        compiler = shutil.which("clang++") or shutil.which("g++") or shutil.which("c++")
+        compiler = find_compiler()
         if compiler is None:
             self.skipTest("C++ compiler unavailable")
         with tempfile.TemporaryDirectory() as tmp:
@@ -258,7 +258,8 @@ class GifWorkerTests(unittest.TestCase):
             exe = pathlib.Path(tmp) / "gif_worker.exe"
             cpp.write_text(HARNESS, encoding="utf-8")
             subprocess.run(
-                [compiler, "-std=c++20", "-I", str(ROOT / "native/runner"), str(cpp), "-o", str(exe)],
+                [compiler, "-std=c++20", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
+                 "-I", str(ROOT / "native/runner"), str(cpp), "-o", str(exe)],
                 check=True,
             )
             subprocess.run([str(exe)], check=True, timeout=10)
