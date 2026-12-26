@@ -93,6 +93,8 @@ public:
                                   << " pairs=" << current.pairs-lastVuDecode.pairs
                                   << " changed=" << current.changed-lastVuDecode.changed
                                   << " cold=" << current.cold-lastVuDecode.cold
+                                  << " blocks=" << current.blocks-lastVuDecode.blocks
+                                  << " block_pairs=" << current.blockPairs-lastVuDecode.blockPairs
                                   << " wall_ms=" << (current.nanoseconds-lastVuDecode.nanoseconds)*1e-6 << std::endl;
                         lastVuDecode = current;
                     }

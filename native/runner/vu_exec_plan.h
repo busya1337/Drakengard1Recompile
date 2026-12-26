@@ -101,7 +101,62 @@ enum : uint8_t {
     VuPlanHasReserved = 1u << 4,
     VuPlanUpperSpecial = 1u << 5,
     VuPlanFastLinear = 1u << 6,
+    VuPlanFastBlock = 1u << 7,
 };
+
+#ifdef DRAKENGARD_VU_FAST_BLOCK_TEST
+namespace vuFastBlockTest {
+inline bool enabled = true;
+inline uint64_t entries = 0;
+inline uint32_t longest = 0;
+}
+#endif
+
+constexpr bool vuUpperFastBlockOp(VuUpperOpId op) noexcept {
+    return op == VuUpperOpId::Nop2ff || op == VuUpperOpId::Max ||
+           op == VuUpperOpId::Mini || op == VuUpperOpId::Ftoi ||
+           op == VuUpperOpId::Itof || op == VuUpperOpId::Abs ||
+           op == VuUpperOpId::NopSpecial;
+}
+
+constexpr bool vuLowerFastBlockOp(VuLowerOpId op) noexcept {
+    switch (op) {
+    case VuLowerOpId::Nop:
+    case VuLowerOpId::LqFull:
+    case VuLowerOpId::LqMasked:
+    case VuLowerOpId::SqFull:
+    case VuLowerOpId::SqMasked:
+    case VuLowerOpId::Ilw:
+    case VuLowerOpId::IswFull:
+    case VuLowerOpId::IswMasked:
+    case VuLowerOpId::Iaddiu:
+    case VuLowerOpId::Isubiu:
+    case VuLowerOpId::Iadd:
+    case VuLowerOpId::Isub:
+    case VuLowerOpId::Iand:
+    case VuLowerOpId::Ior:
+    case VuLowerOpId::MoveFull:
+    case VuLowerOpId::MoveMasked:
+    case VuLowerOpId::LqiFull:
+    case VuLowerOpId::SqiFull:
+    case VuLowerOpId::Mr32:
+    case VuLowerOpId::Lqd:
+    case VuLowerOpId::Sqd:
+    case VuLowerOpId::Mfir:
+    case VuLowerOpId::Mtir:
+    case VuLowerOpId::Ilwr:
+    case VuLowerOpId::Iswr:
+    case VuLowerOpId::Rnext:
+    case VuLowerOpId::Rget:
+    case VuLowerOpId::Rinit:
+    case VuLowerOpId::Rxor:
+    case VuLowerOpId::Xtop:
+    case VuLowerOpId::Xitop:
+        return true;
+    default:
+        return false;
+    }
+}
 
 constexpr VuUpperOpId vuUpperOpId(uint32_t upper) noexcept {
     if ((upper & 0x7FFu) == 0x2FFu)
@@ -278,6 +333,10 @@ static_assert(kVuExecPlanCheck.lowerOpId == VuLowerOpId::B &&
 constexpr PairExecPlan kVuFastLinearPlanCheck =
     makePairExecPlan(0u, 0x2FFu, false, false, false, false, 0u);
 static_assert((kVuFastLinearPlanCheck.flags & VuPlanFastLinear) != 0u);
+static_assert(vuUpperFastBlockOp(VuUpperOpId::Max) &&
+              !vuUpperFastBlockOp(VuUpperOpId::Fmac) &&
+              vuLowerFastBlockOp(VuLowerOpId::Iadd) &&
+              !vuLowerFastBlockOp(VuLowerOpId::Div));
 static_assert(vuLowerOpId(0x6Cu << 25) == VuLowerOpId::Xgkick);
 static_assert(vuLowerOpId((0x40u << 25) | 0x3Cu | (0x34u << 4)) == VuLowerOpId::LqiFull);
 static_assert(vuLowerOpId((0x40u << 25) | 0x3Du | (0x35u << 4)) == VuLowerOpId::SqiFull);
