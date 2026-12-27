@@ -28,6 +28,19 @@ def synthetic_grid():
     return FUNCTION + "".join(blocks) + "}\n"
 
 
+def synthetic_activation():
+    blocks = []
+    for pc, opcode, operation, ft in ((0x130848, 0x4bc2212f, "min", 2),
+                                       (0x13084c, 0x4bc3212b, "max", 3)):
+        left, right = "ctx->vu0_vf[4]", f"ctx->vu0_vf[{ft}]"
+        blocks.append(f"    // 0x{pc:x}: 0x{opcode:x}  synthetic\n"
+                      f"    ctx->pc = 0x{pc:x}u;\n"
+                      f"    {{ __m128 res = _mm_{operation}_ps({left}, {right}); "
+                      "__m128i mask = _mm_set_epi32(0, -1, -1, -1); "
+                      f"{left} = _mm_blendv_ps({left}, res, _mm_castsi128_ps(mask)); }}\n")
+    return FUNCTION + "".join(blocks) + "}\n"
+
+
 class Vu0RegistersTests(unittest.TestCase):
     def test_discard_write_keeps_rhs_and_vf0_reads(self):
         source = FUNCTION + "    ctx->vu0_vf[0] = READ128(side_effect());\n    consume(ctx->vu0_vf[0]);\n}\n"
@@ -68,6 +81,17 @@ class Vu0RegistersTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             vu.prepare_source(vu.prepare_source(synthetic_grid(), vu.GRID_UNIT), vu.GRID_UNIT)
 
+    def test_activation_bindings_and_drift(self):
+        source = synthetic_activation()
+        result = vu.prepare_source(source, vu.ACTIVATION_UNIT)
+        self.assertEqual(result.count("drakengard::eeVu0ActivationMinMax("), 2)
+        for broken in (source.replace("0x4bc2212f", "0x4bc2212e"),
+                       source.replace("_mm_set_epi32(0, -1", "_mm_set_epi32(-1, -1", 1),
+                       source.replace("ctx->vu0_vf[3]", "ctx->vu0_vf[5]"),
+                       source + source):
+            with self.assertRaises(ValueError):
+                vu.prepare_source(broken, vu.ACTIVATION_UNIT)
+
     def test_no_input_access_before_opt_in(self):
         with patch.object(Path, "read_bytes", side_effect=AssertionError("input read")):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -78,6 +102,7 @@ class Vu0RegistersTests(unittest.TestCase):
             root = Path(directory); source = root / "source"; source.mkdir()
             elf = root / "fixture.elf"; elf.write_bytes(b"synthetic-only-input")
             (source / vu.GRID_UNIT).write_text(synthetic_grid(), encoding="utf-8")
+            (source / vu.ACTIVATION_UNIT).write_text(synthetic_activation(), encoding="utf-8")
             (source / "other.cpp").write_text(FUNCTION + "ctx->vu0_vf[0] = f();\n}", encoding="utf-8")
             unchanged = FUNCTION + "    ctx->vu0_vf[1] = ctx->vu0_vf[0];\n}\n"
             (source / "unchanged.cpp").write_text(unchanged, encoding="utf-8")
@@ -87,11 +112,11 @@ class Vu0RegistersTests(unittest.TestCase):
                     vu.prepare(source, output, elf)
                 self.assertFalse(output.exists())
                 with patch.object(vu, "expected", return_value=hashlib.sha256(elf.read_bytes()).hexdigest()):
-                    self.assertEqual(vu.prepare(source, output, elf), (3, 2))
+                    self.assertEqual(vu.prepare(source, output, elf), (4, 3))
                     self.assertFalse((output / "unchanged.cpp").exists())
                     self.assertEqual((source / "unchanged.cpp").read_text(), unchanged)
                     stamp = (output / vu.GRID_UNIT).stat().st_mtime_ns
-                    self.assertEqual(vu.prepare(source, output, elf), (3, 0))
+                    self.assertEqual(vu.prepare(source, output, elf), (4, 0))
                     self.assertEqual((output / vu.GRID_UNIT).stat().st_mtime_ns, stamp)
                     self.assertEqual((source / vu.GRID_UNIT).read_text(), synthetic_grid())
                     # An unchanged original is stale if it exists in sparse output.
