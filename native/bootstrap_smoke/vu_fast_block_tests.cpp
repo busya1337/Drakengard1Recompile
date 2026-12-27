@@ -188,12 +188,91 @@ void checkCodeInvalidation(VU1Interpreter::Unit unit)
     vu.resume(code, sizeof(program), data, vu1 ? 16384 : 4096, gs, &memory, 7, 9, 32);
     require(vu.state().vi[2] == 3, "Modified microcode was not decoded");
 }
+
+void checkOutstandingWrite(VU1Interpreter::Unit unit, unsigned budget, bool acc, bool control = false)
+{
+    PS2Memory fastMemory, referenceMemory;
+    GS fastGs, referenceGs;
+    const bool vu1 = unit == VU1Interpreter::Unit::VU1;
+    const unsigned dataSize = vu1 ? 16384 : 4096;
+    auto* fastCode = vu1 ? fastMemory.getVU1Code() : fastMemory.getVU0Code();
+    auto* refCode = vu1 ? referenceMemory.getVU1Code() : referenceMemory.getVU0Code();
+    auto* fastData = vu1 ? fastMemory.getVU1Data() : fastMemory.getVU0Data();
+    auto* refData = vu1 ? referenceMemory.getVU1Data() : referenceMemory.getVU0Data();
+    auto program = makeProgram(0);
+    if (acc) {
+        // Differential only: pending flags can also prevent block entry.
+        program[1] = 0x01e1083cu; // ADDAX ACC, VF1, VF1x
+        program[5] = (0xfu << 21) | (3u << 16) | (2u << 11) | (4u << 6) | 0x29u; // MADD
+    } else {
+        if (!control)
+            program[0] = (0xfu << 21) | (3u << 16); // LQ VF3, 0(VI0)
+        program[5] = (0xfu << 21) | (2u << 16) | (3u << 11) | (4u << 6) | 0x2bu; // MAX
+    }
+    std::memcpy(fastCode, program.data(), sizeof(program));
+    std::memcpy(refCode, program.data(), sizeof(program));
+    const float data[4] = {11, 12, 13, 14};
+    std::memcpy(fastData, data, sizeof(data));
+    std::memcpy(refData, data, sizeof(data));
+    VU1Interpreter fast(unit), reference(unit);
+    for (unsigned i = 0; i < 4; ++i) {
+        fast.state().vf[1][i] = reference.state().vf[1][i] = 1;
+        fast.state().vf[2][i] = reference.state().vf[2][i] = 2;
+        fast.state().vf[3][i] = reference.state().vf[3][i] = acc ? 3 : control ? 11 : 100;
+        fast.state().acc[i] = reference.state().acc[i] = 100;
+    }
+    auto compare = [&] {
+        require(sameState(fast.state(), reference.state()), "Outstanding write: VU state differs");
+        require(std::memcmp(fastData, refData, dataSize) == 0, "Outstanding write: memory differs");
+    };
+    drakengard::vuFastBlockTest::enabled = true;
+    fast.execute(fastCode, sizeof(program), fastData, dataSize, fastGs, &fastMemory, 0, 7, 9, 1);
+    drakengard::vuFastBlockTest::enabled = false;
+    reference.execute(refCode, sizeof(program), refData, dataSize, referenceGs, &referenceMemory, 0, 7, 9, 1);
+    compare();
+    require(fast.state().cycles == 1 && fast.state().pc == 8, "Unexpected hazard setup");
+
+    const auto entries = drakengard::vuFastBlockTest::entries;
+    drakengard::vuFastBlockTest::enabled = true;
+    fast.resume(fastCode, sizeof(program), fastData, dataSize, fastGs, &fastMemory, 7, 9, budget);
+    // At budget 2, any block must start at PC 8 and include the VF3 reader.
+    // Longer resumes may legally enter a block after the hazard has cleared.
+    if (!acc && budget == 2) {
+        require(control ? drakengard::vuFastBlockTest::entries == entries + 1
+                        : drakengard::vuFastBlockTest::entries == entries,
+                control ? "Eligible VF block was not entered" : "Block entered with pending write");
+        if (control)
+            require(fast.state().pc == 24 && fast.state().cycles == 3, "Unexpected VF control block");
+    }
+    drakengard::vuFastBlockTest::enabled = false;
+    reference.resume(refCode, sizeof(program), refData, dataSize, referenceGs, &referenceMemory, 7, 9, budget);
+    compare();
+    for (unsigned n = 0; n < 8; ++n) {
+        drakengard::vuFastBlockTest::enabled = true;
+        fast.resume(fastCode, sizeof(program), fastData, dataSize, fastGs, &fastMemory, 7, 9, 1);
+        drakengard::vuFastBlockTest::enabled = false;
+        reference.resume(refCode, sizeof(program), refData, dataSize, referenceGs, &referenceMemory, 7, 9, 1);
+        compare();
+    }
+    require(fast.state().vf[4][0] == (acc ? 8.0f : 11.0f), "Dependent result was not observed");
+    const auto clearedEntries = drakengard::vuFastBlockTest::entries;
+    drakengard::vuFastBlockTest::enabled = true;
+    fast.resume(fastCode, sizeof(program), fastData, dataSize, fastGs, &fastMemory, 7, 9, 2);
+    require(drakengard::vuFastBlockTest::entries > clearedEntries, "FastBlock not entered after hazard cleared");
+    drakengard::vuFastBlockTest::enabled = false;
+    reference.resume(refCode, sizeof(program), refData, dataSize, referenceGs, &referenceMemory, 7, 9, 2);
+    compare();
+}
 }
 
 int main()
 {
     for (auto unit : {VU1Interpreter::Unit::VU0, VU1Interpreter::Unit::VU1}) {
         checkCodeInvalidation(unit);
+        for (unsigned budget = 2; budget <= 8; ++budget)
+            for (unsigned scenario = 0; scenario < 3; ++scenario)
+                if (scenario != 2 || budget == 2)
+                    checkOutstandingWrite(unit, budget, scenario == 1, scenario == 2);
         for (unsigned variant : {0u, 1u, 2u, 3u}) {
             const auto initialEntries = drakengard::vuFastBlockTest::entries;
             for (unsigned budget : {1u, 2u, 15u, 16u, 17u, 64u})
