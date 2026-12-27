@@ -19,6 +19,12 @@ void error(std::string* out, std::string text) { if (out) *out = std::move(text)
 bool integer(std::string_view s, int& v) {
     try { std::size_t n=0; v=std::stoi(std::string(s),&n); return n==s.size(); } catch (...) { return false; }
 }
+bool windowDimension(std::string_view s, int& value) {
+    if (s.empty() || !std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; }))
+        return false;
+    const auto result = std::from_chars(s.data(), s.data() + s.size(), value);
+    return result.ec == std::errc{} && result.ptr == s.data() + s.size();
+}
 bool decimal(std::string_view s, float& value) {
     std::size_t pos=0;
     if(pos<s.size()&&s[pos]=='-')++pos;
@@ -129,6 +135,13 @@ bool parseText(std::string_view text, DrakengardConfig* out, std::string* err) {
     c.volume=readRange("Audio","volume",5,0,100);
     c.lastVolume=readRange("Audio","last_volume",5,1,100);
     c.liveScale=readRange("Graphics","live_scale",1,1,4);
+    int gameWidth=0, gameHeight=0;
+    const auto widthText=i.get("Graphics","game_width"), heightText=i.get("Graphics","game_height");
+    if (windowDimension(widthText,gameWidth) && windowDimension(heightText,gameHeight) &&
+        validGameWindowSize(gameWidth,gameHeight)) {
+        c.gameWidth=gameWidth;
+        c.gameHeight=gameHeight;
+    }
     c.windowWidth=readRange("Launcher","window_width",1280,1,100000);
     c.windowHeight=readRange("Launcher","window_height",800,1,100000);
     c.activeCard=i.get("Saves","active_card","saves/Slot1.ps2");
@@ -217,6 +230,8 @@ bool ensureConfig(const std::filesystem::path& gameDir, std::string* err) {
     doc.set("Debug","test_menu",c.debug.testMenu?"1":"0");
     doc.set("Audio","volume",std::to_string(c.volume)); doc.set("Audio","last_volume",std::to_string(c.lastVolume));
     doc.set("Graphics","live_scale",std::to_string(c.liveScale));
+    doc.set("Graphics","game_width",std::to_string(c.gameWidth));
+    doc.set("Graphics","game_height",std::to_string(c.gameHeight));
     doc.set("Launcher","window_width",std::to_string(c.windowWidth)); doc.set("Launcher","window_height",std::to_string(c.windowHeight));
     doc.set("Saves","active_card",c.activeCard);
     doc.set("Saves","active_slot",std::to_string(c.activeSlot));
@@ -251,7 +266,9 @@ bool updateConfig(const std::filesystem::path& gameDir,const std::string& expect
     const auto controlsBefore=c.controls.serialize();
     if(!mutate(c)){error(err,"config update rejected");return false;}
     const bool controlsChanged=c.controls.serialize()!=controlsBefore;
-    if(!hasValidFirmwareShape(c) || c.activeSlot < 1 || !validMouse(c.mouse) || (controlsChanged && !c.controls.validate().empty())){error(err,"invalid config update");return false;}
+    if(!hasValidFirmwareShape(c) || c.activeSlot < 1 || !validMouse(c.mouse) ||
+       !validGameWindowSize(c.gameWidth,c.gameHeight) ||
+       (controlsChanged && !c.controls.validate().empty())){error(err,"invalid config update");return false;}
     IniFile doc;if(!IniFile::parse(raw,&doc,err))return false;
     setFirmware(doc,c.firmware);
     doc.set("Mouse","sensitivity",decimal(c.mouse.sensitivity));
@@ -268,6 +285,8 @@ bool updateConfig(const std::filesystem::path& gameDir,const std::string& expect
     }
     doc.set("Audio","volume",std::to_string(c.volume));doc.set("Audio","last_volume",std::to_string(c.lastVolume));
     doc.set("Graphics","live_scale",std::to_string(c.liveScale));
+    doc.set("Graphics","game_width",std::to_string(c.gameWidth));
+    doc.set("Graphics","game_height",std::to_string(c.gameHeight));
     doc.set("Launcher","window_width",std::to_string(c.windowWidth));doc.set("Launcher","window_height",std::to_string(c.windowHeight));
     doc.set("Saves","active_card",c.activeCard);
     doc.set("Saves","active_slot",std::to_string(c.activeSlot));

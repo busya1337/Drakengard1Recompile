@@ -18,6 +18,7 @@ int main() {
     CHECK(parseText(defaultTemplateText(),&c));
     CHECK(hasValidFirmwareShape(c));
     CHECK(c.activeSlot==1);
+    CHECK(c.gameWidth==0&&c.gameHeight==0&&validGameWindowSize(0,0));
     for (const int slot : {1,2,10,999}) {
         auto text=std::string(defaultTemplateText());
         const auto at=text.find("active_slot=1");
@@ -37,6 +38,32 @@ int main() {
     CHECK(activeSlotAt!=std::string::npos);
     oldTemplate.erase(activeSlotAt,std::string("active_slot=1\n").size());
     CHECK(parseText(oldTemplate,&c)&&c.activeSlot==1);
+    auto oneWindowKey=std::string(defaultTemplateText());
+    oneWindowKey.erase(oneWindowKey.find("game_height=0\n"),std::string("game_height=0\n").size());
+    CHECK(parseText(oneWindowKey,&c)&&c.gameWidth==0&&c.gameHeight==0);
+    auto oldGraphics=std::string(defaultTemplateText());
+    const auto graphicsAt=oldGraphics.find("game_width=0\n");
+    CHECK(graphicsAt!=std::string::npos);
+    oldGraphics.erase(graphicsAt,std::string("game_width=0\ngame_height=0\n").size());
+    CHECK(parseText(oldGraphics,&c)&&c.gameWidth==0&&c.gameHeight==0);
+    for (const auto& pair : {"1280,720", "16384,16384"}) {
+        auto text=std::string(defaultTemplateText());
+        const auto at=text.find("game_width=0");
+        text.replace(at,std::string("game_width=0\ngame_height=0").size(),
+                     "game_width="+std::string(pair).substr(0,std::string(pair).find(','))+
+                     "\ngame_height="+std::string(pair).substr(std::string(pair).find(',')+1));
+        CHECK(parseText(text,&c));
+        CHECK(c.gameWidth==std::stoi(std::string(pair).substr(0,std::string(pair).find(',')))&&
+              c.gameHeight==std::stoi(std::string(pair).substr(std::string(pair).find(',')+1)));
+    }
+    for (const auto& pair : {"1280,0", "-1,720", "garbage,720", "16385,720", "2147483648,720"}) {
+        auto text=std::string(defaultTemplateText());
+        const auto at=text.find("game_width=0");
+        text.replace(at,std::string("game_width=0\ngame_height=0").size(),
+                     "game_width="+std::string(pair).substr(0,std::string(pair).find(','))+
+                     "\ngame_height="+std::string(pair).substr(std::string(pair).find(',')+1));
+        CHECK(parseText(text,&c)&&c.gameWidth==0&&c.gameHeight==0);
+    }
     CHECK(c.mouse.sensitivity==0.003f&&c.mouse.centerRate==0.01f&&!c.mouse.invertX&&c.mouse.invertY);
     CHECK(!c.debug.testMenu);
     IniFile doc; CHECK(IniFile::parse("; keep\n[Unknown]\nx=one\nx=two\n",&doc));
@@ -79,6 +106,7 @@ int main() {
         int notifications=0;manager.addListener([&](const auto&){++notifications;});
         CHECK(manager.updateMouse(Mouse{.125f,true,false,.2f}));
         CHECK(manager.snapshot().mouse.sensitivity==.125f&&notifications==1);
+        CHECK(!manager.update([](auto& value){value.gameWidth=1280;return true;}));
         CHECK(!std::filesystem::exists(missing/"config"/"Drakengard.ini"));
         ConfigManager created;
         CHECK(created.load(missing,true));CHECK(created.loaded());
@@ -107,7 +135,14 @@ int main() {
     {std::ifstream f(victim);std::string value;f>>value;CHECK(value=="victim");}
     CHECK(!std::filesystem::is_symlink(link));
 #endif
-    CHECK(updateConfig(temp,raw,[](auto& v){v.volume=33;v.activeSlot=3;return true;}));
+    CHECK(updateConfig(temp,raw,[](auto& v){v.volume=33;v.activeSlot=3;return true;},&raw));
+    CHECK(updateConfig(temp,raw,[](auto& v){v.gameWidth=1280;v.gameHeight=720;return true;},&raw));
+    CHECK(!updateConfig(temp,raw,[](auto& v){v.gameWidth=0;v.gameHeight=720;return true;}));
+    CHECK(raw.find("game_width=1280")!=std::string::npos&&raw.find("game_height=720")!=std::string::npos);
+    CHECK(loadConfig(temp,&c,&raw)&&c.gameWidth==1280&&c.gameHeight==720);
+    CHECK(!updateConfig(temp,raw,[](auto& v){v.gameWidth=16385;v.gameHeight=720;return true;}));
+    CHECK(raw.find("game_width=1280")!=std::string::npos&&raw.find("game_height=720")!=std::string::npos);
+    CHECK(loadConfig(temp,&c,&raw)&&c.gameWidth==1280&&c.gameHeight==720);
     CHECK(!updateConfig(temp,{},[](auto& v){v.activeSlot=0;return true;}));
     CHECK(!updateConfig(temp,{},[](auto& v){v.activeSlot=-1;return true;}));
     CHECK(loadConfig(temp,&c,&raw));CHECK(c.volume==33&&c.activeSlot==3);

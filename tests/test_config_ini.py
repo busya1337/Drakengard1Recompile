@@ -13,6 +13,32 @@ TEMPLATE = (Path(__file__).resolve().parents[1] / "config/Drakengard.ini").read_
 
 
 class IniDuplicateSectionTests(unittest.TestCase):
+    def test_game_window_pair_validation_and_old_config(self):
+        Ini(TEMPLATE).validate()
+        old = TEMPLATE.replace("game_width=0\n", "").replace("game_height=0\n", "")
+        Ini(old).validate()
+        candidate = Ini(TEMPLATE)
+        candidate.set("Graphics", "game_width", 0)
+        candidate.set("Graphics", "game_height", 0)
+        candidate.validate()
+        candidate.set("Graphics", "game_width", "00")
+        candidate.set("Graphics", "game_height", "00")
+        candidate.validate()
+        for width, height in (("1280", "720"), ("16384", "16384")):
+            candidate.set("Graphics", "game_width", width)
+            candidate.set("Graphics", "game_height", height)
+            candidate.validate()
+        for width, height in (("1280", "0"), ("-1", "720"), ("garbage", "720"),
+                              ("16385", "720"), ("2147483648", "720")):
+            candidate.set("Graphics", "game_width", width)
+            candidate.set("Graphics", "game_height", height)
+            with self.assertRaisesRegex(ValueError, "Graphics"):
+                candidate.validate()
+        candidate = Ini(old)
+        candidate.set("Graphics", "game_width", 1280)
+        with self.assertRaisesRegex(ValueError, "Graphics"):
+            candidate.validate()
+
     def test_active_slot_validation(self):
         Ini(TEMPLATE).validate()
         for slot in ("1", "2", "10", "999", "2147483647"):

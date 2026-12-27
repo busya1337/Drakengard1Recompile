@@ -14,6 +14,7 @@
 #include "ee_write_watch.h"
 #include "native_save_dir.h"
 #include "reference_trace.h"
+#include "render_settings.h"
 #include <exception>
 #include <iostream>
 #include <memory>
@@ -277,6 +278,8 @@ int main(int argc, char** argv) {
         std::cerr << "Native HLE runner takes ELF and optional ISO (no firmware/BIOS arguments)\n";
         return 2;
     }
+    drakengard::startupGameWindowSize = drakengard::validGameWindowSize(config.gameWidth, config.gameHeight)
+        ? drakengard::RenderSize{config.gameWidth, config.gameHeight} : drakengard::RenderSize{};
     if (!nativeSlotExplicit)
         nativeSlot = config.activeSlot > 0 ? config.activeSlot : 1;
     configManager.addListener([](const drakengard::config::DrakengardConfig& cfg) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ControlSettings.h"
+#include "GameWindowLimits.h"
 
 #include <filesystem>
 #include <functional>
@@ -28,6 +29,7 @@ struct DrakengardConfig {
     Debug debug;
     drakengard::ControlSettings controls{drakengard::ControlSettings::defaults()};
     int volume{5}, lastVolume{5}, liveScale{1};
+    int gameWidth{0}, gameHeight{0};
     int windowWidth{1280}, windowHeight{800};
     std::string activeCard{"saves/Slot1.ps2"};
     int activeSlot{1};

@@ -124,6 +124,18 @@ class Ini:
                 if value is not None and (not re.fullmatch(r"[0-9]+", value)
                                           or not low <= int(value) <= high):
                     raise ValueError(f"invalid {section}/{key}")
+        game_width = self.get("Graphics", "game_width")
+        game_height = self.get("Graphics", "game_height")
+        if (game_width is None) != (game_height is None):
+            raise ValueError("invalid Graphics/game_width and game_height pair")
+        if game_width is not None:
+            for key, value in (("game_width", game_width), ("game_height", game_height)):
+                if not re.fullmatch(r"[0-9]+", value):
+                    raise ValueError(f"invalid Graphics/{key}")
+            width, height = int(game_width), int(game_height)
+            if (width, height) != (0, 0) and not (
+                    1 <= width <= 16384 and 1 <= height <= 16384):
+                raise ValueError("invalid Graphics/game_width and game_height pair")
         for key, low, high in (("sensitivity", 0.0001, 1.0), ("center_rate", 0.0, 1.0)):
             value = self.get("Mouse", key)
             if value is not None:
