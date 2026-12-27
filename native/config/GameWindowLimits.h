@@ -1,6 +1,12 @@
 #pragma once
 
+#include <string_view>
+
 namespace drakengard::config {
+
+inline bool validAspect(std::string_view aspect) {
+    return aspect == "16:9" || aspect == "4:3";
+}
 
 inline bool validGameWindowSize(int width, int height) {
     return (width == 0 && height == 0) ||

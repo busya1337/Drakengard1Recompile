@@ -124,6 +124,9 @@ class Ini:
                 if value is not None and (not re.fullmatch(r"[0-9]+", value)
                                           or not low <= int(value) <= high):
                     raise ValueError(f"invalid {section}/{key}")
+        aspect = self.get("Graphics", "aspect")
+        if aspect is not None and aspect not in ("16:9", "4:3"):
+            raise ValueError("invalid Graphics/aspect")
         game_width = self.get("Graphics", "game_width")
         game_height = self.get("Graphics", "game_height")
         if (game_width is None) != (game_height is None):

@@ -52,6 +52,7 @@ bool ConfigManager::update(const std::function<bool(DrakengardConfig&)>& mutate,
         }
         if (!hasValidFirmwareShape(candidate) ||
             !validGameWindowSize(candidate.gameWidth, candidate.gameHeight) ||
+            !validAspect(candidate.aspect) ||
             !std::isfinite(candidate.mouse.sensitivity) || candidate.mouse.sensitivity < .0001f || candidate.mouse.sensitivity > 1.f ||
             !std::isfinite(candidate.mouse.centerRate) || candidate.mouse.centerRate < 0.f || candidate.mouse.centerRate > 1.f ||
             !candidate.controls.validate().empty()) {

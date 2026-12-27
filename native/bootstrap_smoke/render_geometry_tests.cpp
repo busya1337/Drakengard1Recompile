@@ -32,4 +32,18 @@ int main() {
     check(centered.x == 0 && centered.y == 40 && centered.width == 1280 && centered.height == 720);
     check(fitGamePictureRect(0, 10).width == 0);
     check(fitGamePictureRect(10, 0).height == 0);
+    check(configureStartupAspect("4:3") && !wideAspectEnabled());
+    const auto letterbox43 = fitGamePictureRect(1280, 720);
+    check(letterbox43.x == 160 && letterbox43.y == 0 &&
+          letterbox43.width == 960 && letterbox43.height == 720);
+    const auto wideIn4x3 = fitGamePictureRect(1024, 768, AspectMode::Widescreen16x9);
+    check(wideIn4x3.x == 0 && wideIn4x3.y == 96 &&
+          wideIn4x3.width == 1024 && wideIn4x3.height == 576);
+    const auto auto43 = finalClientSize(0, 0, 1920, 1080);
+    check(auto43.width == 1224 && auto43.height == 918);
+    const auto odd43 = fitGamePictureRect(11, 7);
+    check(odd43.width > 9.3f && odd43.width < 9.4f &&
+          odd43.height > 6.99f && odd43.height < 7.01f);
+    check(configureStartupAspect("16:9") && wideAspectEnabled());
+    check(!configureStartupAspect("16:10") && wideAspectEnabled());
 }

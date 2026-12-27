@@ -280,6 +280,7 @@ int main(int argc, char** argv) {
     }
     drakengard::startupGameWindowSize = drakengard::validGameWindowSize(config.gameWidth, config.gameHeight)
         ? drakengard::RenderSize{config.gameWidth, config.gameHeight} : drakengard::RenderSize{};
+    drakengard::configureStartupAspect(config.aspect);
     if (!nativeSlotExplicit)
         nativeSlot = config.activeSlot > 0 ? config.activeSlot : 1;
     configManager.addListener([](const drakengard::config::DrakengardConfig& cfg) {

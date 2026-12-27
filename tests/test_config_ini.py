@@ -13,6 +13,20 @@ TEMPLATE = (Path(__file__).resolve().parents[1] / "config/Drakengard.ini").read_
 
 
 class IniDuplicateSectionTests(unittest.TestCase):
+    def test_graphics_aspect_validation_and_old_config(self):
+        Ini(TEMPLATE).validate()
+        old = TEMPLATE.replace("aspect=16:9\n", "")
+        Ini(old).validate()
+        for aspect in ("16:9", "4:3"):
+            candidate = Ini(TEMPLATE)
+            candidate.set("Graphics", "aspect", aspect)
+            candidate.validate()
+        for aspect in ("16:10", "4:4", "", "16 :9"):
+            candidate = Ini(TEMPLATE)
+            candidate.set("Graphics", "aspect", aspect)
+            with self.assertRaisesRegex(ValueError, "Graphics/aspect"):
+                candidate.validate()
+
     def test_game_window_pair_validation_and_old_config(self):
         Ini(TEMPLATE).validate()
         old = TEMPLATE.replace("game_width=0\n", "").replace("game_height=0\n", "")

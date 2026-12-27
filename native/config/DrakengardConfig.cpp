@@ -135,6 +135,8 @@ bool parseText(std::string_view text, DrakengardConfig* out, std::string* err) {
     c.volume=readRange("Audio","volume",5,0,100);
     c.lastVolume=readRange("Audio","last_volume",5,1,100);
     c.liveScale=readRange("Graphics","live_scale",1,1,4);
+    const auto aspect=i.get("Graphics","aspect");
+    if(validAspect(aspect))c.aspect=aspect;
     int gameWidth=0, gameHeight=0;
     const auto widthText=i.get("Graphics","game_width"), heightText=i.get("Graphics","game_height");
     if (windowDimension(widthText,gameWidth) && windowDimension(heightText,gameHeight) &&
@@ -230,6 +232,7 @@ bool ensureConfig(const std::filesystem::path& gameDir, std::string* err) {
     doc.set("Debug","test_menu",c.debug.testMenu?"1":"0");
     doc.set("Audio","volume",std::to_string(c.volume)); doc.set("Audio","last_volume",std::to_string(c.lastVolume));
     doc.set("Graphics","live_scale",std::to_string(c.liveScale));
+    doc.set("Graphics","aspect",c.aspect);
     doc.set("Graphics","game_width",std::to_string(c.gameWidth));
     doc.set("Graphics","game_height",std::to_string(c.gameHeight));
     doc.set("Launcher","window_width",std::to_string(c.windowWidth)); doc.set("Launcher","window_height",std::to_string(c.windowHeight));
@@ -267,7 +270,7 @@ bool updateConfig(const std::filesystem::path& gameDir,const std::string& expect
     if(!mutate(c)){error(err,"config update rejected");return false;}
     const bool controlsChanged=c.controls.serialize()!=controlsBefore;
     if(!hasValidFirmwareShape(c) || c.activeSlot < 1 || !validMouse(c.mouse) ||
-       !validGameWindowSize(c.gameWidth,c.gameHeight) ||
+        !validGameWindowSize(c.gameWidth,c.gameHeight) || !validAspect(c.aspect) ||
        (controlsChanged && !c.controls.validate().empty())){error(err,"invalid config update");return false;}
     IniFile doc;if(!IniFile::parse(raw,&doc,err))return false;
     setFirmware(doc,c.firmware);
@@ -285,6 +288,7 @@ bool updateConfig(const std::filesystem::path& gameDir,const std::string& expect
     }
     doc.set("Audio","volume",std::to_string(c.volume));doc.set("Audio","last_volume",std::to_string(c.lastVolume));
     doc.set("Graphics","live_scale",std::to_string(c.liveScale));
+    doc.set("Graphics","aspect",c.aspect);
     doc.set("Graphics","game_width",std::to_string(c.gameWidth));
     doc.set("Graphics","game_height",std::to_string(c.gameHeight));
     doc.set("Launcher","window_width",std::to_string(c.windowWidth));doc.set("Launcher","window_height",std::to_string(c.windowHeight));

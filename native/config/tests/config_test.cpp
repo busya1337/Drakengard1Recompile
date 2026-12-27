@@ -18,6 +18,7 @@ int main() {
     CHECK(parseText(defaultTemplateText(),&c));
     CHECK(hasValidFirmwareShape(c));
     CHECK(c.activeSlot==1);
+    CHECK(c.aspect=="16:9"&&validAspect("16:9")&&validAspect("4:3")&&!validAspect("16:10"));
     CHECK(c.gameWidth==0&&c.gameHeight==0&&validGameWindowSize(0,0));
     for (const int slot : {1,2,10,999}) {
         auto text=std::string(defaultTemplateText());
@@ -46,6 +47,16 @@ int main() {
     CHECK(graphicsAt!=std::string::npos);
     oldGraphics.erase(graphicsAt,std::string("game_width=0\ngame_height=0\n").size());
     CHECK(parseText(oldGraphics,&c)&&c.gameWidth==0&&c.gameHeight==0);
+    auto oldAspect=std::string(defaultTemplateText());
+    const auto aspectAt=oldAspect.find("aspect=16:9\n");
+    CHECK(aspectAt!=std::string::npos);
+    oldAspect.erase(aspectAt,std::string("aspect=16:9\n").size());
+    CHECK(parseText(oldAspect,&c)&&c.aspect=="16:9");
+    auto aspect43=std::string(defaultTemplateText());
+    aspect43.replace(aspect43.find("aspect=16:9"),std::string("aspect=16:9").size(),"aspect=4:3");
+    CHECK(parseText(aspect43,&c)&&c.aspect=="4:3");
+    aspect43.replace(aspect43.find("aspect=4:3"),std::string("aspect=4:3").size(),"aspect=16:10");
+    CHECK(parseText(aspect43,&c)&&c.aspect=="16:9");
     for (const auto& pair : {"1280,720", "16384,16384"}) {
         auto text=std::string(defaultTemplateText());
         const auto at=text.find("game_width=0");
@@ -98,6 +109,18 @@ int main() {
     const auto temp=std::filesystem::temp_directory_path()/"drakengard-config-test";
     std::error_code ec;std::filesystem::remove_all(temp,ec);std::filesystem::create_directories(temp);
     CHECK(ensureConfig(temp));std::string raw;CHECK(loadConfig(temp,&c,&raw));CHECK(hasValidFirmwareShape(c));
+    CHECK(c.aspect=="16:9"&&raw.find("aspect=16:9")!=std::string::npos);
+    {
+        std::ofstream f(temp/"config"/"Drakengard.ini",std::ios::binary|std::ios::trunc);
+        f<<raw.substr(0,raw.find("aspect=16:9\n"))<<"; keep on ensure\n"
+          <<raw.substr(raw.find("aspect=16:9\n")+std::string("aspect=16:9\n").size());
+    }
+    {std::ifstream f(temp/"config"/"Drakengard.ini",std::ios::binary);std::stringstream bytes;bytes<<f.rdbuf();raw=bytes.str();}
+    CHECK(ensureConfig(temp));
+    std::string afterEnsure;
+    CHECK(loadConfig(temp,&c,&afterEnsure)&&c.aspect=="16:9"&&afterEnsure==raw&&
+          afterEnsure.find("; keep on ensure")!=std::string::npos);
+    raw=afterEnsure;
     {
         ConfigManager manager;
         const auto managerDir=temp/"manager";
@@ -107,6 +130,7 @@ int main() {
         CHECK(manager.updateMouse(Mouse{.125f,true,false,.2f}));
         CHECK(manager.snapshot().mouse.sensitivity==.125f&&notifications==1);
         CHECK(!manager.update([](auto& value){value.gameWidth=1280;return true;}));
+        CHECK(!manager.update([](auto& value){value.aspect="invalid";return true;}));
         CHECK(!std::filesystem::exists(missing/"config"/"Drakengard.ini"));
         ConfigManager created;
         CHECK(created.load(missing,true));CHECK(created.loaded());
@@ -138,8 +162,10 @@ int main() {
     CHECK(updateConfig(temp,raw,[](auto& v){v.volume=33;v.activeSlot=3;return true;},&raw));
     CHECK(updateConfig(temp,raw,[](auto& v){v.gameWidth=1280;v.gameHeight=720;return true;},&raw));
     CHECK(!updateConfig(temp,raw,[](auto& v){v.gameWidth=0;v.gameHeight=720;return true;}));
+    CHECK(!updateConfig(temp,raw,[](auto& v){v.aspect="16:10";return true;}));
+    CHECK(updateConfig(temp,raw,[](auto& v){v.aspect="4:3";return true;},&raw));
     CHECK(raw.find("game_width=1280")!=std::string::npos&&raw.find("game_height=720")!=std::string::npos);
-    CHECK(loadConfig(temp,&c,&raw)&&c.gameWidth==1280&&c.gameHeight==720);
+    CHECK(loadConfig(temp,&c,&raw)&&c.gameWidth==1280&&c.gameHeight==720&&c.aspect=="4:3");
     CHECK(!updateConfig(temp,raw,[](auto& v){v.gameWidth=16385;v.gameHeight=720;return true;}));
     CHECK(raw.find("game_width=1280")!=std::string::npos&&raw.find("game_height=720")!=std::string::npos);
     CHECK(loadConfig(temp,&c,&raw)&&c.gameWidth==1280&&c.gameHeight==720);
@@ -152,12 +178,12 @@ int main() {
     CHECK(loadConfig(temp,&c,&raw));
     CHECK(updateConfig(temp,raw,[](auto& v){v.mouse.sensitivity=0.0001f;v.mouse.centerRate=1.0f;return true;},&raw));
     CHECK(loadConfig(temp,&c)&&c.mouse.sensitivity==0.0001f&&c.mouse.centerRate==1.0f);
-    {std::ofstream f(temp/"config"/"Drakengard.ini",std::ios::app);f<<"\n[Unknown]\nx=kept\n; user comment\n[Debug]\ncustom_flag=kept\n; debug comment\n";}
+    {std::ofstream f(temp/"config"/"Drakengard.ini",std::ios::binary|std::ios::app);f<<"\n[Unknown]\nx=kept\n; user comment\n[Debug]\ncustom_flag=kept\n; debug comment\n";}
     CHECK(loadConfig(temp,&c,&raw));
     CHECK(updateConfig(temp,raw,[](auto& v){v.volume=34;return true;}));
     CHECK(loadConfig(temp,&c,&raw)&&c.volume==34&&raw.find("; user comment")!=std::string::npos&&raw.find("x=kept")!=std::string::npos&&raw.find("custom_flag=kept")!=std::string::npos&&raw.find("; debug comment")!=std::string::npos);
     const std::string inputText="[Input]\nversion=2\nactive=custom\n; preserve input\n[Input.profile.custom]\ndevice=9\ncustom_binding=YES\n";
-    {std::ofstream f(temp/"config"/"Drakengard.ini",std::ios::trunc);f<<raw<<inputText;}
+    {std::ofstream f(temp/"config"/"Drakengard.ini",std::ios::binary|std::ios::trunc);f<<raw<<inputText;}
     CHECK(loadConfig(temp,&c,&raw));
     CHECK(updateConfig(temp,raw,[](auto& v){v.volume=35;return true;},&raw));
     CHECK(raw.find(inputText)!=std::string::npos);
@@ -177,7 +203,7 @@ int main() {
 #endif
     active=resolveSafeActiveCard(temp,"saves/Slot1.ps2");
     CHECK(active&&*active==std::filesystem::weakly_canonical(temp/"saves"/"Slot1.ps2"));
-    {std::ofstream f(temp/"config"/"Drakengard.ini",std::ios::trunc);f<<"invalid\n";}
+    {std::ofstream f(temp/"config"/"Drakengard.ini",std::ios::binary|std::ios::trunc);f<<"invalid\n";}
     std::string bad="";CHECK(!loadConfig(temp,&c));CHECK(ensureConfig(temp)); // existing malformed file is untouched
     {std::ifstream f(temp/"config"/"Drakengard.ini");std::stringstream bytes;bytes<<f.rdbuf();CHECK(bytes.str()=="invalid\n");}
     std::filesystem::remove(temp/"config"/"Drakengard.ini");
