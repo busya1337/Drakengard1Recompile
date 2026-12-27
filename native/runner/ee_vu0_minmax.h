@@ -5,7 +5,7 @@
 namespace drakengard {
 // PCSX2 v2.8.2 VUops.cpp fp_min/fp_max: compare raw signed encodings,
 // reversing the order when both signs are negative. No MAC/status updates.
-inline __m128 eeVu0ActivationMinMax(__m128 left, __m128 right, bool maximum) {
+inline __m128 eeVu0MinMaxXyz(__m128 left, __m128 right, bool maximum) {
     alignas(16) uint32_t a[4], b[4];
     _mm_store_si128(reinterpret_cast<__m128i*>(a), _mm_castps_si128(left));
     _mm_store_si128(reinterpret_cast<__m128i*>(b), _mm_castps_si128(right));

@@ -19,7 +19,7 @@ def main():
     start = prepared.index("    // 0x130838:")
     end = prepared.index("    ctx->pc = 0x130874u;\nlabel_130874:")
     sequence = prepared[start:end]
-    if sequence.count("drakengard::eeVu0ActivationMinMax(") != 2:
+    if sequence.count("drakengard::eeVu0MinMaxXyz(") != 2:
         raise ValueError("Unexpected prepared activation sequence")
     template = (ROOT / "native/bootstrap_smoke/vu0_activation_tests.cpp").read_text(encoding="utf-8")
     marker = "    // PREPARED_ACTIVATION_SEQUENCE"

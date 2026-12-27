@@ -27,7 +27,7 @@ int main() {
             const auto right = _mm_castsi128_ps(_mm_set1_epi32(b));
             alignas(16) uint32_t out[4];
             _mm_store_si128(reinterpret_cast<__m128i*>(out),
-                _mm_castps_si128(drakengard::eeVu0ActivationMinMax(left, right, maximum)));
+                _mm_castps_si128(drakengard::eeVu0MinMaxXyz(left, right, maximum)));
             if (out[0] != reference(a,b,maximum) || out[1] != out[0] || out[2] != out[0] ||
                 out[3] != 0x12345678u)
                 throw std::runtime_error("VU min/max raw-order regression");
@@ -40,7 +40,7 @@ int main() {
         for (bool maximum : {false, true}) {
             alignas(16) uint32_t out[4];
             _mm_store_si128(reinterpret_cast<__m128i*>(out), _mm_castps_si128(
-                drakengard::eeVu0ActivationMinMax(
+                drakengard::eeVu0MinMaxXyz(
                     _mm_castsi128_ps(_mm_load_si128(reinterpret_cast<const __m128i*>(left))),
                     _mm_castsi128_ps(_mm_load_si128(reinterpret_cast<const __m128i*>(right))),
                     maximum)));

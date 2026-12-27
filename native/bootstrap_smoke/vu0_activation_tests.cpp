@@ -47,7 +47,7 @@ int main() {
             const __m128 right = _mm_castsi128_ps(_mm_set1_epi32(b));
             alignas(16) uint32_t out[4];
             _mm_store_si128(reinterpret_cast<__m128i*>(out),
-                _mm_castps_si128(drakengard::eeVu0ActivationMinMax(left, right, maximum)));
+                _mm_castps_si128(drakengard::eeVu0MinMaxXyz(left, right, maximum)));
             check(out[0] == reference(a,b,maximum) && out[1] == out[0] && out[2] == out[0]);
             check(out[3] == 0x12345678u);
         }
