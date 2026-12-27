@@ -1,12 +1,16 @@
 #pragma once
 
+#include "perf_state.h"
+
 #include <atomic>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <mutex>
 
 #if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
 #include <intrin.h>
@@ -77,43 +81,64 @@ inline constexpr const char* gsCpuPhaseNames[gsCpuPhaseCount] = {
 inline std::atomic<uint64_t> gsCpuSelfTicks[gsCpuPhaseCount]{};
 inline std::atomic<uint64_t> gsCpuInclTicks[gsCpuPhaseCount]{};
 inline std::atomic<uint64_t> gsCpuCalls[gsCpuPhaseCount]{};
-inline std::atomic<uint64_t> gsCpuWindowStart{};
 inline std::atomic<uint64_t> gsCpuNextReport{};
 
 class GsCpuPhaseScope;
 inline thread_local GsCpuPhaseScope* gsCpuPhaseActive = nullptr;
 
-// Prints one line per window (about 1 s) and resets the counters. Counters are
-// swapped one by one, so a line can split a scope that ends during the swap.
+struct GsCpuPhaseSnapshot {
+    std::array<uint64_t, gsCpuPhaseCount> selfTicks{}, inclTicks{}, calls{};
+};
+
+inline GsCpuPhaseSnapshot gsCpuPhaseSnapshot() noexcept {
+    GsCpuPhaseSnapshot snapshot;
+    for (unsigned i = 0; i < gsCpuPhaseCount; ++i) {
+        snapshot.selfTicks[i] = gsCpuSelfTicks[i].load(std::memory_order_relaxed);
+        snapshot.inclTicks[i] = gsCpuInclTicks[i].load(std::memory_order_relaxed);
+        snapshot.calls[i] = gsCpuCalls[i].load(std::memory_order_relaxed);
+    }
+    return snapshot;
+}
+
+// Environment-enabled reporting uses deltas without resetting cumulative totals.
 inline void gsCpuPhaseMaybeReport(uint64_t now) {
+    if (!gsCpuPhaseEnabled) return;
     const double nsPerTick = gsCpuPhaseNsPerTick();
     const uint64_t windowTicks = static_cast<uint64_t>(1e9 / nsPerTick);
+    static std::mutex reportMutex;
+    static uint64_t windowStart{};
+    static GsCpuPhaseSnapshot previous{};
+    std::lock_guard lock(reportMutex);
     uint64_t due = gsCpuNextReport.load();
     if (due == 0) {
-        gsCpuWindowStart.store(now);
+        windowStart = now;
+        previous = {};
         gsCpuNextReport.store(now + windowTicks);
         return;
     }
     if (now < due || !gsCpuNextReport.compare_exchange_strong(due, now + windowTicks))
         return;
-    const uint64_t start = gsCpuWindowStart.exchange(now);
+    const uint64_t start = windowStart;
+    windowStart = now;
+    const auto current = gsCpuPhaseSnapshot();
     char line[4096];
     int length = std::snprintf(line, sizeof(line), "[gs-cpu-phases] window_ms=%.3f",
                                static_cast<double>(now - start) * nsPerTick / 1e6);
     for (unsigned i = 0; i < gsCpuPhaseCount && length > 0 && static_cast<size_t>(length) < sizeof(line); ++i) {
-        const double self = static_cast<double>(gsCpuSelfTicks[i].exchange(0)) * nsPerTick / 1e6;
-        const double incl = static_cast<double>(gsCpuInclTicks[i].exchange(0)) * nsPerTick / 1e6;
-        const unsigned long long calls = gsCpuCalls[i].exchange(0);
+        const double self = static_cast<double>(current.selfTicks[i] - previous.selfTicks[i]) * nsPerTick / 1e6;
+        const double incl = static_cast<double>(current.inclTicks[i] - previous.inclTicks[i]) * nsPerTick / 1e6;
+        const unsigned long long calls = current.calls[i] - previous.calls[i];
         length += std::snprintf(line + length, sizeof(line) - static_cast<size_t>(length),
                                 " %s=self:%.3f,incl:%.3f,n:%llu", gsCpuPhaseNames[i], self, incl, calls);
     }
+    previous = current;
     std::cerr << line << '\n';
 }
 
 class GsCpuPhaseScope {
 public:
     explicit GsCpuPhaseScope(GsCpuPhase phase) noexcept : m_phase(static_cast<unsigned>(phase)) {
-        if (!gsCpuPhaseEnabled) return;
+        if (!gsCpuPhaseEnabled && !perfCpuPhaseCaptureRequested().load(std::memory_order_relaxed)) return;
         gsCpuPhaseNsPerTick();
         m_parent = gsCpuPhaseActive;
         gsCpuPhaseActive = this;
