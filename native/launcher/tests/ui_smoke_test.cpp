@@ -768,7 +768,9 @@ private slots:
             QQuickItem* item = nullptr;
             QVERIFY(QMetaObject::invokeMethod(perfOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, item), Q_ARG(int, i)));
             QVERIFY(item);
-            QCOMPARE(item->property("text").toString(), options[i].toMap()["label"].toString());
+            const QString expectedText = (values[i] == "detailed" ? QString("✓  ") : QString())
+                + options[i].toMap()["label"].toString();
+            QCOMPARE(item->property("text").toString(), expectedText);
             QCOMPARE(item->property("current").toBool(), values[i] == "detailed");
         }
         auto* hint = root->findChild<QObject*>("perfOverlayHint");
@@ -854,6 +856,9 @@ private slots:
                 QVERIFY(item);
                 QCOMPARE(item->property("current").toBool(), j == i);
                 QCOMPARE(item->property("selected").toBool(), j == i);
+                const QString expectedText = (j == i ? QString("✓  ") : QString())
+                    + options[j].toMap()["label"].toString();
+                QCOMPARE(item->property("text").toString(), expectedText);
             }
         }
 
@@ -933,6 +938,61 @@ private slots:
         controller.kitBuildActive = false;
         QVERIFY(controller.setPerfOverlay("simple"));
         QVERIFY(controller.graphicsError().isEmpty());
+
+        QVERIFY(controller.setPerfOverlay("profiler"));
+        root->setProperty("focusZone", 0);
+        root->setProperty("navIndex", 0);
+        action(controller, 4);
+        QCOMPARE(root->property("currentPage").toString(), QString("Главная"));
+        root->setProperty("focusZone", 0);
+        root->setProperty("navIndex", 3);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QCOMPARE(root->property("currentPage").toString(), QString("Графика"));
+        QCOMPARE(root->property("contentIndex").toInt(), 3);
+        {
+            QQuickItem* currentOption = nullptr;
+            QQuickItem* firstOption = nullptr;
+            QVERIFY(QMetaObject::invokeMethod(perfOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, currentOption), Q_ARG(int, 3)));
+            QVERIFY(QMetaObject::invokeMethod(perfOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, firstOption), Q_ARG(int, 0)));
+            QVERIFY(currentOption);
+            QVERIFY(firstOption);
+            QVERIFY(currentOption->property("selected").toBool());
+            QVERIFY(currentOption->property("current").toBool());
+            QVERIFY(currentOption->property("text").toString().startsWith("✓"));
+            QVERIFY(!firstOption->property("selected").toBool());
+            QCOMPARE(firstOption->property("text").toString(), options[0].toMap()["label"].toString());
+            QCOMPARE(description->property("text").toString(), options[3].toMap()["description"].toString());
+        }
+
+        QVERIFY(controller.setPerfOverlay("detailed"));
+        QCoreApplication::processEvents();
+        QCOMPARE(root->property("contentIndex").toInt(), 2);
+        root->setProperty("focusZone", 0);
+        root->setProperty("navIndex", 0);
+        action(controller, 4);
+        QCOMPARE(root->property("currentPage").toString(), QString("Главная"));
+        root->setProperty("focusZone", 0);
+        root->setProperty("navIndex", 3);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QCOMPARE(root->property("currentPage").toString(), QString("Графика"));
+        QCOMPARE(root->property("contentIndex").toInt(), 2);
+        {
+            QQuickItem* detailedOption = nullptr;
+            QQuickItem* profilerOption = nullptr;
+            QVERIFY(QMetaObject::invokeMethod(perfOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, detailedOption), Q_ARG(int, 2)));
+            QVERIFY(QMetaObject::invokeMethod(perfOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, profilerOption), Q_ARG(int, 3)));
+            QVERIFY(detailedOption);
+            QVERIFY(profilerOption);
+            QVERIFY(detailedOption->property("selected").toBool());
+            QVERIFY(detailedOption->property("current").toBool());
+            QVERIFY(detailedOption->property("text").toString().startsWith("✓"));
+            QVERIFY(!profilerOption->property("selected").toBool());
+            QVERIFY(!profilerOption->property("current").toBool());
+            QCOMPARE(profilerOption->property("text").toString(), options[3].toMap()["label"].toString());
+            QCOMPARE(description->property("text").toString(), options[2].toMap()["description"].toString());
+        }
 
         QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
         engine.rootObjects().clear();

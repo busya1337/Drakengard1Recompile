@@ -28,6 +28,7 @@ ApplicationWindow {
     property bool initialSetupChecked: false
     property bool pathEditing: false
     property bool nameEditing: false
+    property string lastPerfOverlay: ""
     property bool suppressNextKey: false
     property bool committingInlinePath: false
     property bool bigPicture: false
@@ -42,6 +43,14 @@ ApplicationWindow {
                 return options[i].description
         }
         return ""
+    }
+    function perfOverlayIndex() {
+        const options = controller.perfOverlayOptions
+        for (let i = 0; i < options.length; ++i) {
+            if (options[i].value === controller.perfOverlay)
+                return i
+        }
+        return 0
     }
     function refreshDebugLog() { debugLogText = controller.debugLog() }
     readonly property string serif: Qt.platform.os === "windows" ? "Georgia" : "DejaVu Serif"
@@ -141,16 +150,23 @@ ApplicationWindow {
     function activateSidebar() {
         currentPage = pages[navIndex]
         focusZone = 1
-        contentIndex = 0
+        contentIndex = currentPage === "Графика" ? perfOverlayIndex() : 0
         if (currentPage === "Сохранения") controller.refreshSaves()
-        if (currentPage === "Графика") scheduleGraphicsReveal()
+        if (currentPage === "Графика") {
+            lastPerfOverlay = controller.perfOverlay
+            scheduleGraphicsReveal()
+        }
     }
     onCurrentPageChanged: {
         const pageIndex = pages.indexOf(currentPage)
         if (pageIndex >= 0) navIndex = pageIndex
         if (currentPage === "Сохранения") controller.refreshSaves()
         if (currentPage === "Debug") refreshDebugLog()
-        if (currentPage === "Графика") scheduleGraphicsReveal()
+        if (currentPage === "Графика") {
+            contentIndex = perfOverlayIndex()
+            lastPerfOverlay = controller.perfOverlay
+            scheduleGraphicsReveal()
+        }
     }
     onContentIndexChanged: {
         if (currentPage === "Графика") scheduleGraphicsReveal()
@@ -358,6 +374,7 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
+        lastPerfOverlay = controller.perfOverlay
         const size = controller.loadUiGeometry()
         width = Math.max(minimumWidth, size[0])
         height = Math.max(minimumHeight, size[1])
@@ -397,7 +414,11 @@ ApplicationWindow {
                 window.contentIndex=window.firstEnabled(controls,window.contentIndex,1)
         }
         function onGraphicsChanged() {
+            const overlayChanged = window.lastPerfOverlay !== controller.perfOverlay
+            window.lastPerfOverlay = controller.perfOverlay
             const controls = window.pageControls()
+            if (window.currentPage === "Графика" && window.focusZone === 1 && overlayChanged)
+                window.contentIndex = window.perfOverlayIndex()
             if (window.currentPage === "Графика" && controls.length &&
                     (window.contentIndex >= controls.length || !controls[window.contentIndex].enabled))
                 window.contentIndex = window.firstEnabled(controls, window.contentIndex, 1)
@@ -1079,7 +1100,7 @@ ApplicationWindow {
                                         required property var modelData
                                         required property int index
                                         objectName: "perfOverlayOption-" + index
-                                        text: modelData.label
+                                        text: (modelData.value === controller.perfOverlay ? "✓  " : "") + modelData.label
                                         Layout.fillWidth: true
                                         implicitHeight: 38
                                         enabled: !(controller.gameActive || controller.buildActive)
