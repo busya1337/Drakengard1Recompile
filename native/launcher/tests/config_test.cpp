@@ -20,6 +20,18 @@ bool writeConfig(const QString& root, const QByteArray& data) {
     QFile file(GameConfig::configPath(root));
     return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
 }
+QByteArray graphicsConfigBytes(int liveScale, const QByteArray& perfOverlay = QByteArray(),
+                               bool includePerfOverlay = true) {
+    QByteArray data = configBytes(QString());
+    data += "\n[Graphics]\n; keep graphics comment\nlive_scale=" + QByteArray::number(liveScale) + "\n";
+    if (includePerfOverlay) data += "perf_overlay=" + perfOverlay + "\n";
+    data += "unknown_graphics=preserve\n\n[Launcher]\nwindow_width=1111\nwindow_height=777\n";
+    return data;
+}
+QByteArray readConfigFile(const QString& root) {
+    QFile file(GameConfig::configPath(root));
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
 }
 
 class ConfigTest : public QObject {
@@ -99,6 +111,64 @@ private slots:
     void windowsPathFormatting() {
         QCOMPARE(GameConfig::formatPath("C:/game", "D:/disc/a.iso"), QString("D:/disc/a.iso"));
         QCOMPARE(GameConfig::formatPath("C:/game", "C:/game/data/a"), QString("data/a"));
+    }
+
+    void perfOverlayDefaultsRoundTripsAndPreservesGraphics() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        GameConfig config;
+        QString error;
+        QVERIFY2(GameConfig::read(GameConfig::configPath(dir.path()), &config, &error), qPrintable(error));
+        QCOMPARE(config.perfOverlay(), QString("simple"));
+
+        QVERIFY(writeConfig(dir.path(), graphicsConfigBytes(2, "profiler")));
+        QVERIFY2(GameConfig::read(GameConfig::configPath(dir.path()), &config, &error), qPrintable(error));
+        QCOMPARE(config.perfOverlay(), QString("profiler"));
+        QCOMPARE(config.liveScale(), 2);
+        QVERIFY(config.rawBytes().contains("; keep graphics comment"));
+        QVERIFY(config.rawBytes().contains("unknown_graphics=preserve"));
+        QVERIFY2(config.writeVerified(GameConfig::configPath(dir.path()), dir.filePath("new.iso"), &error),
+                 qPrintable(error));
+        const QByteArray saved = readConfigFile(dir.path());
+        QVERIFY(saved.contains("iso=new.iso"));
+        QVERIFY(saved.contains("perf_overlay=profiler"));
+        QVERIFY(saved.contains("live_scale=2"));
+        QVERIFY(saved.contains("; keep graphics comment"));
+        QVERIFY(saved.contains("unknown_graphics=preserve"));
+        QVERIFY(saved.contains("window_width=1111"));
+        QVERIFY(saved.contains("window_height=777"));
+    }
+
+    void missingInvalidPerfOverlayFallsBackToSimple() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        GameConfig config;
+        QString error;
+        QVERIFY(writeConfig(dir.path(), graphicsConfigBytes(2, QByteArray(), false)));
+        QVERIFY2(GameConfig::read(GameConfig::configPath(dir.path()), &config, &error), qPrintable(error));
+        QCOMPARE(config.perfOverlay(), QString("simple"));
+        QCOMPARE(config.liveScale(), 2);
+
+        for (const QByteArray& invalid : {QByteArray("turbo"), QByteArray("Simple"), QByteArray("")}) {
+            QVERIFY(writeConfig(dir.path(), graphicsConfigBytes(2, invalid, true)));
+            GameConfig loaded;
+            QVERIFY2(GameConfig::read(GameConfig::configPath(dir.path()), &loaded, &error), qPrintable(error));
+            QCOMPARE(loaded.perfOverlay(), QString("simple"));
+            QCOMPARE(loaded.liveScale(), 2);
+            QCOMPARE(loaded.bootElf(), QString("data/boot.elf"));
+            QVERIFY(loaded.rawBytes().contains("; keep graphics comment"));
+            QVERIFY(loaded.rawBytes().contains("unknown_graphics=preserve"));
+            QVERIFY2(loaded.writeVerified(GameConfig::configPath(dir.path()), dir.filePath("verified.iso"), &error),
+                     qPrintable(error));
+            const QByteArray saved = readConfigFile(dir.path());
+            QVERIFY(saved.contains("iso=verified.iso"));
+            QVERIFY(saved.contains("perf_overlay=simple"));
+            QVERIFY(saved.contains("live_scale=2"));
+            QVERIFY(saved.contains("; keep graphics comment"));
+            QVERIFY(saved.contains("unknown_graphics=preserve"));
+            QVERIFY(saved.contains("window_width=1111"));
+            QVERIFY(saved.contains("window_height=777"));
+        }
     }
 };
 

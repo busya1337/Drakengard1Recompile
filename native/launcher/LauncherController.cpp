@@ -590,6 +590,25 @@ QVariantList LauncherController::controlBindings() const {
     }
     return rows;
 }
+QVariantList LauncherController::perfOverlayOptions() const {
+    const struct Option { const char* value; const char* label; const char* description; } options[] = {
+        {"off", "Выкл", "Без оверлея"},
+        {"simple", "Простой — FPS и время кадра", "Компактный FPS и время кадра"},
+        {"detailed", "Подробный — тайминги UI/графика/график", "Подробные тайминги UI/графика и график"},
+        {"profiler", "Профайлер — CPU/GPU/native/latch",
+         "Расширенная разбивка фаз; включает дорогие счётчики и добавляет накладные расходы"},
+    };
+    const QString current = perfOverlay();
+    QVariantList rows;
+    for (const auto& option : options) {
+        const QString value = QString::fromUtf8(option.value);
+        rows.push_back(QVariantMap{
+            {"value", value}, {"label", QString::fromUtf8(option.label)},
+            {"description", QString::fromUtf8(option.description)}, {"current", current == value}
+        });
+    }
+    return rows;
+}
 QVariantList LauncherController::controlAxes() const {
     QVariantList rows;
     static const QStringList labels{"Левый стик X", "Левый стик Y", "Правый стик X", "Правый стик Y"};
@@ -827,6 +846,50 @@ bool LauncherController::setMouseSettings(double sensitivity, bool invertX, bool
     configOriginalBytes = config.rawBytes();
     mouseErrorText.clear();
     emit mouseChanged();
+    return true;
+}
+bool LauncherController::setPerfOverlay(const QString& level) {
+    if (gameActive() || buildActive() || !validConfig) {
+        graphicsErrorText = gameActive() ? "Настройки графики нельзя менять во время игры."
+            : buildActive() ? "Настройки графики нельзя менять во время сборки."
+            : "Настройки графики недоступны: config/Drakengard.ini не прочитан.";
+        emit graphicsChanged();
+        return false;
+    }
+    const std::string value = level.toStdString();
+    if (!drakengard::config::validPerfOverlay(value)) {
+        graphicsErrorText = "Недопустимый уровень оверлея производительности.";
+        emit graphicsChanged();
+        return false;
+    }
+    if (config.perfOverlay() == level) {
+        graphicsErrorText.clear();
+        emit graphicsChanged();
+        return true;
+    }
+    QString error;
+    if (!updateConfigFile(dir, &configOriginalBytes, [=](auto& cfg) {
+            cfg.perfOverlay = value;
+            return true;
+        }, &error)) {
+        graphicsErrorText = "Не удалось сохранить уровень оверлея производительности: " + error;
+        emit graphicsChanged();
+        return false;
+    }
+    QString readError;
+    if (!GameConfig::read(configFile, &config, &readError)) {
+        graphicsErrorText = "Настройки сохранены, но не удалось перечитать config/Drakengard.ini: " + readError;
+        emit graphicsChanged();
+        return false;
+    }
+    configOriginalBytes = config.rawBytes();
+    if (config.perfOverlay() != level) {
+        graphicsErrorText = "Настройки сохранены, но config/Drakengard.ini содержит другое значение оверлея: " + config.perfOverlay();
+        emit graphicsChanged();
+        return false;
+    }
+    graphicsErrorText.clear();
+    emit graphicsChanged();
     return true;
 }
 bool LauncherController::setTestMenuEnabled(bool enabled) {

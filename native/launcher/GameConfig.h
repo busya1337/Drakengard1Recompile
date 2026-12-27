@@ -15,6 +15,7 @@ public:
     int volume() const { return value.volume; }
     int lastVolume() const { return value.lastVolume; }
     int liveScale() const { return value.liveScale; }
+    QString perfOverlay() const { return QString::fromStdString(value.perfOverlay); }
     int windowWidth() const { return value.windowWidth; }
     int windowHeight() const { return value.windowHeight; }
     double mouseSensitivity() const { return value.mouse.sensitivity; }
