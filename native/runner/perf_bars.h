@@ -54,7 +54,7 @@ inline PerfBarScales perfBarScales(const PerfOverlaySnapshot& s) {
     auto framePhase = [&](double v) { m.framePhaseMilliseconds = std::max(m.framePhaseMilliseconds, perfBarDisplayedValue(v, 2)); };
     for (std::size_t i = 0; i < s.cpuSelfMsPerFrame.size(); ++i) {
         ms(s.cpuSelfMsPerFrame[i]); ms(s.cpuInclMsPerFrame[i]);
-        m.count = std::max(m.count, perfBarDisplayedValue(double(s.cpuCallsPerFrame[i]), 0));
+        m.count = std::max(m.count, perfBarDisplayedValue(s.cpuCallsPerFrame[i], 2));
     }
     for (double v : s.nativeMsPerFrame) ms(v);
     for (double v : s.latchMsPerFrame) ms(v);

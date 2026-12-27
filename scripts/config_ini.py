@@ -5,6 +5,7 @@ import math
 
 _SECTION = re.compile(r"^\s*\[([^\[\]\r\n]+)\]\s*$")
 _KEY = re.compile(r"^\s*([^=:#\s][^=:]*?)\s*=\s*(.*?)\s*$")
+PERF_OVERLAY_VALUES = ("off", "simple", "detailed", "profiler")
 
 
 class Ini:
@@ -125,7 +126,7 @@ class Ini:
                                           or not low <= int(value) <= high):
                     raise ValueError(f"invalid {section}/{key}")
         perf_overlay = self.get("Graphics", "perf_overlay")
-        if perf_overlay is not None and perf_overlay not in ("off", "simple", "detailed", "profiler"):
+        if perf_overlay is not None and perf_overlay not in PERF_OVERLAY_VALUES:
             raise ValueError("invalid Graphics/perf_overlay")
         for key, low, high in (("sensitivity", 0.0001, 1.0), ("center_rate", 0.0, 1.0)):
             value = self.get("Mouse", key)
@@ -176,6 +177,12 @@ class Ini:
 
     def text(self):
         return "\n".join(self.lines) + "\n"
+
+
+def normalize_perf_overlay(ini):
+    if ini.get("Graphics", "perf_overlay") not in PERF_OVERLAY_VALUES:
+        ini.set("Graphics", "perf_overlay", "simple")
+    return ini
 
 
 def migrate_legacy(ini, root):

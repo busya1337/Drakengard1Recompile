@@ -3,7 +3,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from config_ini import Ini
+from config_ini import Ini, normalize_perf_overlay
 from config_ini import migrate_legacy
 import tempfile
 
@@ -26,6 +26,20 @@ class IniDuplicateSectionTests(unittest.TestCase):
                 candidate.validate()
         old = TEMPLATE.replace("perf_overlay=simple\n", "")
         Ini(old).validate()
+
+    def test_perf_overlay_normalization(self):
+        for value in ("off", "simple", "detailed", "profiler"):
+            ini = Ini("[Graphics]\n; keep me\nlive_scale=2\nperf_overlay=" + value + "\n")
+            normalize_perf_overlay(ini)
+            self.assertEqual(ini.get("Graphics", "perf_overlay"), value)
+            self.assertIn("; keep me", ini.text())
+        for value in (None, "turbo"):
+            ini = Ini("[Graphics]\n; keep me\nlive_scale=2\n" +
+                      ("" if value is None else f"perf_overlay={value}\n"))
+            normalize_perf_overlay(ini)
+            self.assertEqual(ini.get("Graphics", "perf_overlay"), "simple")
+            self.assertEqual(ini.get("Graphics", "live_scale"), "2")
+            self.assertIn("; keep me", ini.text())
 
     def test_active_slot_validation(self):
         Ini(TEMPLATE).validate()

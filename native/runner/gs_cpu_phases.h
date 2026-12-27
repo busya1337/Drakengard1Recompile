@@ -108,8 +108,10 @@ inline void gsCpuPhaseMaybeReport(uint64_t now) {
     static std::mutex reportMutex;
     static uint64_t windowStart{};
     static GsCpuPhaseSnapshot previous{};
+    const uint64_t dueBeforeLock=gsCpuNextReport.load(std::memory_order_relaxed);
+    if(dueBeforeLock!=0&&now<dueBeforeLock)return;
     std::lock_guard lock(reportMutex);
-    uint64_t due = gsCpuNextReport.load();
+    uint64_t due = gsCpuNextReport.load(std::memory_order_relaxed);
     if (due == 0) {
         windowStart = now;
         previous = {};

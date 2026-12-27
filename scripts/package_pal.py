@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 from intake import ROOT, fingerprint
-from config_ini import Ini, migrate_legacy
+from config_ini import Ini, migrate_legacy, normalize_perf_overlay
 
 
 def _check_destination(path):
@@ -123,6 +123,7 @@ def main():
             ini.merge_sections(Ini.read(ini_path), exclude={"Config", "Firmware"})
         else:
             migrate_legacy(ini, out)
+        normalize_perf_overlay(ini)
         ini.validate()
         atomic_write(ini_path, ini.text().encode("utf-8"))
         for stale in legacy:

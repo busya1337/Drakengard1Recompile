@@ -13,6 +13,9 @@
 #include <iostream>
 
 namespace drakengard {
+enum class ControlKey;
+ControlKey hostControlKeyFromRaylibKey(int key);
+bool hostControlKeyBound(ControlKey key);
 inline PerfOverlayMetrics perfMetrics;
 inline PerfOverlayLevel perfSeenLevel = perfOverlayLevel.load(std::memory_order_relaxed);
 inline uint64_t perfNow() { return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -31,7 +34,7 @@ inline PerfOverlayInstrumentation perfOverlaySample() {
     const auto native=NativePhaseSnapshot{};out.nativeMs={native.iop/1e6,native.vif1/1e6,native.vu1/1e6,native.xgkick/1e6,native.latch/1e6};
     const auto latch=gsLatchSnapshot();for(std::size_t i=0;i<latch.size();++i)out.latchMs[i]=latch[i]/1e6;
     const auto gpu=perfGpuSnapshot();out.gpu={gpu.queryTotalNs,gpu.queryCount,gpu.queryMaxNs,gpu.submits,gpu.drawCommands,gpu.dispatchBarriers,
-        gpu.uploadBytes,gpu.readbackBytes,gpu.uploadCalls,gpu.readbackCalls,gpu.submitCpuNs};
+        gpu.uploadBytes,gpu.readbackBytes,gpu.uploadCalls,gpu.readbackCalls,gpu.submitCpuNs,gpu.queryDrops};
     out.gpuAvailable=useGpuRaster();return out;
 }
 inline void perfOverlayObservePresented(std::optional<uint64_t> tick) {
@@ -44,7 +47,7 @@ inline void perfText(const char* fmt,double a,double b=0,double c=0,double d=0){
 }
 inline void perfOverlayDraw() {
     auto level=perfOverlayLevel.load(std::memory_order_relaxed);
-    if(IsKeyPressed(KEY_F9)){level=cyclePerfOverlayLevel();perfMetrics.setLevel(static_cast<int>(level));perfSeenLevel=level;
+    if(IsKeyPressed(KEY_F9)&&!hostControlKeyBound(hostControlKeyFromRaylibKey(KEY_F9))){level=cyclePerfOverlayLevel();perfMetrics.setLevel(static_cast<int>(level));perfSeenLevel=level;
         std::cerr<<"[perf-overlay] level="<<perfOverlayLevelName(level)<<'\n';}
     if(level==PerfOverlayLevel::Off)return;
     const auto&s=perfMetrics.snapshot();
@@ -62,10 +65,11 @@ inline void perfOverlayDraw() {
         if(!s.warmed)std::snprintf(line,sizeof(line),"GS FPS: --  UI frame: -- ms  [F9]");
         DrawText(line,x+10,y+10,18,WHITE);return;
     }
-    const int panelWidth=std::max(0,(w-30)/2), rightX=x+15+panelWidth;
-    const int trackWidth=std::max(0,std::min(76,panelWidth/5-4));
+    const bool profiler=level==PerfOverlayLevel::Profiler;
+    const int panelWidth=profiler?std::max(0,(w-30)/2):0, rightX=profiler?x+15+panelWidth:0;
+    const int trackWidth=profiler?std::max(0,std::min(76,panelWidth/5-4)):0;
     constexpr int cellPadding=12;
-    const auto scales=perfBarScales(s);
+    const auto scales=profiler?perfBarScales(s):PerfBarScales{};
     if(level==PerfOverlayLevel::Profiler){
         auto summary=[&](const char* label,double value,int decimals,PerfBarKind kind,double scale,int bx,int by,int cw){
             char text[48];DrawText(label,bx,by,12,Color{205,210,220,255});
@@ -74,8 +78,8 @@ inline void perfOverlayDraw() {
             const int vw=MeasureText(text,12);DrawText(text,bx+cw-cellPadding-vw,by,12,WHITE);
             const int tw=std::min(trackWidth,std::max(0,cw-cellPadding));
             const auto c=perfBarColor(kind);const int bw=perfBarWidth(s.warmed?perfBarDisplayedValue(value,decimals):0,scale,tw);
-            const int tx=bx+cw-cellPadding-tw;DrawRectangle(tx,by+14,tw,3,Color{28,32,38,220});
-            if(bw>0)DrawRectangle(tx,by+14,bw,3,Color{c.r,c.g,c.b,255});
+            const int tx=bx+cw-cellPadding-tw;
+            if(bw>0)DrawRectangle(tx,by+14,bw,5,Color{c.r,c.g,c.b,255});
         };
         const int cw=(w-20)/4;
         const char* labels[]={"GS FPS","UI FPS","frame avg ms","frame max ms"};
@@ -99,25 +103,27 @@ inline void perfOverlayDraw() {
     }
     if(level==PerfOverlayLevel::Detailed){
         if(w<=20||h<=58)return;
-        auto graph=perfMetrics.graphValues();const int gy=y+58,gh=80,gw=w-20;
+        const auto graphSize=perfMetrics.graphSize();const int gy=y+58,gh=80,gw=w-20;
         DrawLine(x+10,gy+gh-int(20.0*gh/50),x+10+gw,gy+gh-int(20.0*gh/50),Color{220,170,70,180});
         DrawLine(x+10,gy+gh-int(33.3*gh/50),x+10+gw,gy+gh-int(33.3*gh/50),Color{220,90,70,180});
-        for(std::size_t i=1;i<graph.size();++i){int xx=x+10+int((i-1)*gw/std::max<std::size_t>(1,graph.size()-1));
-            int nx=x+10+int(i*gw/std::max<std::size_t>(1,graph.size()-1));
-            DrawLine(xx,gy+gh-int(std::min(50.0,graph[i-1])*gh/50),nx,gy+gh-int(std::min(50.0,graph[i])*gh/50),
-                graph[i]>33.3?RED:graph[i]>20?GOLD:GREEN);}
+        for(std::size_t i=1;i<graphSize;++i){const double prev=perfMetrics.graphAt(i-1),value=perfMetrics.graphAt(i);
+            int xx=x+10+int((i-1)*gw/std::max<std::size_t>(1,graphSize-1));
+            int nx=x+10+int(i*gw/std::max<std::size_t>(1,graphSize-1));
+            DrawLine(xx,gy+gh-int(std::min(50.0,prev)*gh/50),nx,gy+gh-int(std::min(50.0,value)*gh/50),
+                value>33.3?RED:value>20?GOLD:GREEN);}
         return;
     }
     const int graphY=y+50, graphH=52, graphW=w-20;
     if(w>20&&h>graphY-y+graphH){
         DrawLine(x+10,graphY+graphH-int(20.0*graphH/50),x+10+graphW,graphY+graphH-int(20.0*graphH/50),Color{220,170,70,180});
         DrawLine(x+10,graphY+graphH-int(33.3*graphH/50),x+10+graphW,graphY+graphH-int(33.3*graphH/50),Color{220,90,70,180});
-        auto graph=perfMetrics.graphValues();
-        for(std::size_t i=1;i<graph.size();++i){
-            const int xx=x+10+int((i-1)*graphW/std::max<std::size_t>(1,graph.size()-1));
-            const int nx=x+10+int(i*graphW/std::max<std::size_t>(1,graph.size()-1));
-            DrawLine(xx,graphY+graphH-int(std::min(50.0,graph[i-1])*graphH/50),
-                nx,graphY+graphH-int(std::min(50.0,graph[i])*graphH/50),graph[i]>33.3?RED:graph[i]>20?GOLD:GREEN);
+        const auto graphSize=perfMetrics.graphSize();
+        for(std::size_t i=1;i<graphSize;++i){
+            const double prev=perfMetrics.graphAt(i-1),value=perfMetrics.graphAt(i);
+            const int xx=x+10+int((i-1)*graphW/std::max<std::size_t>(1,graphSize-1));
+            const int nx=x+10+int(i*graphW/std::max<std::size_t>(1,graphSize-1));
+            DrawLine(xx,graphY+graphH-int(std::min(50.0,prev)*graphH/50),
+                nx,graphY+graphH-int(std::min(50.0,value)*graphH/50),value>33.3?RED:value>20?GOLD:GREEN);
         }
     }
     int left=y+112,right=y+112;
@@ -125,8 +131,7 @@ inline void perfOverlayDraw() {
     auto bar=[&](int bx,int by,double value,int decimals,PerfBarKind kind,PerfBarUnit unit){
         const int shown=perfBarWidth(perfBarDisplayedValue(value,decimals),perfBarScale(scales,unit),trackWidth);
         const auto c=perfBarColor(kind);
-        DrawRectangle(bx,by,trackWidth,3,Color{28,32,38,220});
-        if(shown>0)DrawRectangle(bx,by,shown,3,Color{c.r,c.g,c.b,255});
+        if(shown>0)DrawRectangle(bx,by,shown,6,Color{c.r,c.g,c.b,255});
     };
     auto cell=[&](const char* label,double value,int decimals,PerfBarKind kind,PerfBarUnit unit,int bx,int by,int cellWidth){
         char valueText[48];std::snprintf(valueText,sizeof(valueText),"%.*f",decimals,perfBarDisplayedValue(value,decimals));
@@ -137,10 +142,11 @@ inline void perfOverlayDraw() {
         const int shown=perfBarWidth(perfBarDisplayedValue(value,decimals),perfBarScale(scales,unit),tw);
         const auto c=perfBarColor(kind);
         const int tx=bx+cellWidth-cellPadding-tw;
-        DrawRectangle(tx,by+14,tw,3,Color{28,32,38,220});
-        if(shown>0)DrawRectangle(tx,by+14,shown,3,Color{c.r,c.g,c.b,255});
+        if(shown>0)DrawRectangle(tx,by+14,shown,6,Color{c.r,c.g,c.b,255});
     };
-    if(!s.profilerWarmed)textAt("CPU / native / GPU profiler warming up",x+10,left);
+    if(!s.profilerWarmed) {
+        textAt("CPU / native / GPU profiler warming up",x+10,left);
+    }
     else if(!s.perFrameAvailable){
         textAt("Per-GS-frame metrics unavailable: no GS updates",x+10,left);
         if(!s.gpuAvailable)textAt("GPU: n/a (CPU renderer)",x+w/2,right);
@@ -150,6 +156,10 @@ inline void perfOverlayDraw() {
             cell("max(all)",s.gpuMaxQueryMs,2,PerfBarKind::GpuQuery,PerfBarUnit::Milliseconds,rightX+queryCell,right,queryCell);
             right+=20;
         }else{
+            if(s.gpuQueryIncomplete) {
+                std::snprintf(line,sizeof(line),"GPU query incomplete: %llu dropped",static_cast<unsigned long long>(s.gpuQueriesDropped));
+                DrawText(line,rightX,right,12,WHITE);right+=15;
+            }
             DrawText("GPU query avg n/a",rightX,right,12,WHITE);
             const int queryCell=panelWidth/2;
             cell("max(all)",s.gpuMaxQueryMs,2,PerfBarKind::GpuQuery,PerfBarUnit::Milliseconds,rightX+queryCell,right,queryCell);
@@ -162,17 +172,17 @@ inline void perfOverlayDraw() {
         cell("Readback calls/s",s.readbackCallsPerSecond,1,PerfBarKind::Readback,PerfBarUnit::CallsPerSecond,rightX+halfPanel,right,halfPanel);
     }
     else {
-        const int cpuLabel=x+10, cpuCell=std::max(trackWidth,std::min(68,std::max(1,(panelWidth-100)/3)));
+        const int cpuLabel=x+10, cpuCell=trackWidth+cellPadding;
         const int colPitch=cpuCell+5, col0=x+10+panelWidth-(3*cpuCell+10);
-        DrawText("CPU ms/GS frame",cpuLabel,left,12,WHITE);
+        DrawText("CPU ms/GS",cpuLabel,left,11,WHITE);
         DrawText("self",col0,left,12,WHITE);DrawText("inclusive",col0+colPitch,left,12,WHITE);
         DrawText("calls",col0+2*colPitch,left,12,WHITE);
         left+=20;
-        for(unsigned i=0;i<gsCpuPhaseCount&&left<y+h-8;++i)if(s.cpuCallsPerFrame[i]||s.cpuSelfMsPerFrame[i]>0.001){
+        for(unsigned i=0;i<gsCpuPhaseCount&&left<y+h-8;++i)if(s.cpuCallsPerFrame[i]>0||s.cpuSelfMsPerFrame[i]>0.001||s.cpuInclMsPerFrame[i]>0.001){
             DrawText(gsCpuPhaseNames[i],cpuLabel,left,12,WHITE);
             cell("",s.cpuSelfMsPerFrame[i],2,PerfBarKind::CpuSelf,PerfBarUnit::Milliseconds,col0,left,cpuCell);
             cell("",s.cpuInclMsPerFrame[i],2,PerfBarKind::CpuInclusive,PerfBarUnit::Milliseconds,col0+colPitch,left,cpuCell);
-            cell("",double(s.cpuCallsPerFrame[i]),0,PerfBarKind::CpuCalls,PerfBarUnit::Count,col0+2*colPitch,left,cpuCell);
+            cell("",s.cpuCallsPerFrame[i],2,PerfBarKind::CpuCalls,PerfBarUnit::Count,col0+2*colPitch,left,cpuCell);
             left+=20;
         }
         DrawText("Native ms/frame",rightX,right,12,WHITE);right+=17;
@@ -195,9 +205,13 @@ inline void perfOverlayDraw() {
         }
         if(!s.gpuAvailable)textAt("GPU: n/a (CPU renderer)",rightX,right);
         else if(!s.gpuQueryAvailable){
-            textAt("GPU query warming",rightX,right);
+            if(s.gpuQueryIncomplete) {
+                std::snprintf(line,sizeof(line),"GPU query incomplete: %llu dropped",static_cast<unsigned long long>(s.gpuQueriesDropped));
+                textAt(line,rightX,right);
+            } else textAt("GPU query warming",rightX,right);
             std::snprintf(line,sizeof(line),"max(all) %.2f ms",s.gpuMaxQueryMs);textAt(line,rightX,right);
-            bar(rightX,right-4,s.gpuMaxQueryMs,2,PerfBarKind::GpuQuery,PerfBarUnit::Milliseconds);
+            bar(rightX,right-1,s.gpuMaxQueryMs,2,PerfBarKind::GpuQuery,PerfBarUnit::Milliseconds);
+            right+=6;
         } else {
             DrawText("GPU query ms",rightX,right,12,WHITE);right+=16;
             const int queryCell=panelWidth/3;
@@ -205,13 +219,16 @@ inline void perfOverlayDraw() {
             cell("max(all)",s.gpuMaxQueryMs,2,PerfBarKind::GpuQuery,PerfBarUnit::Milliseconds,rightX+queryCell,right,queryCell);
             cell("frame",s.gpuMsPerFrame,2,PerfBarKind::GpuQuery,PerfBarUnit::Milliseconds,rightX+2*queryCell,right,queryCell);
             right+=22;
-            DrawText("GPU counters / frame",rightX,right,12,WHITE);right+=16;
-            cell("submits",s.gpuSubmitsPerFrame,1,PerfBarKind::GpuSubmits,PerfBarUnit::Count,rightX,right,queryCell);
-            cell("draws",s.gpuDrawsPerFrame,1,PerfBarKind::GpuDraws,PerfBarUnit::Count,rightX+queryCell,right,queryCell);
-            cell("barriers",s.gpuBarriersPerFrame,1,PerfBarKind::GpuBarriers,PerfBarUnit::Count,rightX+2*queryCell,right,queryCell);
-            right+=22;
-            cell("Submit CPU ms/frame",s.submitCpuMsPerFrame,2,PerfBarKind::SubmitCpu,PerfBarUnit::Milliseconds,rightX,right,panelWidth);right+=20;
-            const int halfPanel=panelWidth/2;
+        }
+        if(s.gpuAvailable) {
+            const int queryCell=panelWidth/3,halfPanel=panelWidth/2;
+            if(s.perFrameAvailable) {
+                DrawText("GPU counters / frame",rightX,right,12,WHITE);right+=16;
+                cell("submits",s.gpuSubmitsPerFrame,1,PerfBarKind::GpuSubmits,PerfBarUnit::Count,rightX,right,queryCell);
+                cell("draws",s.gpuDrawsPerFrame,1,PerfBarKind::GpuDraws,PerfBarUnit::Count,rightX+queryCell,right,queryCell);
+                cell("barriers",s.gpuBarriersPerFrame,1,PerfBarKind::GpuBarriers,PerfBarUnit::Count,rightX+2*queryCell,right,queryCell);right+=22;
+                cell("Submit CPU ms/frame",s.submitCpuMsPerFrame,2,PerfBarKind::SubmitCpu,PerfBarUnit::Milliseconds,rightX,right,panelWidth);right+=20;
+            }
             cell("Upload MB/s",s.uploadMBps,2,PerfBarKind::Upload,PerfBarUnit::MegabytesPerSecond,rightX,right,halfPanel);
             cell("Readback MB/s",s.readbackMBps,2,PerfBarKind::Readback,PerfBarUnit::MegabytesPerSecond,rightX+halfPanel,right,halfPanel);right+=20;
             cell("Upload calls/s",s.uploadCallsPerSecond,1,PerfBarKind::Upload,PerfBarUnit::CallsPerSecond,rightX,right,halfPanel);

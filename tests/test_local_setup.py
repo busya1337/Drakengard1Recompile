@@ -324,6 +324,27 @@ runner.write_bytes(b'runner'); runner.chmod(0o755)
         self.assertIn("[Unknown]\nx=y", result)
         self.assertNotIn("old.iso", result)
 
+    def test_activation_normalizes_missing_or_invalid_inherited_perf_overlay(self):
+        for inherited in ("", "perf_overlay=turbo\n", "perf_overlay=profiler\n"):
+            with self.subTest(inherited=inherited):
+                staging = self.base / ("staging-" + str(len(inherited)))
+                (staging / "config").mkdir(parents=True, exist_ok=True)
+                (staging / "config/Drakengard.ini").write_text(
+                    (ROOT / "config/Drakengard.ini").read_text(encoding="utf-8"),
+                    encoding="utf-8")
+                old_ini = self.install / "config/Drakengard.ini"
+                old_ini.parent.mkdir(parents=True, exist_ok=True)
+                old_ini.write_text("[Graphics]\n; keep\nlive_scale=2\n" + inherited,
+                                   encoding="utf-8")
+                state = self.base / ("state-" + str(len(inherited)) + ".json")
+                state.write_text('{"complete":false}', encoding="utf-8")
+                local_setup._activate(staging, self.install, state)
+                ini = Ini.read(self.install / "config/Drakengard.ini")
+                expected = "profiler" if inherited == "perf_overlay=profiler\n" else "simple"
+                self.assertEqual(ini.get("Graphics", "perf_overlay"), expected)
+                self.assertEqual(ini.get("Graphics", "live_scale"), "2")
+                self.assertIn("; keep", ini.text())
+
     def test_legacy_volume_migrates_without_launcher_ini(self):
         staging = self.base / "staging"
         (staging / "config").mkdir(parents=True)

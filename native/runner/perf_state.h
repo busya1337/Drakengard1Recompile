@@ -2,6 +2,7 @@
 
 #include "../config/PerfOverlayConfig.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <string_view>
@@ -68,50 +69,60 @@ inline PerfOverlayLevel cyclePerfOverlayLevel() noexcept {
 
 struct PerfGpuSnapshot {
     uint64_t queryTotalNs{}, queryCount{}, queryMaxNs{}, submits{}, drawCommands{},
-        dispatchBarriers{}, uploadBytes{}, readbackBytes{}, uploadCalls{}, readbackCalls{}, submitCpuNs{};
+        dispatchBarriers{}, uploadBytes{}, readbackBytes{}, uploadCalls{}, readbackCalls{}, submitCpuNs{}, queryDrops{};
 };
 
 namespace perf_detail {
 struct PerfGpuCounters {
-    std::atomic<uint64_t> queryTotalNs{}, queryCount{}, queryMaxNs{}, submits{}, drawCommands{},
-        dispatchBarriers{}, uploadBytes{}, readbackBytes{}, uploadCalls{}, readbackCalls{}, submitCpuNs{};
+    std::atomic_flag lock = ATOMIC_FLAG_INIT;
+    uint64_t queryTotalNs{}, queryCount{}, queryMaxNs{}, submits{}, drawCommands{},
+        dispatchBarriers{}, uploadBytes{}, readbackBytes{}, uploadCalls{}, readbackCalls{}, submitCpuNs{}, queryDrops{};
 };
 inline PerfGpuCounters gpuCounters;
+struct PerfGpuLock {
+    PerfGpuCounters& counters;
+    explicit PerfGpuLock(PerfGpuCounters& c) noexcept : counters(c) {
+        while (counters.lock.test_and_set(std::memory_order_acquire)) {}
+    }
+    ~PerfGpuLock() { counters.lock.clear(std::memory_order_release); }
+};
 }
 
 inline PerfGpuSnapshot perfGpuSnapshot() noexcept {
-    const auto& c = perf_detail::gpuCounters;
+    auto& c = perf_detail::gpuCounters;
+    perf_detail::PerfGpuLock lock(c);
     return {
-        c.queryTotalNs.load(std::memory_order_relaxed), c.queryCount.load(std::memory_order_relaxed),
-        c.queryMaxNs.load(std::memory_order_relaxed), c.submits.load(std::memory_order_relaxed),
-        c.drawCommands.load(std::memory_order_relaxed), c.dispatchBarriers.load(std::memory_order_relaxed),
-        c.uploadBytes.load(std::memory_order_relaxed), c.readbackBytes.load(std::memory_order_relaxed),
-        c.uploadCalls.load(std::memory_order_relaxed), c.readbackCalls.load(std::memory_order_relaxed),
-        c.submitCpuNs.load(std::memory_order_relaxed)
+        c.queryTotalNs, c.queryCount, c.queryMaxNs, c.submits, c.drawCommands, c.dispatchBarriers,
+        c.uploadBytes, c.readbackBytes, c.uploadCalls, c.readbackCalls, c.submitCpuNs, c.queryDrops
     };
 }
 
 inline void perfGpuRecordQuery(uint64_t ns) noexcept {
     auto& c = perf_detail::gpuCounters;
-    c.queryTotalNs.fetch_add(ns, std::memory_order_relaxed);
-    c.queryCount.fetch_add(1, std::memory_order_relaxed);
-    uint64_t max = c.queryMaxNs.load(std::memory_order_relaxed);
-    while (max < ns && !c.queryMaxNs.compare_exchange_weak(max, ns, std::memory_order_relaxed)) {}
+    perf_detail::PerfGpuLock lock(c);
+    c.queryTotalNs += ns;
+    ++c.queryCount;
+    c.queryMaxNs = std::max(c.queryMaxNs, ns);
 }
 inline void perfGpuRecordSubmit(uint64_t cpuNs, uint64_t draws, uint64_t barriers) noexcept {
     auto& c = perf_detail::gpuCounters;
-    c.submits.fetch_add(1, std::memory_order_relaxed);
-    c.drawCommands.fetch_add(draws, std::memory_order_relaxed);
-    c.dispatchBarriers.fetch_add(barriers, std::memory_order_relaxed);
-    c.submitCpuNs.fetch_add(cpuNs, std::memory_order_relaxed);
+    perf_detail::PerfGpuLock lock(c);
+    ++c.submits; c.drawCommands += draws; c.dispatchBarriers += barriers; c.submitCpuNs += cpuNs;
 }
 inline void perfGpuRecordUpload(uint64_t bytes) noexcept {
-    perf_detail::gpuCounters.uploadBytes.fetch_add(bytes, std::memory_order_relaxed);
-    perf_detail::gpuCounters.uploadCalls.fetch_add(1, std::memory_order_relaxed);
+    auto& c = perf_detail::gpuCounters;
+    perf_detail::PerfGpuLock lock(c);
+    c.uploadBytes += bytes; ++c.uploadCalls;
 }
 inline void perfGpuRecordReadback(uint64_t bytes) noexcept {
-    perf_detail::gpuCounters.readbackBytes.fetch_add(bytes, std::memory_order_relaxed);
-    perf_detail::gpuCounters.readbackCalls.fetch_add(1, std::memory_order_relaxed);
+    auto& c = perf_detail::gpuCounters;
+    perf_detail::PerfGpuLock lock(c);
+    c.readbackBytes += bytes; ++c.readbackCalls;
+}
+inline void perfGpuRecordQueryDrop() noexcept {
+    auto& c = perf_detail::gpuCounters;
+    perf_detail::PerfGpuLock lock(c);
+    ++c.queryDrops;
 }
 
 } // namespace drakengard

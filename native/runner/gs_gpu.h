@@ -837,7 +837,7 @@ template<class Signature> auto load(const char* name) {
                 timeQueryCapture[timeRingNext]=perfGpuTimingRequested().load(std::memory_order_relaxed);
                 timeQuery.endQuery=end;
                 timeQuery.active=true;
-            }
+            } else if(perfGpuTimingRequested().load(std::memory_order_relaxed)) perfGpuRecordQueryDrop();
         }
         static uint64_t submitCount{};
         const bool periodicErrorCheck=++submitCount%128==0;

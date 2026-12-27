@@ -59,6 +59,38 @@ def split(b, base, end, off, extra):
     return list(zip(s, s[1:]))
 
 
+def probe_function_ids(text):
+    ids = set()
+    for pattern in re.findall(r"(?<![A-Za-z0-9_])fn_00([0-9A-Fa-f|()]+)_", text):
+        expanded = [""]
+        valid = True
+        i = 0
+        while i < len(pattern):
+            if pattern[i] == "(":
+                end = pattern.find(")", i + 1)
+                if end < 0:
+                    valid = False
+                    break
+                alternatives = pattern[i + 1 : end].split("|")
+                if not all(re.fullmatch(r"[0-9A-Fa-f]+", item) for item in alternatives):
+                    valid = False
+                    break
+                expanded = [prefix + item for prefix in expanded for item in alternatives]
+                i = end + 1
+            elif pattern[i] in "0123456789abcdefABCDEF":
+                j = i
+                while j < len(pattern) and pattern[j] in "0123456789abcdefABCDEF":
+                    j += 1
+                expanded = [prefix + pattern[i:j] for prefix in expanded]
+                i = j
+            else:
+                valid = False
+                break
+        if valid:
+            ids.update(int(item, 16) for item in expanded)
+    return ids
+
+
 def main():
     os.chdir(P(__file__).resolve().parents[1])
     k = P("work/kernel-image-002/kernel.elf")
@@ -95,8 +127,7 @@ def main():
     img.write_bytes(b)
     extra = {0x120008, 0x2408DC}
     for f in P("native/runner/cmake").glob("*probe.cmake"):
-        for m in re.findall(r"fn_00([0-9A-F|()]+)_", f.read_text()):
-            extra.update(int(x, 16) for x in m.strip("()").split("|"))
+        extra.update(probe_function_ids(f.read_text()))
     rows = []
     for i in range(struct.unpack_from("<H", b, 48)[0]):
         _, kind, flags, a, off, size = struct.unpack_from(

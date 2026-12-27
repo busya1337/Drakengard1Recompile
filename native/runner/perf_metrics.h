@@ -15,16 +15,16 @@ struct PerfOverlayInstrumentation {
     std::array<double, LatchCount> latchMs{};
     struct Gpu {
         uint64_t queryTotalNs{}, queryCount{}, queryMaxNs{}, submits{}, draws{}, barriers{},
-            uploadBytes{}, readbackBytes{}, uploadCalls{}, readbackCalls{}, submitCpuNs{};
+            uploadBytes{}, readbackBytes{}, uploadCalls{}, readbackCalls{}, submitCpuNs{}, queryDrops{};
     } gpu;
     bool gpuAvailable{};
 };
 struct PerfOverlaySnapshot {
-    bool warmed{}, profilerWarmed{}, perFrameAvailable{}, gpuAvailable{}, gpuQueryAvailable{};
+    bool warmed{}, profilerWarmed{}, perFrameAvailable{}, gpuAvailable{}, gpuQueryAvailable{}, gpuQueryIncomplete{};
     double windowSeconds{}, gsFps{}, uiFps{}, frameAvgMs{}, frameMaxMs{}, uploadMs{}, drawMs{}, presentMs{}, otherMs{};
-    uint64_t uiFrames{}, gsUpdates{};
+    uint64_t uiFrames{}, gsUpdates{}, gpuQueriesDropped{};
     std::array<double,17> cpuSelfMsPerFrame{}, cpuInclMsPerFrame{};
-    std::array<uint64_t,17> cpuCallsPerFrame{};
+    std::array<double,17> cpuCallsPerFrame{};
     std::array<double,5> nativeMsPerFrame{};
     std::array<double,13> latchMsPerFrame{};
     double gpuAvgQueryMs{}, gpuMaxQueryMs{}, gpuMsPerFrame{}, gpuSubmitsPerFrame{}, gpuDrawsPerFrame{}, gpuBarriersPerFrame{};
@@ -71,6 +71,12 @@ public:
         for(std::size_t i=0;i<n;++i) out.push_back(graph[(start+i)%GraphCapacity]);
         return out;
     }
+    std::size_t graphSize() const { return std::min(graphCount, GraphCapacity); }
+    double graphAt(std::size_t i) const {
+        const auto n=graphSize();
+        const auto start=graphCount>GraphCapacity?graphCount%GraphCapacity:0;
+        return i<n?graph[(start+i)%GraphCapacity]:0;
+    }
 private:
     static double span(uint64_t a,uint64_t b){return b>=a?(b-a)/1e6:0;}
     static uint64_t delta(uint64_t a,uint64_t b){return b>=a?b-a:0;}
@@ -87,7 +93,7 @@ private:
             if(count){
                 snapshotData.cpuSelfMsPerFrame[i]=std::max(0.0,s.cpuSelfMs[i]-previous.cpuSelfMs[i])/count;
                 snapshotData.cpuInclMsPerFrame[i]=std::max(0.0,s.cpuInclMs[i]-previous.cpuInclMs[i])/count;
-                snapshotData.cpuCallsPerFrame[i]=delta(previous.cpuCalls[i],s.cpuCalls[i])/count;
+                snapshotData.cpuCallsPerFrame[i]=delta(previous.cpuCalls[i],s.cpuCalls[i])/double(count);
             }
         }
         if(count){
@@ -95,10 +101,13 @@ private:
             for(std::size_t i=0;i<13;++i)snapshotData.latchMsPerFrame[i]=std::max(0.0,s.latchMs[i]-previous.latchMs[i])/count;
         }
         const auto&a=previous.gpu;const auto&b=s.gpu;const auto q=delta(a.queryCount,b.queryCount),ns=delta(a.queryTotalNs,b.queryTotalNs);
-        snapshotData.gpuQueryAvailable=s.gpuAvailable&&q>0;snapshotData.gpuAvgQueryMs=q?ns/double(q)/1e6:0;
+        snapshotData.gpuQueriesDropped=delta(a.queryDrops,b.queryDrops);
+        snapshotData.gpuQueryIncomplete=snapshotData.gpuQueriesDropped>0;
+        snapshotData.gpuQueryAvailable=s.gpuAvailable&&q>0&&!snapshotData.gpuQueryIncomplete;
+        snapshotData.gpuAvgQueryMs=snapshotData.gpuQueryAvailable?ns/double(q)/1e6:0;
         snapshotData.gpuMaxQueryMs=b.queryMaxNs/1e6;
         if(count){
-            snapshotData.gpuMsPerFrame=ns/1e6/count;
+            snapshotData.gpuMsPerFrame=snapshotData.gpuQueryIncomplete?0:ns/1e6/count;
             snapshotData.gpuSubmitsPerFrame=delta(a.submits,b.submits)/double(count);
             snapshotData.gpuDrawsPerFrame=delta(a.draws,b.draws)/double(count);
             snapshotData.gpuBarriersPerFrame=delta(a.barriers,b.barriers)/double(count);

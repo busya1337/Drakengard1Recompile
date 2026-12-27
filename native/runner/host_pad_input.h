@@ -15,4 +15,5 @@ void restoreHostPadExitKey();
 uint16_t pollHostArrowInput(bool focused);
 namespace drakengard {
 ControlKey hostControlKeyFromRaylibKey(int key);
+bool hostControlKeyBound(ControlKey key);
 }

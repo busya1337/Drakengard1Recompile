@@ -994,6 +994,25 @@ private slots:
             QCOMPARE(description->property("text").toString(), options[2].toMap()["description"].toString());
         }
 
+        QVERIFY(!controller.setPerfOverlay("invalid"));
+        QVERIFY(!controller.graphicsError().isEmpty());
+        QByteArray externallyUpdated = readConfig();
+        QVERIFY(externallyUpdated.contains("perf_overlay=detailed"));
+        externallyUpdated.replace("perf_overlay=detailed", "perf_overlay=profiler");
+        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), externallyUpdated));
+        QSignalSpy graphicsChanged(&controller, &launcher::LauncherController::graphicsChanged);
+        controller.launchGame();
+        QCOMPARE(controller.perfOverlay(), QString("profiler"));
+        QCOMPARE(graphicsChanged.count(), 1);
+        QCoreApplication::processEvents();
+        QCOMPARE(description->property("text").toString(), options[3].toMap()["description"].toString());
+        QVERIFY(controller.graphicsError().isEmpty());
+        QQuickItem* reloadedOption = nullptr;
+        QVERIFY(QMetaObject::invokeMethod(perfOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, reloadedOption), Q_ARG(int, 3)));
+        QVERIFY(reloadedOption);
+        QVERIFY(reloadedOption->property("current").toBool());
+        QVERIFY(reloadedOption->property("text").toString().startsWith("✓"));
+
         QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
         engine.rootObjects().clear();
     }

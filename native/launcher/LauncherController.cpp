@@ -424,6 +424,7 @@ void LauncherController::launchGame() {
         ? fresh.lastVolume() : 5;
     const bool audioChangedState = gameVolume != freshVolume ||
         lastNonZeroVolume != (freshVolume > 0 ? freshVolume : freshLastVolume);
+    const bool perfOverlayChanged = config.perfOverlay() != fresh.perfOverlay();
     config=fresh;
     configOriginalBytes = fresh.rawBytes();
     activeSaveSlotValue = freshSlot;
@@ -431,6 +432,8 @@ void LauncherController::launchGame() {
     lastNonZeroVolume = freshVolume > 0 ? freshVolume : freshLastVolume;
     validConfig=true;
     errorConfig.clear();
+    const bool graphicsChangedState = perfOverlayChanged || !graphicsErrorText.isEmpty();
+    graphicsErrorText.clear();
     iso=GameConfig::resolvePath(dir,config.iso());
     bootElf=GameConfig::resolvePath(dir,config.bootElf());
     savedIso=iso; isDirty=false;
@@ -440,6 +443,7 @@ void LauncherController::launchGame() {
         return;
     }
     if (audioChangedState) emit audioChanged();
+    if (graphicsChangedState) emit graphicsChanged();
     emit selectionChanged();
     emit configChanged();
     launchAfter=true;
