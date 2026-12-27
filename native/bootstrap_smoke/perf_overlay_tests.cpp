@@ -1,4 +1,5 @@
 #include "perf_metrics.h"
+#include "perf_bars.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -11,6 +12,40 @@
 
 using namespace drakengard;
 int main() {
+    CHECK(perfBarWidth(0.06,0.6,100)==10);
+    CHECK(perfBarWidth(0.12,0.6,100)==20);
+    CHECK(perfBarWidth(0,0.6,100)==0&&perfBarWidth(1,0,100)==0);
+    CHECK(perfBarWidth(2,0.6,100)==100);
+    CHECK(perfBarDisplayedValue(0.124,2)==0.12);
+    PerfOverlaySnapshot bars{};
+    bars.cpuSelfMsPerFrame[0]=0.126;bars.nativeMsPerFrame[0]=0.24;bars.latchMsPerFrame[0]=0.36;
+    bars.gpuAvgQueryMs=0.48;bars.gpuMaxQueryMs=900;bars.gpuMsPerFrame=0.6;bars.submitCpuMsPerFrame=0.3;
+    bars.cpuCallsPerFrame[0]=12;bars.gpuSubmitsPerFrame=3;bars.gpuDrawsPerFrame=6;bars.gpuBarriersPerFrame=9;
+    bars.uploadMBps=4;bars.readbackMBps=8;bars.uploadCallsPerSecond=15;bars.readbackCallsPerSecond=30;
+    bars.gsFps=59.94;bars.uiFps=60.01;bars.frameAvgMs=16.67;bars.frameMaxMs=21.24;
+    bars.uploadMs=0.06;bars.drawMs=0.12;bars.presentMs=16.67;bars.otherMs=0.03;
+    const auto scales=perfBarScales(bars);
+    CHECK(scales.milliseconds==0.6&&scales.count==12);
+    CHECK(scales.megabytesPerSecond==8&&scales.callsPerSecond==30);
+    CHECK(scales.fps==60&&scales.frameMilliseconds==21.24);
+    CHECK(scales.framePhaseMilliseconds==16.67&&scales.milliseconds==0.6);
+    PerfOverlaySnapshot lifetimeMax{};lifetimeMax.gpuMaxQueryMs=9;
+    CHECK(perfBarScales(lifetimeMax).milliseconds==0);
+    CHECK(perfBarWidth(lifetimeMax.gpuMaxQueryMs,perfBarScales(lifetimeMax).milliseconds,70)==0);
+    CHECK(perfBarWidth(perfBarDisplayedValue(0.124,2),scales.milliseconds,100)==
+          perfBarWidth(perfBarDisplayedValue(0.123,2),scales.milliseconds,100));
+    constexpr PerfBarKind kinds[]={PerfBarKind::CpuSelf,PerfBarKind::CpuInclusive,PerfBarKind::CpuCalls,
+        PerfBarKind::Native,PerfBarKind::Latch,PerfBarKind::GpuQuery,PerfBarKind::SubmitCpu,
+        PerfBarKind::GpuSubmits,PerfBarKind::GpuDraws,PerfBarKind::GpuBarriers,PerfBarKind::Upload,PerfBarKind::Readback,
+        PerfBarKind::Fps,PerfBarKind::FrameTotal,PerfBarKind::UiDraw,PerfBarKind::Present,PerfBarKind::Other};
+    for(std::size_t i=0;i<std::size(kinds);++i){
+        const auto color=perfBarColor(kinds[i]),again=perfBarColor(kinds[i]);
+        CHECK(color.r==again.r&&color.g==again.g&&color.b==again.b);
+        for(std::size_t j=0;j<i;++j){
+            const auto other=perfBarColor(kinds[j]);
+            CHECK(color.r!=other.r||color.g!=other.g||color.b!=other.b);
+        }
+    }
     PerfOverlayMetrics m(100);
     m.beginFrame(10);m.endUpload(20);m.beginDraw(25);m.endDraw(35);m.beginPresent(40);
     CHECK(!m.observePresented(50,1));
