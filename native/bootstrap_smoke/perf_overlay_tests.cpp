@@ -1,0 +1,68 @@
+#include "perf_metrics.h"
+#include <cstdio>
+#include <cstdlib>
+
+#define CHECK(expression) do { \
+    if (!(expression)) { \
+        std::fprintf(stderr, "CHECK failed at %s:%d: %s\n", __FILE__, __LINE__, #expression); \
+        std::abort(); \
+    } \
+} while (false)
+
+using namespace drakengard;
+int main() {
+    PerfOverlayMetrics m(100);
+    m.beginFrame(10);m.endUpload(20);m.beginDraw(25);m.endDraw(35);m.beginPresent(40);
+    CHECK(!m.observePresented(50,1));
+    CHECK(!m.observePresented(80,1));
+    CHECK(!m.observePresented(90,0));
+    CHECK(m.observePresented(160,2));
+    auto s=m.snapshot();CHECK(s.uiFrames==3&&s.gsUpdates==2&&s.warmed);
+    CHECK(s.frameMaxMs>0&&s.frameAvgMs>0);
+    CHECK(s.otherMs>=0&&s.gsFps>0&&s.uiFps>0);
+    for(unsigned i=0;i<220;++i)m.observePresented(170+i*10,i+3);
+    CHECK(m.graphValues().size()==PerfOverlayMetrics::GraphCapacity);
+    m.setLevel(3);CHECK(m.graphValues().empty());
+    PerfOverlayInstrumentation p;p.gpuAvailable=true;
+    for(int i=0;i<2;++i){m.observePresented(1000+i*50,10+i,p);}
+    p.cpuSelfMs[0]=10;p.cpuInclMs[0]=20;p.cpuCalls[0]=6;p.nativeMs[0]=4;p.latchMs[0]=2;
+    p.gpu.queryTotalNs=6'000'000;p.gpu.queryCount=2;p.gpu.queryMaxNs=4'000'000;
+    p.gpu.submits=4;p.gpu.draws=12;p.gpu.uploadBytes=2'000'000;p.gpu.uploadCalls=4;
+    CHECK(m.observePresented(1200,12,p));CHECK(!m.snapshot().profilerWarmed);
+    p.cpuSelfMs[0]=14;p.cpuInclMs[0]=28;p.cpuCalls[0]=10;p.nativeMs[0]=8;p.latchMs[0]=4;
+    p.gpu.queryTotalNs=10'000'000;p.gpu.queryCount=4;p.gpu.queryMaxNs=6'000'000;
+    p.gpu.submits=8;p.gpu.draws=20;p.gpu.uploadBytes=4'000'000;p.gpu.uploadCalls=8;
+    m.observePresented(1300,13,p);
+    p.cpuSelfMs[0]=18;p.cpuInclMs[0]=36;p.cpuCalls[0]=15;p.nativeMs[0]=12;p.latchMs[0]=6;
+    p.gpu.queryTotalNs=16'000'000;p.gpu.queryCount=7;p.gpu.queryMaxNs=9'000'000;
+    p.gpu.submits=14;p.gpu.draws=31;p.gpu.uploadBytes=6'000'000;p.gpu.uploadCalls=14;
+    CHECK(m.observePresented(1400,14,p));
+    s=m.snapshot();CHECK(s.profilerWarmed&&s.gpuQueryAvailable);
+    CHECK(s.cpuSelfMsPerFrame[0]>=0&&s.gpuAvgQueryMs>0&&s.gpuDrawsPerFrame>0);
+    CHECK(s.gpuMaxQueryMs==9);
+    m.observePresented(1500,15,p);
+    CHECK(m.snapshot().gpuMaxQueryMs==9&&!m.snapshot().gpuQueryAvailable);
+    p.gpuAvailable=false;m.setLevel(3);m.observePresented(2000,1,p);m.observePresented(2100,2,p);m.observePresented(2200,3,p);
+    CHECK(!m.snapshot().gpuAvailable);
+    p.gpuAvailable=true;p.gpu={};m.setLevel(3);m.observePresented(3000,1,p);m.observePresented(3100,2,p);m.observePresented(3200,3,p);
+    CHECK(!m.snapshot().gpuQueryAvailable);
+
+    PerfOverlayMetrics noGs(100);
+    PerfOverlayInstrumentation zero{};
+    zero.gpuAvailable=true;
+    noGs.setLevel(3);
+    noGs.observePresented(100,std::nullopt,zero);
+    CHECK(noGs.observePresented(200,std::nullopt,zero));
+    zero.cpuSelfMs[0]=10;zero.cpuInclMs[0]=20;zero.cpuCalls[0]=4;
+    zero.nativeMs[0]=8;zero.latchMs[0]=6;
+    zero.gpu.queryTotalNs=5'000'000;zero.gpu.queryCount=1;zero.gpu.queryMaxNs=9'000'000;
+    zero.gpu.submits=2;zero.gpu.draws=4;zero.gpu.barriers=3;zero.gpu.submitCpuNs=7'000'000;
+    zero.gpu.uploadBytes=2'000'000;zero.gpu.uploadCalls=2;
+    CHECK(noGs.observePresented(300,std::nullopt,zero));
+    s=noGs.snapshot();
+    CHECK(s.profilerWarmed&&!s.perFrameAvailable&&s.gsUpdates==0&&s.gpuQueryAvailable);
+    CHECK(s.cpuSelfMsPerFrame[0]==0&&s.nativeMsPerFrame[0]==0&&s.latchMsPerFrame[0]==0);
+    CHECK(s.gpuMsPerFrame==0&&s.gpuSubmitsPerFrame==0&&s.gpuDrawsPerFrame==0);
+    CHECK(s.gpuBarriersPerFrame==0&&s.submitCpuMsPerFrame==0);
+    CHECK(s.gpuAvgQueryMs==5&&s.gpuMaxQueryMs==9&&s.uploadMBps>0);
+}

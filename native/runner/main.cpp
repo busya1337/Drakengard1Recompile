@@ -1,4 +1,5 @@
 #include "gs_gpu_context.h"
+#include "perf_state.h"
 #include "ps2_runtime.h"
 #include "verify_input.h"
 #include "iop_bridge.h"
@@ -279,6 +280,7 @@ int main(int argc, char** argv) {
     }
     if (!nativeSlotExplicit)
         nativeSlot = config.activeSlot > 0 ? config.activeSlot : 1;
+    drakengard::configurePerfOverlay(config.perfOverlay);
     configManager.addListener([](const drakengard::config::DrakengardConfig& cfg) {
         drakengard::configureDirectInput({cfg.mouse.sensitivity, cfg.mouse.invertX,
                                           cfg.mouse.invertY, cfg.mouse.centerRate});

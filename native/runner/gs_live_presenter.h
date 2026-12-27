@@ -8,6 +8,7 @@
 #include "capture/gs_rejected_replay.h"
 #include "host_frame_presenter.h"
 #include "native_phase_time.h"
+#include "perf_overlay.h"
 #include "vu_decode_profile.h"
 #include "vu_hot_profile.h"
 #include "vif1_phase_time.h"
@@ -279,8 +280,7 @@ public:
 
     void drawFpsOverlay() const {
         if (liveFpsOverlayHidden().load(std::memory_order_relaxed)) return;
-        DrawRectangle(12, 12, MeasureText(displayedFps.c_str(), 24) + 20, 44, Color{0, 0, 0, 170});
-        DrawText(displayedFps.c_str(), 22, 22, 24, WHITE);
+        perfOverlayDraw();
     }
 
     void hostUploaded() { hostUploadValid = true; }
@@ -292,6 +292,7 @@ public:
             if (liveDrawn) tickToCount = tick;
             else if (hostUploadValid && hostTextureValid) tickToCount = gsLatchedHostTick;
         }
+        perfOverlayObservePresented(tickToCount);
         const auto rate = presentRate.observe(GsPresentRate::Clock::now(), tickToCount);
         if (!rate) return;
         const auto fps = std::to_string(static_cast<unsigned>(*rate + 0.5));
@@ -302,6 +303,7 @@ public:
     }
 
     void release() {
+        perfOverlayReset();
         liveFpsValue().store(-1, std::memory_order_relaxed);
         GsVBlankStats capture;
         if (recording) {
