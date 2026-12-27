@@ -19,6 +19,15 @@ int main() {
     CHECK(hasValidFirmwareShape(c));
     CHECK(c.activeSlot==1);
     CHECK(c.aspect=="16:9"&&validAspect("16:9")&&validAspect("4:3")&&!validAspect("16:10"));
+    CHECK(c.gpuScale==1&&validGpuScale(1)&&validGpuScale(2)&&!validGpuScale(0)&&!validGpuScale(3));
+    auto oldGpuScale=std::string(defaultTemplateText());
+    const auto gpuScaleAt=oldGpuScale.find("gpu_scale=1\n");
+    CHECK(gpuScaleAt!=std::string::npos);
+    oldGpuScale.erase(gpuScaleAt,std::string("gpu_scale=1\n").size());
+    CHECK(parseText(oldGpuScale,&c)&&c.gpuScale==1);
+    auto invalidGpuScale=std::string(defaultTemplateText());
+    invalidGpuScale.replace(invalidGpuScale.find("gpu_scale=1"),std::string("gpu_scale=1").size(),"gpu_scale=3");
+    CHECK(parseText(invalidGpuScale,&c)&&c.gpuScale==1);
     CHECK(c.gameWidth==0&&c.gameHeight==0&&validGameWindowSize(0,0));
     for (const int slot : {1,2,10,999}) {
         auto text=std::string(defaultTemplateText());
@@ -131,6 +140,7 @@ int main() {
         CHECK(manager.snapshot().mouse.sensitivity==.125f&&notifications==1);
         CHECK(!manager.update([](auto& value){value.gameWidth=1280;return true;}));
         CHECK(!manager.update([](auto& value){value.aspect="invalid";return true;}));
+        CHECK(!manager.update([](auto& value){value.gpuScale=3;return true;}));
         CHECK(!std::filesystem::exists(missing/"config"/"Drakengard.ini"));
         ConfigManager created;
         CHECK(created.load(missing,true));CHECK(created.loaded());
@@ -160,6 +170,10 @@ int main() {
     CHECK(!std::filesystem::is_symlink(link));
 #endif
     CHECK(updateConfig(temp,raw,[](auto& v){v.volume=33;v.activeSlot=3;return true;},&raw));
+    CHECK(updateConfig(temp,raw,[](auto& v){v.gpuScale=2;return true;},&raw));
+    CHECK(raw.find("gpu_scale=2")!=std::string::npos);
+    CHECK(!updateConfig(temp,raw,[](auto& v){v.gpuScale=3;return true;}));
+    CHECK(updateConfig(temp,raw,[](auto& v){v.gpuScale=1;return true;},&raw));
     CHECK(updateConfig(temp,raw,[](auto& v){v.gameWidth=1280;v.gameHeight=720;return true;},&raw));
     CHECK(!updateConfig(temp,raw,[](auto& v){v.gameWidth=0;v.gameHeight=720;return true;}));
     CHECK(!updateConfig(temp,raw,[](auto& v){v.aspect="16:10";return true;}));

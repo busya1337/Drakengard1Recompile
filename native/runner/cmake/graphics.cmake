@@ -635,8 +635,8 @@ drakengard_replace_pinned(graphics_clut_measured
         !drakengard::gsFrameReplayCapture.active()) {
         const auto& source = request.progressiveSource;
         PresentationFrame result{};
-        result.width = source.width;
-        result.height = source.height;
+        result.width = source.width * drakengard::startupRenderScale;
+        result.height = source.height * drakengard::startupRenderScale;
         result.displayFbp = source.destFbp;
         result.sourceFbp = source.sourceFbp;
         result.progressive = true;

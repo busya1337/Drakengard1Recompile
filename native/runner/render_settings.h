@@ -11,6 +11,13 @@ using config::validGameWindowSize;
 
 enum class AspectMode { Widescreen16x9, Original4x3 };
 inline AspectMode startupAspect{AspectMode::Widescreen16x9};
+inline int startupRenderScale{1};
+
+inline bool configureStartupGpuScale(int scale) {
+    if (!config::validGpuScale(scale)) return false;
+    startupRenderScale = scale;
+    return true;
+}
 
 inline bool configureStartupAspect(std::string_view aspect) {
     if (!config::validAspect(aspect)) return false;

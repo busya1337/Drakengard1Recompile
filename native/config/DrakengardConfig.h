@@ -28,7 +28,7 @@ struct DrakengardConfig {
     Mouse mouse;
     Debug debug;
     drakengard::ControlSettings controls{drakengard::ControlSettings::defaults()};
-    int volume{5}, lastVolume{5}, liveScale{1};
+    int volume{5}, lastVolume{5}, liveScale{1}, gpuScale{1};
     int gameWidth{0}, gameHeight{0};
     std::string aspect{"16:9"};
     int windowWidth{1280}, windowHeight{800};

@@ -208,6 +208,16 @@ if(EXISTS "${vu_root}/ps2xRuntime/include/runtime/gs/gs_types.h")
         "${gs_progressive_private}" ../runner "${vu_root}/ps2xRuntime/include")
     add_test(NAME gs_progressive_source_tracker COMMAND gs_progressive_source)
     include("${CMAKE_CURRENT_LIST_DIR}/progressive_gpu.cmake")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND OpenGL_FOUND AND OpenGL_GLX_FOUND AND X11_FOUND AND
+       EXISTS "${vu_root}/ps2xRuntime/include/runtime/gs/gs_backend.h")
+        add_executable(gs_render_scale_gpu gs_render_scale_gpu_tests.cpp)
+        target_include_directories(gs_render_scale_gpu PRIVATE ../runner
+            "${vu_root}/ps2xRuntime/include" "${vu_root}/ps2xRuntime/src/lib/gs"
+            ${X11_INCLUDE_DIR})
+        target_link_libraries(gs_render_scale_gpu PRIVATE OpenGL::GL ${X11_LIBRARIES} ${CMAKE_DL_LIBS})
+        add_test(NAME gs_render_scale_gpu_shadow_2x COMMAND gs_render_scale_gpu)
+        set_tests_properties(gs_render_scale_gpu_shadow_2x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+    endif()
     add_executable(gs_gif_tick gs_gif_tick_tests.cpp)
     target_include_directories(gs_gif_tick PRIVATE ../runner)
     target_link_libraries(gs_gif_tick PRIVATE Threads::Threads)

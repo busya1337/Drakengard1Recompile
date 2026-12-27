@@ -6,6 +6,7 @@
 #include "gs_cpu_fastpath.h"
 #include "gs_gpu_shadow.h"
 #include "gs_dispatch_check_policy.h"
+#include "render_settings.h"
 #include <stdexcept>
 #include <string>
 #include <chrono>
@@ -210,15 +211,66 @@ template<class Signature> auto load(const char* name) {
         bool snapshot{};
         U tableBase{},tileInfo{};
     };
-    U program{},programFast{},programTri{},programSprite{},programSnapshot{},buffers[5]{},snapshotBuffers[3]{};
-    struct SnapshotSlot {
-        uint64_t frame{};
-        U sourceFbp{},sourceFbw{},width{},height{};
-        void* ready{};
-        void* released{};
-        bool valid{};
-    };
-    SnapshotSlot snapshotSlots[3]{};
+     U program{},programFast{},programTri{},programSprite{},programSnapshot{},programShadowInit{},programShadowResolve{};
+     U buffers[5]{},snapshotBuffers[3]{},dummyBuffer{};
+     struct SnapshotSlot {
+         uint64_t frame{};
+         U sourceFbp{},sourceFbw{},width{},height{};
+         U scale{1};
+         void* ready{};
+         void* released{};
+         bool valid{};
+     };
+     SnapshotSlot snapshotSlots[3]{};
+     struct ShadowSurface {
+         U colorBase{},fbw{},colorPsm{},depthBase{},depthPsm{},width{};
+         U colorBuffer{},depthBuffer{},maskBuffer{};
+         std::bitset<512> colorPages,depthPages;
+         bool valid{};
+         uint64_t lastUse{};
+     };
+     std::vector<ShadowSurface> shadowSurfaces;
+     uint64_t shadowUseCounter{};
+     void (*genBuffers)(int,U*)=load<void(int,U*)>("glGenBuffers");
+     void (*deleteBuffers)(int,const U*)=load<void(int,const U*)>("glDeleteBuffers");
+     void invalidateShadowPages(const std::bitset<512>& pages) noexcept {
+         for(auto& surface:shadowSurfaces)
+             if(((surface.colorPages|surface.depthPages)&pages).any())surface.valid=false;
+     }
+     void invalidateAllShadows() noexcept {
+         for(auto& surface:shadowSurfaces)surface.valid=false;
+     }
+     ShadowSurface& shadowSurface(const Command& c) {
+         for(auto& surface:shadowSurfaces)
+             if(surface.colorBase==c[2]&&surface.fbw==c[3]&&surface.colorPsm==c[4]&&
+                surface.depthBase==c[6]&&surface.depthPsm==c[7])return surface;
+         if(shadowSurfaces.size()==6u) {
+             auto oldest=std::min_element(shadowSurfaces.begin(),shadowSurfaces.end(),
+                 [](const auto& a,const auto& b){return a.lastUse<b.lastUse;});
+             const U old[]{oldest->colorBuffer,oldest->depthBuffer,oldest->maskBuffer};
+             deleteBuffers(3,old);
+             shadowSurfaces.erase(oldest);
+         }
+         ShadowSurface surface;
+         surface.colorBase=c[2];surface.fbw=c[3];surface.colorPsm=c[4];
+         surface.depthBase=c[6];surface.depthPsm=c[7];surface.width=c[3]*64u;
+         Footprint color,depth;
+         color.rectangle(c[2],c[3],c[4],0,0,surface.width-1u,511u);
+         depth.rectangle(c[6],c[3],c[7],0,0,surface.width-1u,511u);
+         surface.colorPages=color.bits;surface.depthPages=depth.bits;
+         U handles[3]{};
+         genBuffers(3,handles);
+         surface.colorBuffer=handles[0];
+         surface.depthBuffer=handles[1];
+         surface.maskBuffer=handles[2];
+         const ptrdiff_t colorBytes=ptrdiff_t(surface.width)*2*1024*4;
+         const ptrdiff_t maskBytes=ptrdiff_t(surface.width)*512*4;
+         bind(ssbo,surface.colorBuffer);allocate(ssbo,colorBytes,nullptr,0x88e9);
+         bind(ssbo,surface.depthBuffer);allocate(ssbo,colorBytes,nullptr,0x88e9);
+         bind(ssbo,surface.maskBuffer);allocate(ssbo,maskBytes,nullptr,0x88e9);
+         shadowSurfaces.push_back(surface);
+         return shadowSurfaces.back();
+     }
     U snapshotNext{};
     void invalidateProgressiveSnapshots() noexcept {
         for (auto& slot : snapshotSlots) slot.valid=false;
@@ -260,13 +312,20 @@ template<class Signature> auto load(const char* name) {
         program=makeProgram(shader);
         programFast=makeProgram(shaderFast);
         programTri=makeProgram(shaderTri);
-        programSprite=makeProgram(shaderSprite);
-        programSnapshot=makeProgram(shaderSnapshot);
-        load<void(int,U*)>("glGenBuffers")(5,buffers);
-        load<void(int,U*)>("glGenBuffers")(3,snapshotBuffers);
+         programSprite=makeProgram(shaderSprite);
+         programSnapshot=makeProgram(shaderSnapshot);
+         programShadowInit=makeProgram(shaderShadowInit);
+         programShadowResolve=makeProgram(shaderShadowResolve);
+         load<void(int,U*)>("glGenBuffers")(5,buffers);
+         load<void(int,U*)>("glGenBuffers")(3,snapshotBuffers);
+         genBuffers(1,&dummyBuffer);
+         bind(ssbo,dummyBuffer);
+         allocate(ssbo,4,nullptr,0x88e9);
+         auto base=load<void(U,U,U)>("glBindBufferBase");
+         base(ssbo,5,dummyBuffer);base(ssbo,6,dummyBuffer);base(ssbo,7,dummyBuffer);
         for (U buffer : snapshotBuffers) {
             bind(ssbo,buffer);
-            allocate(ssbo,ptrdiff_t(640u*512u*4u),nullptr,0x88e9);
+            allocate(ssbo,ptrdiff_t(1280u*1024u*4u),nullptr,0x88e9);
         }
         // Tables encode bit positions in an 8 KiB page, independent of base.
         std::vector<U> tab;
@@ -287,6 +346,13 @@ template<class Signature> auto load(const char* name) {
             !width || !height || width>640u || height>512u) return;
         const U slot=snapshotNext++%3u;
         invalidateProgressiveFrame(frame);
+        ShadowSurface* source=nullptr;
+        for(auto& surface:shadowSurfaces)
+            if(surface.colorBase==baseBlock&&surface.fbw==fbw&&surface.colorPsm==0u&&
+               width<=surface.width&&height<=512u&&surface.valid&&
+               (!source||surface.lastUse>source->lastUse))source=&surface;
+        const U scale=U(startupRenderScale);
+        const bool useShadow=scale==2u&&source;
         auto fenceSync=load<void*(U,U)>("glFenceSync");
         auto waitSync=load<void(void*,U,uint64_t)>("glWaitSync");
         auto deleteSync=load<void(void*)>("glDeleteSync");
@@ -302,15 +368,19 @@ template<class Signature> auto load(const char* name) {
         base(ssbo,0,buffers[0]);
         base(ssbo,2,buffers[2]);
         base(ssbo,5,buffer);
+        base(ssbo,6,useShadow?source->colorBuffer:dummyBuffer);
         select(programSnapshot);
         uniform(0,baseBlock);
         uniform(1,fbw);
         uniform(2,width);
         uniform(3,height);
-        dispatch((width+7u)/8u,(height+7u)/8u,1u);
+        uniform(4,scale);
+        uniform(5,useShadow?1u:0u);
+        uniform(6,useShadow?source->width*2u:0u);
+        dispatch((width*scale+7u)/8u,(height*scale+7u)/8u,1u);
         barrier(0x2000|0x0200|0x0100|0x0080);
         if(metadata.ready) deleteSync(metadata.ready);
-        metadata={frame,baseBlock/32u,fbw,width,height,
+        metadata={frame,baseBlock/32u,fbw,width,height,scale,
                   fenceSync(0x9117,0),nullptr,true};
         if (!metadata.ready) {
             metadata.valid=false;
@@ -350,9 +420,10 @@ template<class Signature> auto load(const char* name) {
             bindTexture(texture2d,targetTexture);
             pixelStore(0x0cf5,1); pixelStore(0x0cf2,0);
             pixelStore(0x0cf3,0); pixelStore(0x0cf4,0);
-            texSubImage(texture2d,0,0,0,int(width),int(height),0x1908,0x1401,nullptr);
+            const U outputWidth=width*metadata.scale,outputHeight=height*metadata.scale;
+            texSubImage(texture2d,0,0,0,int(outputWidth),int(outputHeight),0x1908,0x1401,nullptr);
             if(out) {
-                out->resize(size_t(width)*height*4u);
+                out->resize(size_t(outputWidth)*outputHeight*4u);
                 read(pixelUnpackBuffer,0,ptrdiff_t(out->size()),out->data());
             }
             bindBuffer(pixelUnpackBuffer,U(previousBuffer));
@@ -493,8 +564,9 @@ template<class Signature> auto load(const char* name) {
         stagedUploadBytes=0;
         storageReady=false;
         dispatchNeedsBufferUpdateBarrier=false;
-        invalidateProgressiveSnapshots();
-        gpuNewer.reset();
+         invalidateProgressiveSnapshots();
+         invalidateAllShadows();
+         gpuNewer.reset();
         gpuNewerColor.reset();
         gpuNewerDepth.reset();
         shadow.invalidateAll();
@@ -720,7 +792,7 @@ template<class Signature> auto load(const char* name) {
         offset=std::distance(first.begin(),mismatch.first);
         return selfCheckPolicy.record(true,mismatch.first==first.end(),changed);
     }
-    void dispatchSelfCheck() {
+     void dispatchSelfCheck() {
         static const bool enabled=[] {
             const char* value=std::getenv("DRAKENGARD_GS_DISPATCH_SELF_CHECK");
             return value && value[0]=='1';
@@ -770,7 +842,24 @@ template<class Signature> auto load(const char* name) {
             dispatchCheckSummary("mismatch");
             throw std::runtime_error("GS dispatch self-check mismatch");
         }
-        if(p.done()) dispatchCheckSummary("limit");
+         if(p.done()) dispatchCheckSummary("limit");
+      }
+     static bool shadowEligible(const std::vector<Command>& commands,const char*& reason) {
+         for(const auto& c:commands) {
+             if(isProgressiveSnapshot(c))continue;
+             if(c[4]!=0u&&c[4]!=1u&&c[4]!=2u&&c[4]!=10u){reason="color format";return false;}
+             if(c[7]!=48u&&c[7]!=49u&&c[7]!=50u&&c[7]!=58u){reason="depth format";return false;}
+             if(c[3]<1u||c[3]>16u){reason="framebuffer width";return false;}
+             if(c[30]>=c[3]*64u||c[31]>=512u||c[0]>c[30]||c[1]>c[31]){
+                 reason="draw bounds";return false;
+             }
+             Footprint color,depth;
+             color.rectangle(c[2],c[3],c[4],0,0,c[3]*64u-1u,511u);
+             depth.rectangle(c[6],c[3],c[7],0,0,c[3]*64u-1u,511u);
+             if((color.bits&depth.bits).any()){reason="color/depth alias";return false;}
+         }
+         reason="";
+         return true;
      }
      void submit(){
         plannedSegments.clear();
@@ -826,11 +915,21 @@ template<class Signature> auto load(const char* name) {
             const char* value=std::getenv("DRAKENGARD_GS_SUBMIT_PROFILE");
             return value&&value[0]=='1';
         }();
-        static uint64_t submitsProfiled{},cmdNs{},uploadNs{},uploadbarNs{};
+         static uint64_t submitsProfiled{},cmdNs{},uploadNs{},uploadbarNs{};
         static uint64_t dispatchNs{},segbarNs{},finalbarNs{};
         static double profileErrorReportedMs{};
-        constexpr uint64_t kMaxSegmentCommands=64;
-        constexpr uint64_t kMaxSegmentWork=1500000;
+         constexpr uint64_t kMaxSegmentCommands=64;
+         constexpr uint64_t kMaxSegmentWork=1500000;
+         const char* shadowFallbackReason{};
+         const bool shadowEnabled=startupRenderScale==2&&shadowEligible(cmds,shadowFallbackReason);
+         if(startupRenderScale==2&&!shadowEnabled) {
+             static bool reported{};
+             if(!reported) {
+                 std::cerr<<"[gs-scale] GPU 2x fallback: "<<shadowFallbackReason<<std::endl;
+                 reported=true;
+             }
+             invalidateAllShadows();
+         }
         struct CommandStats {
             uint64_t submits{},cmds{},fastCmds{},generalCmds{},fastSegments{},generalSegments{},segs{},maxSeg{};
             uint64_t clsGeneral{},clsOpaque{},clsTri{},clsSprite{};
@@ -866,12 +965,15 @@ template<class Signature> auto load(const char* name) {
         if(ownershipProfileEnabled())ownershipProfile.submitted(destinations.bits);
         std::chrono::steady_clock::time_point cmdStarted{};
         if(submitProfileEnabled)cmdStarted=std::chrono::steady_clock::now();
-        U activeProgram=0;
-        auto useProgram=[&](U p){ if(p!=activeProgram){ select(p);activeProgram=p; } };
-        useProgram(program);
-        bind(ssbo,buffers[1]);allocate(ssbo,cmds.size()*sizeof(Command),cmds.data(),0x88e0);
-        static auto base=load<void(U,U,U)>("glBindBufferBase");
-        for(U i=0;i<3;i++)base(ssbo,i,buffers[i]);
+         U activeProgram=0;
+         auto useProgram=[&](U p){ if(p!=activeProgram){ select(p);activeProgram=p; } };
+         useProgram(program);
+         uniform(5,0u);
+         uniform(6,0u);
+         bind(ssbo,buffers[1]);allocate(ssbo,cmds.size()*sizeof(Command),cmds.data(),0x88e0);
+         static auto base=load<void(U,U,U)>("glBindBufferBase");
+         for(U i=0;i<3;i++)base(ssbo,i,buffers[i]);
+         base(ssbo,5,dummyBuffer);base(ssbo,6,dummyBuffer);base(ssbo,7,dummyBuffer);
         if(submitProfileEnabled)cmdNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now()-cmdStarted).count();
         dispatchSelfCheck();
@@ -908,7 +1010,8 @@ template<class Signature> auto load(const char* name) {
                 });
                 if(submitProfileEnabled)uploadNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now()-uploadStarted).count();
-                shadow.invalidate(event.pages);
+                 shadow.invalidate(event.pages);
+                 invalidateShadowPages(event.pages);
             }
             std::chrono::steady_clock::time_point uploadbarStarted{};
             if(submitProfileEnabled)uploadbarStarted=std::chrono::steady_clock::now();
@@ -1186,27 +1289,76 @@ template<class Signature> auto load(const char* name) {
                 ++dispatchBarriers;
                 pendingSegmentDispatch=false;
             }
-            if(dispatchProfileEnabled())
-                for(std::size_t j=seg.i;j<seg.end;++j)dispatchProfile.before(cmds[j],j==seg.i);
-            const U origin=seg.minX|(seg.minY<<16);
-            const int selectedClass=seg.segmentType==0?0:seg.segmentType==1?(seg.allFast?1:2):3;
-            U selected=selectedClass==1?programFast:selectedClass==2?programTri:
-                       selectedClass==3?programSprite:program;
-            std::chrono::steady_clock::time_point dispatchStarted{};
-            if(submitProfileEnabled)dispatchStarted=std::chrono::steady_clock::now();
-            useProgram(selected);
-            uniform(0,U(seg.i*320u));
-            uniform(1,testMode==2?0:U(seg.end-seg.i));
-            uniform(2,origin);
-            uniform(3,seg.tileInfo);
-            uniform(4,seg.tableBase);
-            if(testMode!=1&&testMode!=4){
-                dispatch((seg.maxX-seg.minX+8)/8,(seg.maxY-seg.minY+8)/8,1);
-                dispatchNeedsBufferUpdateBarrier=true;
-            }
+             if(dispatchProfileEnabled())
+                 for(std::size_t j=seg.i;j<seg.end;++j)dispatchProfile.before(cmds[j],j==seg.i);
+             const U origin=seg.minX|(seg.minY<<16);
+             const int selectedClass=shadowEnabled?0:
+                 seg.segmentType==0?0:seg.segmentType==1?(seg.allFast?1:2):3;
+             U selected=selectedClass==1?programFast:selectedClass==2?programTri:
+                        selectedClass==3?programSprite:program;
+             std::chrono::steady_clock::time_point dispatchStarted{};
+             if(submitProfileEnabled)dispatchStarted=std::chrono::steady_clock::now();
+             if(shadowEnabled) {
+                 const auto& c=cmds[seg.i];
+                 auto& surface=shadowSurface(c);
+                 Footprint segmentWrites;
+                 for(std::size_t j=seg.i;j<seg.end;++j) {
+                     const auto& command=cmds[j];
+                     segmentWrites.rectangle(command[2],command[3],command[4],
+                         command[0],command[1],command[30],command[31]);
+                     if(!command[11])segmentWrites.rectangle(command[6],command[3],command[7],
+                         command[0],command[1],command[30],command[31]);
+                 }
+                 for(auto& other:shadowSurfaces)
+                     if(&other!=&surface&&((other.colorPages|other.depthPages)&segmentWrites.bits).any())
+                         other.valid=false;
+                 if(!surface.valid) {
+                     useProgram(programShadowInit);
+                     base(ssbo,0,buffers[0]);base(ssbo,2,buffers[2]);
+                     base(ssbo,5,surface.colorBuffer);base(ssbo,6,surface.depthBuffer);
+                     base(ssbo,7,surface.maskBuffer);
+                     uniform(0,c[2]);uniform(1,c[3]);uniform(2,c[4]);
+                     uniform(3,c[6]);uniform(4,c[7]);uniform(5,surface.width);uniform(6,512u);
+                     dispatch((surface.width+7u)/8u,(512u+7u)/8u,1u);
+                     barrier(0x2000);++dispatchBarriers;
+                     surface.valid=true;
+                 }
+                 useProgram(program);
+                 base(ssbo,0,buffers[0]);base(ssbo,1,buffers[1]);
+                 base(ssbo,2,buffers[2]);base(ssbo,3,buffers[3]);base(ssbo,4,buffers[4]);
+                 base(ssbo,5,surface.colorBuffer);base(ssbo,6,surface.depthBuffer);
+                 base(ssbo,7,surface.maskBuffer);
+                 uniform(0,U(seg.i*320u));uniform(1,U(seg.end-seg.i));
+                 uniform(2,origin);uniform(3,seg.tileInfo);uniform(4,seg.tableBase);
+                 uniform(5,1u);uniform(6,surface.width);
+                 dispatch((seg.maxX-seg.minX+8)/8,(seg.maxY-seg.minY+8)/8,1u);
+                 barrier(0x2000);++dispatchBarriers;
+                 useProgram(programShadowResolve);
+                 base(ssbo,0,buffers[0]);base(ssbo,2,buffers[2]);
+                 base(ssbo,5,surface.colorBuffer);base(ssbo,6,surface.depthBuffer);
+                 base(ssbo,7,surface.maskBuffer);
+                 uniform(0,c[2]);uniform(1,c[3]);uniform(2,c[4]);
+                 uniform(3,c[6]);uniform(4,c[7]);uniform(5,surface.width);uniform(6,origin);
+                 dispatch((seg.maxX-seg.minX+8)/8,(seg.maxY-seg.minY+8)/8,1u);
+                 dispatchNeedsBufferUpdateBarrier=true;
+                 ++dispatchBarriers;
+                 surface.lastUse=++shadowUseCounter;
+             } else {
+                 useProgram(selected);
+                 uniform(0,U(seg.i*320u));
+                 uniform(1,testMode==2?0:U(seg.end-seg.i));
+                 uniform(2,origin);
+                 uniform(3,seg.tileInfo);
+                 uniform(4,seg.tableBase);
+                 if(selected==program) { uniform(5,0u);uniform(6,0u); }
+                 if(testMode!=1&&testMode!=4){
+                     dispatch((seg.maxX-seg.minX+8)/8,(seg.maxY-seg.minY+8)/8,1);
+                     dispatchNeedsBufferUpdateBarrier=true;
+                 }
+             }
             if(submitProfileEnabled)dispatchNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now()-dispatchStarted).count();
-            pendingSegmentDispatch=true;
+             pendingSegmentDispatch=true;
         }
         applyUploads(tailUploadFrom,uploadEvents.size());
         shadow.invalidate(destinations.bits);

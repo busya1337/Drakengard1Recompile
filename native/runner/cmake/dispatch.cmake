@@ -171,8 +171,32 @@ drakengard_replace_pinned(runtime_presentation_metric
     "    drakengard::captureGsFields(drakengard::gsLatchedHostTick, drakengard::latchedHostScanoutMode, width, height, s_scratch, displayFbp, sourceFbp);\n    drakengard::observeGsRgb(s_scratch, width, height);"
     "bounded host field capture")
 set(runtime_presentation_metric "#include \"gs_field_diagnostic.h\"\n${runtime_presentation_metric}")
+string(REPLACE "Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);"
+    "Image blank = GenImageColor(FB_WIDTH * drakengard::startupRenderScale, FB_HEIGHT * drakengard::startupRenderScale, BLANK);"
+    runtime_blank_scaled "${runtime_presentation_metric}")
+if(runtime_blank_scaled STREQUAL runtime_presentation_metric)
+    message(FATAL_ERROR "Pinned blank frame texture allocation changed")
+endif()
+string(REPLACE "Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, MAGENTA);"
+    "Image blank = GenImageColor(FB_WIDTH * drakengard::startupRenderScale, FB_HEIGHT * drakengard::startupRenderScale, MAGENTA);"
+    runtime_render_scaled "${runtime_blank_scaled}")
+if(runtime_render_scaled STREQUAL runtime_blank_scaled)
+    message(FATAL_ERROR "Pinned magenta frame texture allocation changed")
+endif()
+string(REPLACE "UpdateTexture(tex, blank.data);"
+    "UpdateTextureRec(tex, Rectangle{0, 0, float(FB_WIDTH), float(FB_HEIGHT)}, blank.data);"
+    runtime_render_scaled_next "${runtime_render_scaled}")
+if(runtime_render_scaled_next STREQUAL runtime_render_scaled)
+    message(FATAL_ERROR "Pinned blank frame upload changed")
+endif()
+string(REPLACE "UpdateTexture(tex, s_uploadBuffer.data());"
+    "UpdateTextureRec(tex, Rectangle{0, 0, float(FB_WIDTH), float(FB_HEIGHT)}, s_uploadBuffer.data());"
+    runtime_render_scaled "${runtime_render_scaled_next}")
+if(runtime_render_scaled STREQUAL runtime_render_scaled_next)
+    message(FATAL_ERROR "Pinned native frame upload changed")
+endif()
 file(CONFIGURE OUTPUT "${runtime_file}"
-    CONTENT "#include \"caim_vif_trace.h\"\n#include \"gs_production_metrics.h\"\n#include \"gs_live_presenter.h\"\n#include \"capture/gs_frame_replay_export.h\"\n#include <exception>\n#include \"game_thread_guard.h\"\n#include \"kernel_functions.h\"\n#include \"strict_device_error.h\"\n#include \"sif_diagnostic.h\"\n#include \"sif_transport.h\"\n#include \"ee_transfer_diagnostic.h\"\n${runtime_presentation_metric}" @ONLY)
+    CONTENT "#include \"caim_vif_trace.h\"\n#include \"gs_production_metrics.h\"\n#include \"gs_live_presenter.h\"\n#include \"capture/gs_frame_replay_export.h\"\n#include <exception>\n#include \"game_thread_guard.h\"\n#include \"kernel_functions.h\"\n#include \"strict_device_error.h\"\n#include \"sif_diagnostic.h\"\n#include \"sif_transport.h\"\n#include \"ee_transfer_diagnostic.h\"\n${runtime_render_scaled}" @ONLY)
 set_source_files_properties("${runtime_file}" TARGET_DIRECTORY ps2_runtime PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib")
 get_target_property(runtime_sources ps2_runtime SOURCES)

@@ -7,11 +7,16 @@ layout(std430,binding=1) readonly buffer Commands {uint data[];};
 layout(std430,binding=2) readonly buffer Swizzle {uint tab[];};
 layout(std430,binding=3) readonly buffer TileTable {uint tiles[];};
 layout(std430,binding=4) readonly buffer TileIndices {uint indices[];};
+layout(std430,binding=5) buffer ShadowColor {uint shadowColor[];};
+layout(std430,binding=6) buffer ShadowDepth {uint shadowDepth[];};
+layout(std430,binding=7) buffer ShadowMask {uint shadowMask[];};
 layout(location=0) uniform uint start;
 layout(location=1) uniform uint count;
 layout(location=2) uniform uint originPacked;
 layout(location=3) uniform uint tileInfo;
 layout(location=4) uniform uint tileTableBase;
+layout(location=5) uniform uint shadowMode;
+layout(location=6) uniform uint shadowWidth;
 uint D(uint b,int i){return data[b+uint(i)];}
 int K(uint b,int i){return int(D(b,i));}
 float F(uint b,int i){return uintBitsToFloat(D(b,i));}
@@ -215,10 +220,9 @@ void main(){
     ivec2 origin=ivec2(int(originPacked&0xffffu),int(originPacked>>16u));
     ivec2 xy=origin+ivec2(gl_GlobalInvocationID.xy);
     int fp=K(start,4),zp=K(start,7);
+    if(shadowMode==1u&&(xy.x<0||xy.y<0||uint(xy.x)>=shadowWidth||uint(xy.y)>=512u))return;
     uint fbBase=D(start,2),fbw=D(start,3),zBase=D(start,6);
     uint colorAddr=addr(fp,fbBase,int(fbw),xy),depthAddr=addr(zp,zBase,int(fbw),xy);
-    bool loaded=false,touchedColor=false,touchedDepth=false;
-    uint rawColor=0,rawDepth=0;
     uint drkListOff=0u,drkListCnt=count;
     bool drkSequential=(tileInfo&0x80000000u)!=0u;
     if(!drkSequential){
@@ -230,6 +234,14 @@ void main(){
         drkListCnt=tiles[drkEntry+1u];
         drkListCnt=min(drkListCnt,count);
     }
+    uint sampleCount=shadowMode==1u?4u:1u;
+    bool anySampleTouchedColor=false,anySampleTouchedDepth=false;
+    for(uint sampleIndex=0u;sampleIndex<sampleCount;sampleIndex++){
+    uint sx=sampleIndex&1u,sy=sampleIndex>>1u;
+    uint shadowIdx=(((uint(xy.y)*2u+sy)*(shadowWidth*2u))+(uint(xy.x)*2u+sx));
+    bool loaded=shadowMode==1u,touchedColor=false,touchedDepth=false;
+    uint rawColor=shadowMode==1u?shadowColor[shadowIdx]:0u;
+    uint rawDepth=shadowMode==1u?shadowDepth[shadowIdx]:0u;
     for(uint j=0;j<drkListCnt;j++){
         uint drkIndex=drkSequential?j:indices[drkListOff+j];
         uint b=start+drkIndex*320u;
@@ -250,7 +262,7 @@ void main(){
         bool textured=(flags&1)!=0&&typ!=0&&typ!=1&&typ!=2;
         if(typ==6){
             vec2 a=pos(b,32),v1=pos(b,40);
-            vec2 p=vec2(xy)+0.5;
+                vec2 p=shadowMode==1u?vec2(xy)+vec2((float(sx)+0.5)/2.0,(float(sy)+0.5)/2.0):vec2(xy)+0.5;
             vec2 t=(p-min(a,v1))/max(abs(v1-a),vec2(1));
             uv=mix(stq(b,32).xy,stq(b,40).xy,t);
             col=rgba(D(b,43));z=D(b,42);fog=int(D(b,47));
@@ -285,7 +297,8 @@ void main(){
             z=uint(clamp(depth,double(0.0),double(4294967040.0)));
             fog=clamp(int(float(D(b,39))+float(int(D(b,47))-int(D(b,39)))*t),0,255);
         }else if(typ>=3&&typ<=5){
-            vec2 a=pos(b,32),v1=pos(b,40),v2=pos(b,48),p=vec2(xy)+0.5;
+            vec2 a=pos(b,32),v1=pos(b,40),v2=pos(b,48);
+            vec2 p=shadowMode==1u?vec2(xy)+vec2((float(sx)+0.5)/2.0,(float(sy)+0.5)/2.0):vec2(xy)+0.5;
             float den=(v1.y-v2.y)*(a.x-v2.x)+(v2.x-v1.x)*(a.y-v2.y);
             if(abs(den)<0.001)continue;
             float winding=den<0.0?-1.0:1.0,invAbsDenom=1.0/abs(den);
@@ -309,6 +322,12 @@ void main(){
         if(textured)col=combineTexture(b,col,filtered(b,uv));
         localWritePixel(b,xy,col,z,fog,fp,zp,colorAddr,depthAddr,rawColor,rawDepth,touchedColor,touchedDepth);
     }
+    if(shadowMode==1u){
+        if(touchedColor)shadowColor[shadowIdx]=rawColor;
+        if(touchedDepth)shadowDepth[shadowIdx]=rawDepth;
+        anySampleTouchedColor=anySampleTouchedColor||touchedColor;
+        anySampleTouchedDepth=anySampleTouchedDepth||touchedDepth;
+    }else{
     if(touchedColor){
         if(fp==2||fp==10)putHalf(colorAddr,rawColor);
         else if(fp==1)mem[colorAddr>>5]=(mem[colorAddr>>5]&0xff000000u)|(rawColor&0x00ffffffu);
@@ -319,6 +338,10 @@ void main(){
         else if(zp==49)mem[depthAddr>>5]=(mem[depthAddr>>5]&0xff000000u)|(rawDepth&0x00ffffffu);
         else mem[depthAddr>>5]=rawDepth;
     }
+    }
+    }
+    if(shadowMode==1u)
+        shadowMask[uint(xy.y)*shadowWidth+uint(xy.x)]=(anySampleTouchedColor?1u:0u)|(anySampleTouchedDepth?2u:0u);
 }
 )GLSL";
 inline constexpr char shaderSnapshot[] = R"GLSL(#version 430 core
@@ -326,16 +349,150 @@ layout(local_size_x=8,local_size_y=8) in;
 layout(std430,binding=0) readonly buffer Memory {uint mem[];};
 layout(std430,binding=2) readonly buffer Swizzle {uint tab[];};
 layout(std430,binding=5) writeonly buffer Snapshot {uint pixels[];};
+layout(std430,binding=6) readonly buffer ShadowColor {uint shadowColor[];};
 layout(location=0) uniform uint baseBlock;
 layout(location=1) uniform uint fbw;
 layout(location=2) uniform uint width;
 layout(location=3) uniform uint height;
+layout(location=4) uniform uint outputScale;
+layout(location=5) uniform uint useShadow;
+layout(location=6) uniform uint shadowStride;
 void main() {
     uint x=gl_GlobalInvocationID.x,y=gl_GlobalInvocationID.y;
+    uint outWidth=width*outputScale,outHeight=height*outputScale;
+    if(x>=outWidth||y>=outHeight)return;
+    if(useShadow!=0u){
+        pixels[y*outWidth+x]=(shadowColor[y*shadowStride+x]&0x00ffffffu)|0xff000000u;
+        return;
+    }
+    uint gx=x/outputScale,gy=y/outputScale;
+    uint a=(baseBlock*2048u+((gy/32u)*fbw+gx/64u)*65536u+
+        tab[(gy&31u)*64u+(gx&63u)])&33554431u;
+    pixels[y*outWidth+x]=(mem[a>>5u]&0x00ffffffu)|0xff000000u;
+}
+)GLSL";
+inline constexpr char shaderShadowInit[] = R"GLSL(#version 430 core
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,binding=0) readonly buffer Memory {uint mem[];};
+layout(std430,binding=2) readonly buffer Swizzle {uint tab[];};
+layout(std430,binding=5) writeonly buffer ShadowColor {uint shadowColor[];};
+layout(std430,binding=6) writeonly buffer ShadowDepth {uint shadowDepth[];};
+layout(std430,binding=7) writeonly buffer ShadowMask {uint shadowMask[];};
+layout(location=0) uniform uint baseBlock;
+layout(location=1) uniform uint fbw;
+layout(location=2) uniform uint fp;
+layout(location=3) uniform uint zbaseBlock;
+layout(location=4) uniform uint zp;
+layout(location=5) uniform uint width;
+layout(location=6) uniform uint height;
+uint addr(int p,uint base,int bw,ivec2 xy){
+    int w=64,h=32,off=0;
+    if(p==19){w=128;h=64;off=10240;}
+    else if(p==20){w=128;h=128;off=18432;}
+    else if((p&2)!=0&&(p<16||p>=48)){h=64;off=((p&8)!=0)?6144:2048;}
+    uint a=tab[off+(xy.y&(h-1))*w+(xy.x&(w-1))];
+    if(p>=48)a^=49152u;
+    return (base*2048u+uint((xy.y/h)*(bw*64/w)+xy.x/w)*65536u+a)&33554431u;
+}
+void main(){
+    uint x=gl_GlobalInvocationID.x,y=gl_GlobalInvocationID.y;
     if(x>=width||y>=height)return;
-    uint a=(baseBlock*2048u+((y/32u)*fbw+x/64u)*65536u+
-        tab[(y&31u)*64u+(x&63u)])&33554431u;
-    pixels[y*width+x]=(mem[a>>5u]&0x00ffffffu)|0xff000000u;
+    uint colorAddr=addr(int(fp),baseBlock,int(fbw),ivec2(x,y));
+    uint cv=mem[colorAddr>>5u];
+    uint rawColor=(fp==2u||fp==10u)?((cv>>(colorAddr&31u))&65535u):cv;
+    uint depthAddr=addr(int(zp),zbaseBlock,int(fbw),ivec2(x,y));
+    uint dv=mem[depthAddr>>5u];
+    uint rawDepth=(zp==50u||zp==58u)?((dv>>(depthAddr&31u))&65535u):
+                  (zp==49u?(dv&0x00ffffffu):dv);
+    for(uint sy=0u;sy<2u;sy++)for(uint sx=0u;sx<2u;sx++){
+        uint idx=((y*2u+sy)*(width*2u)+x*2u+sx);
+        shadowColor[idx]=rawColor;
+        shadowDepth[idx]=rawDepth;
+    }
+    shadowMask[y*width+x]=0u;
+}
+)GLSL";
+// max retains nearest sample; GEQUAL/GREATER over-occlusion is acceptable first pass.
+inline constexpr char shaderShadowResolve[] = R"GLSL(#version 430 core
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,binding=0) buffer Memory {uint mem[];};
+layout(std430,binding=2) readonly buffer Swizzle {uint tab[];};
+layout(std430,binding=5) readonly buffer ShadowColor {uint shadowColor[];};
+layout(std430,binding=6) readonly buffer ShadowDepth {uint shadowDepth[];};
+layout(std430,binding=7) buffer ShadowMask {uint shadowMask[];};
+layout(location=0) uniform uint baseBlock;
+layout(location=1) uniform uint fbw;
+layout(location=2) uniform uint fp;
+layout(location=3) uniform uint zbaseBlock;
+layout(location=4) uniform uint zp;
+layout(location=5) uniform uint width;
+layout(location=6) uniform uint originPacked;
+uint addr(int p,uint base,int bw,ivec2 xy){
+    int w=64,h=32,off=0;
+    if(p==19){w=128;h=64;off=10240;}
+    else if(p==20){w=128;h=128;off=18432;}
+    else if((p&2)!=0&&(p<16||p>=48)){h=64;off=((p&8)!=0)?6144:2048;}
+    uint a=tab[off+(xy.y&(h-1))*w+(xy.x&(w-1))];
+    if(p>=48)a^=49152u;
+    return (base*2048u+uint((xy.y/h)*(bw*64/w)+xy.x/w)*65536u+a)&33554431u;
+}
+void putHalf(uint a,uint v){
+    uint index=a>>5u,sh=a&16u,old=mem[index],desired;
+    do{
+        desired=(old&~(65535u<<sh))|((v&65535u)<<sh);
+        uint previous=atomicCompSwap(mem[index],old,desired);
+        if(previous==old)break;
+        old=previous;
+    }while(true);
+}
+ivec4 rgba(uint v){return ivec4((uvec4(v)>>uvec4(0,8,16,24))&255u);}
+uint packColor(ivec4 a){return uint(a.x)|(uint(a.y)<<8)|(uint(a.z)<<16)|(uint(a.w)<<24);}
+ivec4 expand16(uint v){return ivec4((v&31u)<<3,(v>>2)&248u,(v>>7)&248u,(v>>8)&128u);}
+uint framebufferRGBA(int p,uint rawColor){
+    if(p==2||p==10)return packColor(expand16(rawColor));
+    if(p==1)return (rawColor&0x00ffffffu)|0x80000000u;
+    return rawColor;
+}
+void main(){
+    ivec2 origin=ivec2(int(originPacked&0xffffu),int(originPacked>>16u));
+    ivec2 xy=origin+ivec2(gl_GlobalInvocationID.xy);
+    if(xy.x>=int(width)||xy.y>=512)return;
+    uint idxGuest=uint(xy.y)*width+uint(xy.x);
+    uint flags=shadowMask[idxGuest];
+    shadowMask[idxGuest]=0u;
+    if(flags==0u)return;
+    uint colorAddr=addr(int(fp),baseBlock,int(fbw),xy);
+    if((flags&1u)!=0u){
+        ivec4 c0,c1,c2,c3;
+        uint stride=width*2u,row=uint(xy.y)*2u,col=uint(xy.x)*2u;
+        uint s0=shadowColor[row*stride+col],s1=shadowColor[row*stride+col+1u];
+        uint s2=shadowColor[(row+1u)*stride+col],s3=shadowColor[(row+1u)*stride+col+1u];
+        if(fp==2u||fp==10u){c0=expand16(s0);c1=expand16(s1);c2=expand16(s2);c3=expand16(s3);}
+        else{c0=rgba(s0);c1=rgba(s1);c2=rgba(s2);c3=rgba(s3);}
+        ivec3 avg=(c0.rgb+c1.rgb+c2.rgb+c3.rgb+ivec3(2))/4;
+        uint raw;
+        if(fp==2u||fp==10u){
+            int alpha=(c0.a+c1.a+c2.a+c3.a)>=256?255:0;
+            uint pixel=packColor(ivec4(avg,alpha));
+            raw=((pixel>>3)&31u)|((pixel>>6)&992u)|((pixel>>9)&31744u)|((pixel>>16)&32768u);
+            putHalf(colorAddr,raw);
+        }else if(fp==1u){
+            raw=uint(avg.r)|(uint(avg.g)<<8)|(uint(avg.b)<<16);
+            mem[colorAddr>>5u]=(mem[colorAddr>>5u]&0xff000000u)|(raw&0x00ffffffu);
+        }else{
+            raw=packColor(ivec4(avg,(c0.a+c1.a+c2.a+c3.a+2)/4));
+            mem[colorAddr>>5u]=raw;
+        }
+    }
+    if((flags&2u)!=0u){
+        uint stride=width*2u,row=uint(xy.y)*2u,col=uint(xy.x)*2u;
+        uint maxDepth=max(max(shadowDepth[row*stride+col],shadowDepth[row*stride+col+1u]),
+                          max(shadowDepth[(row+1u)*stride+col],shadowDepth[(row+1u)*stride+col+1u]));
+        uint depthAddr=addr(int(zp),zbaseBlock,int(fbw),xy);
+        if(zp==50u||zp==58u)putHalf(depthAddr,maxDepth&65535u);
+        else if(zp==49u)mem[depthAddr>>5u]=(mem[depthAddr>>5u]&0xff000000u)|(maxDepth&0x00ffffffu);
+        else mem[depthAddr>>5u]=maxDepth;
+    }
 }
 )GLSL";
 inline constexpr char shaderFast[] = R"GLSL(#version 430 core

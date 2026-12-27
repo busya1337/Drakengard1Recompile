@@ -13,6 +13,19 @@ TEMPLATE = (Path(__file__).resolve().parents[1] / "config/Drakengard.ini").read_
 
 
 class IniDuplicateSectionTests(unittest.TestCase):
+    def test_gpu_scale_is_optional_and_limited_to_one_or_two(self):
+        Ini(TEMPLATE).validate()
+        Ini(TEMPLATE.replace("gpu_scale=1\n", "")).validate()
+        for scale in ("1", "2"):
+            candidate = Ini(TEMPLATE)
+            candidate.set("Graphics", "gpu_scale", scale)
+            candidate.validate()
+        for scale in ("0", "3", "-1", "garbage"):
+            candidate = Ini(TEMPLATE)
+            candidate.set("Graphics", "gpu_scale", scale)
+            with self.assertRaisesRegex(ValueError, "Graphics/gpu_scale"):
+                candidate.validate()
+
     def test_graphics_aspect_validation_and_old_config(self):
         Ini(TEMPLATE).validate()
         old = TEMPLATE.replace("aspect=16:9\n", "")

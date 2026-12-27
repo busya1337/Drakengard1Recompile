@@ -115,7 +115,7 @@ class Ini:
             if not value or any(c in value for c in "\r\n\0"):
                 raise ValueError(f"invalid Firmware/{key}")
         bounds = {"Audio": {"volume": (0, 100), "last_volume": (1, 100)},
-                  "Graphics": {"live_scale": (1, 4)},
+                  "Graphics": {"live_scale": (1, 4), "gpu_scale": (1, 2)},
                   "Launcher": {"window_width": (1, 100000), "window_height": (1, 100000)},
                   "Saves": {"active_slot": (1, 2147483647)}}
         for section, keys in bounds.items():
