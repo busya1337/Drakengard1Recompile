@@ -78,11 +78,26 @@ ApplicationWindow {
             return list
         }
         if (currentPage === "Графика" && controller.configValid) {
-            const options = controller.gameWindowSizeOptions
             const list = []
-            for (let i = 0; i < options.length; ++i) {
-                const option = options[i]
+            const sizeOptions = controller.gameWindowSizeOptions
+            for (let i = 0; i < sizeOptions.length; ++i) {
+                const option = sizeOptions[i]
                 list.push({label: option.label, kind: "game-window-size", width: option.width, height: option.height,
+                           objectName: "gameWindowSizeOption-" + i,
+                           enabled: !(controller.gameActive || controller.buildActive)})
+            }
+            const aspectOptions = controller.aspectOptions
+            for (let i = 0; i < aspectOptions.length; ++i) {
+                const option = aspectOptions[i]
+                list.push({label: option.label, kind: "graphics-aspect", value: option.value,
+                           objectName: "aspectOption-" + i,
+                           enabled: !(controller.gameActive || controller.buildActive)})
+            }
+            const gpuOptions = controller.gpuScaleOptions
+            for (let i = 0; i < gpuOptions.length; ++i) {
+                const option = gpuOptions[i]
+                list.push({label: option.label, kind: "graphics-gpu-scale", value: option.value,
+                           objectName: "gpuScaleOption-" + i,
                            enabled: !(controller.gameActive || controller.buildActive)})
             }
             return list
@@ -125,6 +140,51 @@ ApplicationWindow {
         }
         return start
     }
+    function findVisualByName(item, name) {
+        if (!item) return null
+        if (item.objectName === name) return item
+        const children = item.children
+        if (!children) return null
+        for (let i = 0; i < children.length; ++i) {
+            const found = findVisualByName(children[i], name)
+            if (found) return found
+        }
+        return null
+    }
+    function scrollItemIntoView(scrollItem, item) {
+        if (!scrollItem || !item || !scrollItem.contentItem) return
+        const content = scrollItem.contentItem
+        const pos = item.mapToItem(content, 0, 0)
+        const margin = 8
+        const maxY = Math.max(0, scrollItem.contentHeight - scrollItem.height)
+        let target = scrollItem.contentY
+        if (pos.y < target + margin) target = pos.y - margin
+        else if (pos.y + item.height > target + scrollItem.height - margin)
+            target = pos.y + item.height - scrollItem.height + margin
+        scrollItem.contentY = Math.max(0, Math.min(maxY, target))
+    }
+    function revealGraphicsControl(attempt) {
+        if (window.currentPage !== "Графика") return
+        const scrollItem = findVisualByName(window.contentItem, "graphicsScroll")
+        if (!scrollItem) return
+        const controls = window.pageControls()
+        if (window.contentIndex < 0 || window.contentIndex >= controls.length) return
+        const name = controls[window.contentIndex].objectName
+        if (!name) return
+        let target = findVisualByName(scrollItem, name)
+        if (!target && scrollItem.contentItem) target = findVisualByName(scrollItem.contentItem, name)
+        if (target) {
+            scrollItemIntoView(scrollItem, target)
+            return
+        }
+        if (attempt < 3)
+            Qt.callLater(function() { window.revealGraphicsControl(attempt + 1) })
+    }
+    function scheduleGraphicsReveal() {
+        if (window.currentPage !== "Графика" || window.focusZone !== 1) return
+        window.revealGraphicsControl(0)
+        Qt.callLater(function() { window.revealGraphicsControl(0) })
+    }
     function activateSidebar() {
         currentPage = pages[navIndex]
         focusZone = 1
@@ -136,6 +196,12 @@ ApplicationWindow {
         if (pageIndex >= 0) navIndex = pageIndex
         if (currentPage === "Сохранения") controller.refreshSaves()
         if (currentPage === "Debug") refreshDebugLog()
+        if (currentPage === "Графика")
+            Qt.callLater(function() { window.scheduleGraphicsReveal() })
+    }
+    onContentIndexChanged: {
+        if (currentPage === "Графика")
+            window.scheduleGraphicsReveal()
     }
     Timer { interval: 500; repeat: true; running: window.currentPage === "Debug"; onTriggered: window.refreshDebugLog() }
     function setBigPicture(on) {
@@ -173,6 +239,8 @@ ApplicationWindow {
         else if (item.kind === "mouse-invert-y") controller.setMouseSettings(controller.mouseSensitivity, controller.mouseInvertX, !controller.mouseInvertY, controller.mouseCenterRate)
         else if (item.kind === "test-menu") controller.setTestMenuEnabled(!controller.testMenuEnabled)
         else if (item.kind === "game-window-size") controller.setGameWindowSize(item.width, item.height)
+        else if (item.kind === "graphics-aspect") controller.setGraphicsAspect(item.value)
+        else if (item.kind === "graphics-gpu-scale") controller.setGpuScale(item.value)
         else if (item.kind === "mute") controller.setMuted(!controller.muted)
         else if (item.kind === "save-slot") controller.setActiveSaveSlot(item.slot)
         else if (item.kind === "open-saves") controller.openSavesFolder()
@@ -264,18 +332,48 @@ ApplicationWindow {
         if (action === 6) { setBigPicture(!bigPicture); return }
         const controls = pageControls()
         if (focusZone === 1 && currentPage === "Графика" && (action === 2 || action === 3)) {
-            const options = controller.gameWindowSizeOptions
-            if (options.length) {
-                let current = 0
-                for (let i = 0; i < options.length; ++i) {
-                    if (options[i].width === controller.gameWidth && options[i].height === controller.gameHeight) {
-                        current = i
-                        break
+            if (contentIndex >= 0 && contentIndex < controls.length) {
+                const focused = controls[contentIndex]
+                const direction = action === 3 ? 1 : -1
+                if (focused.kind === "game-window-size") {
+                    const options = controller.gameWindowSizeOptions
+                    if (options.length) {
+                        let current = 0
+                        for (let i = 0; i < options.length; ++i) {
+                            if (options[i].width === controller.gameWidth && options[i].height === controller.gameHeight) {
+                                current = i
+                                break
+                            }
+                        }
+                        const next = (current + direction + options.length) % options.length
+                        contentIndex = next
+                        controller.setGameWindowSize(options[next].width, options[next].height)
                     }
+                } else if (focused.kind === "graphics-aspect") {
+                    const options = controller.aspectOptions
+                    let current = 0
+                    for (let i = 0; i < options.length; ++i) {
+                        if (options[i].value === controller.graphicsAspect) {
+                            current = i
+                            break
+                        }
+                    }
+                    const next = (current + direction + options.length) % options.length
+                    contentIndex = controller.gameWindowSizeOptions.length + next
+                    controller.setGraphicsAspect(options[next].value)
+                } else if (focused.kind === "graphics-gpu-scale") {
+                    const options = controller.gpuScaleOptions
+                    let current = 0
+                    for (let i = 0; i < options.length; ++i) {
+                        if (options[i].value === controller.graphicsGpuScale) {
+                            current = i
+                            break
+                        }
+                    }
+                    const next = (current + direction + options.length) % options.length
+                    contentIndex = controller.gameWindowSizeOptions.length + controller.aspectOptions.length + next
+                    controller.setGpuScale(options[next].value)
                 }
-                const next = (current + (action === 3 ? 1 : -1) + options.length) % options.length
-                contentIndex = next
-                controller.setGameWindowSize(options[next].width, options[next].height)
             }
             return
         }
@@ -353,6 +451,8 @@ ApplicationWindow {
             if (window.focusZone === 1 && window.currentPage === "Графика" && controls.length &&
                     (window.contentIndex >= controls.length || !controls[window.contentIndex].enabled))
                 window.contentIndex = window.firstEnabled(controls, window.contentIndex, 1)
+            if (window.currentPage === "Графика")
+                Qt.callLater(function() { window.scheduleGraphicsReveal() })
         }
         function onVerificationChanged() {
             const controls = window.pageControls()
@@ -994,39 +1094,100 @@ ApplicationWindow {
                             Text { text:"Меняется только громкость игры. Системная громкость не затрагивается."; color:"#a99e8e"; wrapMode:Text.WordWrap; Layout.fillWidth:true }
                             Text { text:controller.audioError; color:"#d58a81"; visible:text.length>0 }
                         }
-                        ColumnLayout {
-                            anchors.fill:parent; visible:controller.configValid&&window.currentPage==="Графика"; spacing:8
-                            Text { text:"Размер игрового окна"; color:"#e0c47e"; font.pixelSize:17 }
-                            Text { text:"Применяется при следующем запуске игры."; color:"#a99e8e"; wrapMode:Text.WordWrap; Layout.fillWidth:true }
-                            Repeater {
-                                objectName:"gameWindowSizeOptions"
-                                model:controller.gameWindowSizeOptions
-                                delegate:GButton {
-                                    required property var modelData
-                                    required property int index
-                                    objectName:"gameWindowSizeOption-"+index
-                                    text:modelData.label
-                                    Layout.fillWidth:true
-                                    implicitHeight:38
-                                    enabled:!(controller.gameActive||controller.buildActive)
-                                    current:modelData.width===controller.gameWidth&&modelData.height===controller.gameHeight
-                                    selected:window.focusZone===1&&window.currentPage==="Графика"&&window.contentIndex===index
-                                    onClicked:{window.focusZone=1;window.contentIndex=index;controller.setGameWindowSize(modelData.width,modelData.height)}
+                        Flickable {
+                            id: graphicsScroll
+                            objectName: "graphicsScroll"
+                            anchors.fill: parent
+                            visible: controller.configValid && window.currentPage === "Графика"
+                            clip: true
+                            contentWidth: width
+                            contentHeight: graphicsContent.implicitHeight
+                            boundsBehavior: Flickable.StopAtBounds
+                            ColumnLayout {
+                                id: graphicsContent
+                                width: graphicsScroll.width
+                                spacing: 8
+                                Text { text:"Применяется при следующем запуске игры."; color:"#a99e8e"; wrapMode:Text.WordWrap; Layout.fillWidth:true }
+                                Text { text:"Размер игрового окна"; color:"#e0c47e"; font.pixelSize:17 }
+                                Repeater {
+                                    objectName:"gameWindowSizeOptions"
+                                    model:controller.gameWindowSizeOptions
+                                    delegate:GButton {
+                                        required property var modelData
+                                        required property int index
+                                        objectName:"gameWindowSizeOption-"+index
+                                        text:modelData.label
+                                        Layout.fillWidth:true
+                                        implicitHeight:38
+                                        enabled:!(controller.gameActive||controller.buildActive)
+                                        current:modelData.width===controller.gameWidth&&modelData.height===controller.gameHeight
+                                        selected:window.focusZone===1&&window.currentPage==="Графика"&&window.contentIndex===index
+                                        onClicked:{window.focusZone=1;window.contentIndex=index;controller.setGameWindowSize(modelData.width,modelData.height)}
+                                    }
                                 }
-                            }
-                            Text {
-                                objectName:"graphicsErrorText"
-                                text:controller.graphicsError
-                                visible:text.length>0
-                                color:"#d58a81"
-                                wrapMode:Text.WordWrap
-                                Layout.fillWidth:true
-                            }
-                            Text { text:"Остальные параметры станут доступны после поддержки движком."; color:"#a99e8e"; wrapMode:Text.WordWrap; Layout.fillWidth:true }
-                            Repeater {
-                                objectName:"graphicsOptions"
-                                model:["Режим окна","Монитор","Пропорции","Внутренний масштаб","Вертикальная синхронизация","Фильтрация текстур","Счётчик FPS"]
-                                delegate:GButton { required property string modelData; required property int index; objectName:"graphicsOption-"+index; text:modelData+" — Пока не поддерживается движком"; enabled:false; selected:false; Layout.fillWidth:true; implicitHeight:38 }
+                                Text { text:"Пропорции"; color:"#e0c47e"; font.pixelSize:17 }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Repeater {
+                                        objectName:"aspectOptions"
+                                        model:controller.aspectOptions
+                                        delegate:GButton {
+                                            required property var modelData
+                                            required property int index
+                                            objectName:"aspectOption-"+index
+                                            text:modelData.label
+                                            Layout.fillWidth:true
+                                            implicitHeight:38
+                                            enabled:!(controller.gameActive||controller.buildActive)
+                                            current:modelData.value===controller.graphicsAspect
+                                            selected:window.focusZone===1&&window.currentPage==="Графика"&&window.contentIndex===controller.gameWindowSizeOptions.length+index
+                                            onClicked:{window.focusZone=1;window.contentIndex=controller.gameWindowSizeOptions.length+index;controller.setGraphicsAspect(modelData.value)}
+                                        }
+                                    }
+                                }
+                                Text { text:"Внутренний масштаб GPU"; color:"#e0c47e"; font.pixelSize:17 }
+                                Text {
+                                    objectName:"gpuScaleHint"
+                                    text:"2× включает GPU 4-выборочный суперсэмплинг и 2× прогрессивный снапшот. Непрогрессивная презентация остаётся в нативном размере; неподдерживаемые команды автоматически откатываются на 1×."
+                                    color:"#a99e8e"
+                                    wrapMode:Text.WordWrap
+                                    Layout.fillWidth:true
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Repeater {
+                                        objectName:"gpuScaleOptions"
+                                        model:controller.gpuScaleOptions
+                                        delegate:GButton {
+                                            required property var modelData
+                                            required property int index
+                                            objectName:"gpuScaleOption-"+index
+                                            text:modelData.label
+                                            Layout.fillWidth:true
+                                            implicitHeight:38
+                                            enabled:!(controller.gameActive||controller.buildActive)
+                                            current:modelData.value===controller.graphicsGpuScale
+                                            selected:window.focusZone===1&&window.currentPage==="Графика"&&window.contentIndex===controller.gameWindowSizeOptions.length+controller.aspectOptions.length+index
+                                            onClicked:{window.focusZone=1;window.contentIndex=controller.gameWindowSizeOptions.length+controller.aspectOptions.length+index;controller.setGpuScale(modelData.value)}
+                                        }
+                                    }
+                                }
+                                Text {
+                                    objectName:"graphicsErrorText"
+                                    text:controller.graphicsError
+                                    visible:text.length>0
+                                    color:"#d58a81"
+                                    wrapMode:Text.WordWrap
+                                    Layout.fillWidth:true
+                                }
+                                Text { text:"Остальные параметры станут доступны после поддержки движком."; color:"#a99e8e"; wrapMode:Text.WordWrap; Layout.fillWidth:true }
+                                Repeater {
+                                    objectName:"graphicsOptions"
+                                    model:["Режим окна","Монитор","Вертикальная синхронизация","Фильтрация текстур","Счётчик FPS"]
+                                    delegate:GButton { required property string modelData; required property int index; objectName:"graphicsOption-"+index; text:modelData+" — Пока не поддерживается движком"; enabled:false; selected:false; Layout.fillWidth:true; implicitHeight:38 }
+                                }
                             }
                         }
                         ColumnLayout {

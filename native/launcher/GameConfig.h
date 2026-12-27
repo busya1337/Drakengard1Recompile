@@ -17,6 +17,8 @@ public:
     int liveScale() const { return value.liveScale; }
     int gameWidth() const { return value.gameWidth; }
     int gameHeight() const { return value.gameHeight; }
+    QString aspect() const { return QString::fromStdString(value.aspect); }
+    int gpuScale() const { return value.gpuScale; }
     int windowWidth() const { return value.windowWidth; }
     int windowHeight() const { return value.windowHeight; }
     double mouseSensitivity() const { return value.mouse.sensitivity; }

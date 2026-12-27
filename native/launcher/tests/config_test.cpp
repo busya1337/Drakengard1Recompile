@@ -38,6 +38,8 @@ private slots:
         QVERIFY(!config.testMenuEnabled());
         QCOMPARE(config.gameWidth(), 0);
         QCOMPARE(config.gameHeight(), 0);
+        QCOMPARE(config.aspect(), QString("16:9"));
+        QCOMPARE(config.gpuScale(), 1);
         QVERIFY(!config.rawBytes().isEmpty());
 
         const QByteArray original = configBytes(dir.path());
@@ -89,7 +91,7 @@ private slots:
         const QByteArray graphicsConfig =
             "[Config]\nversion=1\n\n[Firmware]\nboot_elf=data/boot.elf\niso=old.iso\n\n"
             "[Graphics]\n; keep graphics comment\nlive_scale=2\ngame_width=1600\ngame_height=900\n"
-            "unknown_graphics=preserve\n\n"
+            "aspect=4:3\ngpu_scale=2\nunknown_graphics=preserve\n\n"
             "[Launcher]\nwindow_width=1111\nwindow_height=777\n";
         QVERIFY(writeConfig(dir.path(), graphicsConfig));
         GameConfig config;
@@ -97,6 +99,8 @@ private slots:
         QVERIFY2(GameConfig::read(GameConfig::configPath(dir.path()), &config, &error), qPrintable(error));
         QCOMPARE(config.gameWidth(), 1600);
         QCOMPARE(config.gameHeight(), 900);
+        QCOMPARE(config.aspect(), QString("4:3"));
+        QCOMPARE(config.gpuScale(), 2);
         QCOMPARE(config.liveScale(), 2);
         QCOMPARE(config.windowWidth(), 1111);
         QCOMPARE(config.windowHeight(), 777);
@@ -106,12 +110,46 @@ private slots:
         const auto saved = file.readAll();
         QVERIFY(saved.contains("game_width=1600"));
         QVERIFY(saved.contains("game_height=900"));
+        QVERIFY(saved.contains("aspect=4:3"));
+        QVERIFY(saved.contains("gpu_scale=2"));
         QVERIFY(saved.contains("live_scale=2"));
         QVERIFY(saved.contains("; keep graphics comment"));
         QVERIFY(saved.contains("unknown_graphics=preserve"));
         QVERIFY(saved.contains("window_width=1111"));
         QVERIFY(saved.contains("window_height=777"));
         QVERIFY(saved.contains("iso=new.iso"));
+    }
+
+    void missingOrInvalidAspectAndGpuScaleFallBackToDefaults() {
+        {
+            QTemporaryDir dir;
+            const QByteArray oldConfig =
+                "[Config]\nversion=1\n\n[Firmware]\nboot_elf=data/boot.elf\niso=old.iso\n\n"
+                "[Graphics]\nlive_scale=2\ngame_width=1600\ngame_height=900\n";
+            QVERIFY(writeConfig(dir.path(), oldConfig));
+            GameConfig config;
+            QString error;
+            QVERIFY2(GameConfig::read(GameConfig::configPath(dir.path()), &config, &error), qPrintable(error));
+            QCOMPARE(config.aspect(), QString("16:9"));
+            QCOMPARE(config.gpuScale(), 1);
+            QCOMPARE(config.gameWidth(), 1600);
+            QCOMPARE(config.gameHeight(), 900);
+            QCOMPARE(config.liveScale(), 2);
+        }
+        {
+            QTemporaryDir dir;
+            const QByteArray invalidConfig =
+                "[Config]\nversion=1\n\n[Firmware]\nboot_elf=data/boot.elf\niso=old.iso\n\n"
+                "[Graphics]\n; keep graphics comment\nlive_scale=2\naspect=16:10\ngpu_scale=3\n"
+                "unknown_graphics=preserve\n";
+            QVERIFY(writeConfig(dir.path(), invalidConfig));
+            GameConfig config;
+            QString error;
+            QVERIFY2(GameConfig::read(GameConfig::configPath(dir.path()), &config, &error), qPrintable(error));
+            QCOMPARE(config.aspect(), QString("16:9"));
+            QCOMPARE(config.gpuScale(), 1);
+            QCOMPARE(config.liveScale(), 2);
+        }
     }
 
     void partialOrInvalidGameWindowSizeFallsBackToAuto() {

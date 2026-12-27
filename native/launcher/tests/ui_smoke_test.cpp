@@ -616,13 +616,18 @@ private slots:
         QCOMPARE(windowSizeOptions->property("count").toInt(), 4);
         auto* options = root->findChild<QObject*>("graphicsOptions");
         QVERIFY(options);
-        QCOMPARE(options->property("count").toInt(), 7);
-        for (int i=0; i<7; ++i) {
+        QCOMPARE(options->property("count").toInt(), 5);
+        const QStringList expectedDisabled{"Режим окна", "Монитор", "Вертикальная синхронизация", "Фильтрация текстур", "Счётчик FPS"};
+        for (int i=0; i<5; ++i) {
             QQuickItem* option = nullptr;
             QVERIFY(QMetaObject::invokeMethod(options, "itemAt", Q_RETURN_ARG(QQuickItem*, option), Q_ARG(int, i)));
             QVERIFY(option);
             QVERIFY(!option->property("enabled").toBool());
-            QVERIFY(option->property("text").toString().contains("Пока не поддерживается движком"));
+            const QString text = option->property("text").toString();
+            QVERIFY(text.contains("Пока не поддерживается движком"));
+            QVERIFY2(text.contains(expectedDisabled[i]), qPrintable(text));
+            QVERIFY(!text.contains("Пропорции"));
+            QVERIFY(!text.contains("Внутренний масштаб"));
         }
         root->setProperty("currentPage", "Управление");
         QCoreApplication::processEvents();
@@ -750,13 +755,18 @@ private slots:
         QVERIFY(customItem->property("selected").toBool());
         auto* disabledOptions = root->findChild<QObject*>("graphicsOptions");
         QVERIFY(disabledOptions);
-        QCOMPARE(disabledOptions->property("count").toInt(), 7);
-        for (int i = 0; i < 7; ++i) {
+        QCOMPARE(disabledOptions->property("count").toInt(), 5);
+        const QStringList expectedDisabled{"Режим окна", "Монитор", "Вертикальная синхронизация", "Фильтрация текстур", "Счётчик FPS"};
+        for (int i = 0; i < 5; ++i) {
             QQuickItem* option = nullptr;
             QVERIFY(QMetaObject::invokeMethod(disabledOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, option), Q_ARG(int, i)));
             QVERIFY(option);
             QVERIFY(!option->property("enabled").toBool());
-            QVERIFY(option->property("text").toString().contains("Пока не поддерживается движком"));
+            const QString text = option->property("text").toString();
+            QVERIFY(text.contains("Пока не поддерживается движком"));
+            QVERIFY2(text.contains(expectedDisabled[i]), qPrintable(text));
+            QVERIFY(!text.contains("Пропорции"));
+            QVERIFY(!text.contains("Внутренний масштаб"));
         }
 
         controller.setVolume(42);
@@ -857,6 +867,258 @@ private slots:
         QVERIFY(!controller.graphicsError().isEmpty());
         QCOMPARE(configText(), bytesBeforeInvalid);
         controller.launching = false;
+
+        QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
+        engine.rootObjects().clear();
+    }
+    void graphicsAspectAndGpuScaleSelectionPersistsAndRejectsInvalid() {
+        Fixture f;
+        QVERIFY(f.create());
+        const QByteArray customConfig = QString(
+            "[Config]\nversion=1\n\n[Firmware]\nboot_elf=%1\niso=%2\n"
+            "\n[Input]\nversion=1\nactive=default\n\n[Input.profile.default]\ndevice=0\n"
+            "\n[Audio]\nvolume=5\nlast_volume=5\n"
+            "\n[Graphics]\n; keep graphics comment\nlive_scale=2\n"
+            "game_width=1600\ngame_height=900\naspect=4:3\ngpu_scale=2\nunknown_graphics=preserve\n"
+            "\n[Launcher]\nwindow_width=1111\nwindow_height=777\n"
+            "\n[Saves]\nactive_card=saves/Slot1.ps2\n\n[Debug]\nEXTRA=preserve\n")
+            .arg(QDir(f.root).relativeFilePath(f.elf), QDir(f.root).relativeFilePath(f.iso)).toUtf8();
+        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), customConfig));
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QCOMPARE(controller.graphicsAspect(), QString("4:3"));
+        QCOMPARE(controller.graphicsGpuScale(), 2);
+        const auto aspectOpts = controller.aspectOptions();
+        QCOMPARE(aspectOpts.size(), 2);
+        QCOMPARE(aspectOpts[0].toMap()["value"].toString(), QString("16:9"));
+        QCOMPARE(aspectOpts[0].toMap()["label"].toString(), QString("16:9"));
+        QVERIFY(!aspectOpts[0].toMap()["current"].toBool());
+        QCOMPARE(aspectOpts[1].toMap()["value"].toString(), QString("4:3"));
+        QCOMPARE(aspectOpts[1].toMap()["label"].toString(), QString("4:3"));
+        QVERIFY(aspectOpts[1].toMap()["current"].toBool());
+        const auto gpuOpts = controller.gpuScaleOptions();
+        QCOMPARE(gpuOpts.size(), 2);
+        QCOMPARE(gpuOpts[0].toMap()["value"].toInt(), 1);
+        QCOMPARE(gpuOpts[0].toMap()["label"].toString(), QString("1×"));
+        QVERIFY(!gpuOpts[0].toMap()["current"].toBool());
+        QCOMPARE(gpuOpts[1].toMap()["value"].toInt(), 2);
+        QCOMPARE(gpuOpts[1].toMap()["label"].toString(), QString("2×"));
+        QVERIFY(gpuOpts[1].toMap()["current"].toBool());
+
+        auto configText = [&]() {
+            QFile file(launcher::GameConfig::configPath(f.root));
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        auto preservedSettings = [&]() {
+            const QByteArray text = configText();
+            return text.contains("live_scale=2") && text.contains("; keep graphics comment") &&
+                   text.contains("unknown_graphics=preserve") && text.contains("game_width=1600") &&
+                   text.contains("game_height=900") && text.contains("window_width=1190") &&
+                   text.contains("window_height=730") && text.contains("volume=42") &&
+                   text.contains("EXTRA=preserve");
+        };
+
+        QQmlApplicationEngine engine;
+        qmlProblems.clear();
+        auto* root = loadUi(engine, controller);
+        QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
+        auto* window = qobject_cast<QQuickWindow*>(root);
+        QVERIFY(window);
+        root->setProperty("width", 1280);
+        root->setProperty("height", 800);
+        window->showNormal();
+        QCoreApplication::processEvents();
+        root->setProperty("wizardOpen", false);
+        root->setProperty("currentPage", "Графика");
+        root->setProperty("focusZone", 1);
+        QCoreApplication::processEvents();
+
+        auto* graphicsScroll = root->findChild<QObject*>("graphicsScroll");
+        QVERIFY(graphicsScroll);
+        auto* aspectRepeater = root->findChild<QObject*>("aspectOptions");
+        QVERIFY(aspectRepeater);
+        QCOMPARE(aspectRepeater->property("count").toInt(), 2);
+        for (int i = 0; i < 2; ++i) {
+            QQuickItem* item = nullptr;
+            QVERIFY(QMetaObject::invokeMethod(aspectRepeater, "itemAt", Q_RETURN_ARG(QQuickItem*, item), Q_ARG(int, i)));
+            QVERIFY(item);
+            QCOMPARE(item->objectName(), QString("aspectOption-%1").arg(i));
+            QCOMPARE(item->property("text").toString(), i == 0 ? QString("16:9") : QString("4:3"));
+            QCOMPARE(item->property("current").toBool(), i == 1);
+            QVERIFY(item->property("enabled").toBool());
+        }
+        auto* gpuRepeater = root->findChild<QObject*>("gpuScaleOptions");
+        QVERIFY(gpuRepeater);
+        QCOMPARE(gpuRepeater->property("count").toInt(), 2);
+        for (int i = 0; i < 2; ++i) {
+            QQuickItem* item = nullptr;
+            QVERIFY(QMetaObject::invokeMethod(gpuRepeater, "itemAt", Q_RETURN_ARG(QQuickItem*, item), Q_ARG(int, i)));
+            QVERIFY(item);
+            QCOMPARE(item->objectName(), QString("gpuScaleOption-%1").arg(i));
+            QCOMPARE(item->property("text").toString(), i == 0 ? QString("1×") : QString("2×"));
+            QCOMPARE(item->property("current").toBool(), i == 1);
+            QVERIFY(item->property("enabled").toBool());
+        }
+        auto* disabledOptions = root->findChild<QObject*>("graphicsOptions");
+        QVERIFY(disabledOptions);
+        QCOMPARE(disabledOptions->property("count").toInt(), 5);
+        const QStringList expectedDisabled{"Режим окна", "Монитор", "Вертикальная синхронизация", "Фильтрация текстур", "Счётчик FPS"};
+        for (int i = 0; i < 5; ++i) {
+            QQuickItem* option = nullptr;
+            QVERIFY(QMetaObject::invokeMethod(disabledOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, option), Q_ARG(int, i)));
+            QVERIFY(option);
+            QVERIFY(!option->property("enabled").toBool());
+            const QString text = option->property("text").toString();
+            QVERIFY(text.contains("Пока не поддерживается движком"));
+            QVERIFY2(text.contains(expectedDisabled[i]), qPrintable(text));
+            QVERIFY(!text.contains("Пропорции"));
+            QVERIFY(!text.contains("Внутренний масштаб"));
+        }
+        auto* gpuHint = root->findChild<QObject*>("gpuScaleHint");
+        QVERIFY(gpuHint);
+        const QString hint = gpuHint->property("text").toString();
+        QVERIFY(hint.contains("4-выборочный"));
+        QVERIFY(hint.contains("прогрессивный"));
+        QVERIFY(hint.contains("нативном размере"));
+
+        controller.setVolume(42);
+        controller.saveUiGeometry(1190, 730);
+        QByteArray saved = configText();
+        QVERIFY(saved.contains("aspect=4:3"));
+        QVERIFY(saved.contains("gpu_scale=2"));
+        QVERIFY(preservedSettings());
+
+        const int sizeCount = controller.gameWindowSizeOptions().length();
+        const int aspectBase = sizeCount;
+        const int gpuBase = sizeCount + controller.aspectOptions().length();
+        QCOMPARE(sizeCount, 5);
+
+        root->setProperty("contentIndex", aspectBase);
+        action(controller, 4);
+        QCOMPARE(controller.graphicsAspect(), QString("16:9"));
+        saved = configText();
+        QVERIFY(saved.contains("aspect=16:9"));
+        QVERIFY(saved.contains("gpu_scale=2"));
+        QVERIFY(preservedSettings());
+        QCoreApplication::processEvents();
+        QQuickItem* aspect0 = nullptr;
+        QVERIFY(QMetaObject::invokeMethod(aspectRepeater, "itemAt", Q_RETURN_ARG(QQuickItem*, aspect0), Q_ARG(int, 0)));
+        QVERIFY(aspect0 && aspect0->property("current").toBool());
+
+        root->setProperty("contentIndex", aspectBase + 1);
+        action(controller, 4);
+        QCOMPARE(controller.graphicsAspect(), QString("4:3"));
+        QVERIFY(configText().contains("aspect=4:3"));
+        QVERIFY(preservedSettings());
+
+        root->setProperty("contentIndex", aspectBase);
+        action(controller, 4);
+        QCOMPARE(controller.graphicsAspect(), QString("16:9"));
+        action(controller, 3);
+        QCOMPARE(controller.graphicsAspect(), QString("4:3"));
+        QCOMPARE(root->property("contentIndex").toInt(), aspectBase + 1);
+        action(controller, 2);
+        QCOMPARE(controller.graphicsAspect(), QString("16:9"));
+        QCOMPARE(root->property("contentIndex").toInt(), aspectBase);
+
+        root->setProperty("contentIndex", gpuBase);
+        action(controller, 4);
+        QCOMPARE(controller.graphicsGpuScale(), 1);
+        saved = configText();
+        QVERIFY(saved.contains("gpu_scale=1"));
+        QVERIFY(saved.contains("aspect=16:9"));
+        QVERIFY(preservedSettings());
+        QCoreApplication::processEvents();
+        QQuickItem* gpu0 = nullptr;
+        QVERIFY(QMetaObject::invokeMethod(gpuRepeater, "itemAt", Q_RETURN_ARG(QQuickItem*, gpu0), Q_ARG(int, 0)));
+        QVERIFY(gpu0 && gpu0->property("current").toBool());
+
+        root->setProperty("contentIndex", gpuBase + 1);
+        action(controller, 4);
+        QCOMPARE(controller.graphicsGpuScale(), 2);
+        saved = configText();
+        QVERIFY(saved.contains("gpu_scale=2"));
+        QVERIFY(preservedSettings());
+
+        root->setProperty("contentIndex", gpuBase);
+        action(controller, 3);
+        QCOMPARE(controller.graphicsGpuScale(), 1);
+        QCOMPARE(root->property("contentIndex").toInt(), gpuBase);
+        action(controller, 2);
+        QCOMPARE(controller.graphicsGpuScale(), 2);
+        QCOMPARE(root->property("contentIndex").toInt(), gpuBase + 1);
+
+        auto* mainColumn = root->findChild<QObject*>("mainColumn");
+        QVERIFY(mainColumn);
+        QVERIFY(QMetaObject::invokeMethod(mainColumn, "forceActiveFocus"));
+        QTRY_VERIFY_WITH_TIMEOUT(mainColumn->property("activeFocus").toBool(), 2000);
+        root->setProperty("contentIndex", aspectBase);
+        QCoreApplication::processEvents();
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(controller.graphicsAspect(), QString("4:3"));
+        QCOMPARE(root->property("contentIndex").toInt(), aspectBase + 1);
+        QTest::keyClick(window, Qt::Key_Left);
+        QCOMPARE(controller.graphicsAspect(), QString("16:9"));
+        QCOMPARE(root->property("contentIndex").toInt(), aspectBase);
+
+        QVERIFY(controller.setGpuScale(1));
+        root->setProperty("contentIndex", gpuBase);
+        QCoreApplication::processEvents();
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(root->property("contentIndex").toInt(), gpuBase + 1);
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(controller.graphicsGpuScale(), 2);
+        QVERIFY(configText().contains("gpu_scale=2"));
+        QVERIFY(preservedSettings());
+
+        const QByteArray bytesBeforeInvalid = configText();
+        QSignalSpy graphicsChanged(&controller, &launcher::LauncherController::graphicsChanged);
+        QVERIFY(!controller.setGraphicsAspect("16:10"));
+        QCOMPARE(controller.graphicsError(), QString("Недопустимые пропорции."));
+        QCOMPARE(configText(), bytesBeforeInvalid);
+        QVERIFY(!controller.setGraphicsAspect(""));
+        QCOMPARE(controller.graphicsError(), QString("Недопустимые пропорции."));
+        QCOMPARE(configText(), bytesBeforeInvalid);
+        QVERIFY(!controller.setGpuScale(3));
+        QCOMPARE(controller.graphicsError(), QString("Недопустимый внутренний масштаб GPU."));
+        QCOMPARE(configText(), bytesBeforeInvalid);
+        QVERIFY(!controller.setGpuScale(0));
+        QCOMPARE(controller.graphicsError(), QString("Недопустимый внутренний масштаб GPU."));
+        QCOMPARE(configText(), bytesBeforeInvalid);
+        QVERIFY(graphicsChanged.count() >= 4);
+        QCoreApplication::processEvents();
+        auto* errorText = root->findChild<QObject*>("graphicsErrorText");
+        QVERIFY(errorText);
+        QCOMPARE(errorText->property("text").toString(), QString("Недопустимый внутренний масштаб GPU."));
+        QVERIFY(errorText->property("visible").toBool());
+
+        QVERIFY(controller.setGraphicsAspect("4:3"));
+        QVERIFY(controller.graphicsError().isEmpty());
+        QVERIFY(configText().contains("aspect=4:3"));
+        QVERIFY(preservedSettings());
+        QCoreApplication::processEvents();
+        QVERIFY(!errorText->property("visible").toBool());
+
+        const QByteArray bytesBeforeActive = configText();
+        controller.launching = true;
+        QVERIFY(!controller.setGameWindowSize(1280, 720));
+        QCOMPARE(controller.graphicsError(), QString("Настройки графики нельзя менять во время игры."));
+        QVERIFY(!controller.setGraphicsAspect("16:9"));
+        QCOMPARE(controller.graphicsError(), QString("Настройки графики нельзя менять во время игры."));
+        QVERIFY(!controller.setGpuScale(1));
+        QCOMPARE(controller.graphicsError(), QString("Настройки графики нельзя менять во время игры."));
+        QCOMPARE(configText(), bytesBeforeActive);
+        controller.launching = false;
+
+        controller.kitBuildActive = true;
+        QVERIFY(!controller.setGameWindowSize(1280, 720));
+        QCOMPARE(controller.graphicsError(), QString("Настройки графики нельзя менять во время сборки."));
+        QVERIFY(!controller.setGraphicsAspect("16:9"));
+        QCOMPARE(controller.graphicsError(), QString("Настройки графики нельзя менять во время сборки."));
+        QVERIFY(!controller.setGpuScale(1));
+        QCOMPARE(controller.graphicsError(), QString("Настройки графики нельзя менять во время сборки."));
+        QCOMPARE(configText(), bytesBeforeActive);
+        controller.kitBuildActive = false;
 
         QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
         engine.rootObjects().clear();

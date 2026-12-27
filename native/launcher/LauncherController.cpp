@@ -91,6 +91,12 @@ bool updateConfigFile(const QString& dir, QByteArray* raw,
     *raw = QByteArray(updated.data(), static_cast<qsizetype>(updated.size()));
     return true;
 }
+QString graphicsUnavailableError(const LauncherController& controller) {
+    if (controller.gameActive()) return "Настройки графики нельзя менять во время игры.";
+    if (controller.buildActive()) return "Настройки графики нельзя менять во время сборки.";
+    if (!controller.configValid()) return "Настройки графики недоступны: config/Drakengard.ini не прочитан.";
+    return {};
+}
 }
 
 LauncherController::LauncherController(QString gameDir, ExpectedHashes hashes, QObject* parent)
@@ -830,9 +836,8 @@ bool LauncherController::setMouseSettings(double sensitivity, bool invertX, bool
     return true;
 }
 bool LauncherController::setGameWindowSize(int width, int height) {
-    if (gameActive() || !validConfig) {
-        graphicsErrorText = gameActive() ? "Размер игрового окна нельзя менять во время игры."
-                                         : "Размер игрового окна недоступен: config/Drakengard.ini не прочитан.";
+    if (gameActive() || buildActive() || !validConfig) {
+        graphicsErrorText = graphicsUnavailableError(*this);
         emit graphicsChanged();
         return false;
     }
@@ -887,6 +892,92 @@ QVariantList LauncherController::gameWindowSizeOptions() const {
                                       {"current", true}});
     }
     return options;
+}
+bool LauncherController::setGraphicsAspect(const QString& aspect) {
+    if (gameActive() || buildActive() || !validConfig) {
+        graphicsErrorText = graphicsUnavailableError(*this);
+        emit graphicsChanged();
+        return false;
+    }
+    if (!drakengard::config::validAspect(aspect.toStdString())) {
+        graphicsErrorText = "Недопустимые пропорции.";
+        emit graphicsChanged();
+        return false;
+    }
+    if (aspect == config.aspect()) {
+        graphicsErrorText.clear();
+        emit graphicsChanged();
+        return true;
+    }
+    QString error;
+    if (!updateConfigFile(dir, &configOriginalBytes, [=](auto& cfg) {
+            cfg.aspect = aspect.toStdString();
+            return true;
+        }, &error)) {
+        graphicsErrorText = "Не удалось сохранить пропорции: " + error;
+        emit graphicsChanged();
+        return false;
+    }
+    QString readError;
+    if (!GameConfig::read(configFile, &config, &readError)) {
+        graphicsErrorText = "Настройки сохранены, но не удалось перечитать config/Drakengard.ini: " + readError;
+        emit graphicsChanged();
+        return false;
+    }
+    configOriginalBytes = config.rawBytes();
+    graphicsErrorText.clear();
+    emit graphicsChanged();
+    return true;
+}
+bool LauncherController::setGpuScale(int scale) {
+    if (gameActive() || buildActive() || !validConfig) {
+        graphicsErrorText = graphicsUnavailableError(*this);
+        emit graphicsChanged();
+        return false;
+    }
+    if (!drakengard::config::validGpuScale(scale)) {
+        graphicsErrorText = "Недопустимый внутренний масштаб GPU.";
+        emit graphicsChanged();
+        return false;
+    }
+    if (scale == config.gpuScale()) {
+        graphicsErrorText.clear();
+        emit graphicsChanged();
+        return true;
+    }
+    QString error;
+    if (!updateConfigFile(dir, &configOriginalBytes, [=](auto& cfg) {
+            cfg.gpuScale = scale;
+            return true;
+        }, &error)) {
+        graphicsErrorText = "Не удалось сохранить внутренний масштаб GPU: " + error;
+        emit graphicsChanged();
+        return false;
+    }
+    QString readError;
+    if (!GameConfig::read(configFile, &config, &readError)) {
+        graphicsErrorText = "Настройки сохранены, но не удалось перечитать config/Drakengard.ini: " + readError;
+        emit graphicsChanged();
+        return false;
+    }
+    configOriginalBytes = config.rawBytes();
+    graphicsErrorText.clear();
+    emit graphicsChanged();
+    return true;
+}
+QVariantList LauncherController::aspectOptions() const {
+    const QString current = config.aspect();
+    return {
+        QVariantMap{{"value", "16:9"}, {"label", "16:9"}, {"current", current == "16:9"}},
+        QVariantMap{{"value", "4:3"}, {"label", "4:3"}, {"current", current == "4:3"}}
+    };
+}
+QVariantList LauncherController::gpuScaleOptions() const {
+    const int current = config.gpuScale();
+    return {
+        QVariantMap{{"value", 1}, {"label", QStringLiteral("1×")}, {"current", current == 1}},
+        QVariantMap{{"value", 2}, {"label", QStringLiteral("2×")}, {"current", current == 2}}
+    };
 }
 bool LauncherController::setTestMenuEnabled(bool enabled) {
     if (gameActive() || !validConfig) {

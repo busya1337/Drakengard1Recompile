@@ -74,6 +74,10 @@ class LauncherController : public QObject {
     Q_PROPERTY(int gameHeight READ gameHeight NOTIFY graphicsChanged)
     Q_PROPERTY(QString graphicsError READ graphicsError NOTIFY graphicsChanged)
     Q_PROPERTY(QVariantList gameWindowSizeOptions READ gameWindowSizeOptions NOTIFY graphicsChanged)
+    Q_PROPERTY(QString graphicsAspect READ graphicsAspect NOTIFY graphicsChanged)
+    Q_PROPERTY(int graphicsGpuScale READ graphicsGpuScale NOTIFY graphicsChanged)
+    Q_PROPERTY(QVariantList aspectOptions READ aspectOptions NOTIFY graphicsChanged)
+    Q_PROPERTY(QVariantList gpuScaleOptions READ gpuScaleOptions NOTIFY graphicsChanged)
     Q_PROPERTY(bool testMenuEnabled READ testMenuEnabled NOTIFY debugSettingsChanged)
     Q_PROPERTY(QString debugSettingsError READ debugSettingsError NOTIFY debugSettingsChanged)
     Q_PROPERTY(QString savesError READ savesError NOTIFY savesChanged)
@@ -145,6 +149,10 @@ public:
     int gameHeight() const { return config.gameHeight(); }
     QString graphicsError() const { return graphicsErrorText; }
     QVariantList gameWindowSizeOptions() const;
+    QString graphicsAspect() const { return config.aspect(); }
+    int graphicsGpuScale() const { return config.gpuScale(); }
+    QVariantList aspectOptions() const;
+    QVariantList gpuScaleOptions() const;
     bool testMenuEnabled() const { return config.testMenuEnabled(); }
     QString debugSettingsError() const { return debugSettingsErrorText; }
     QString savesError() const { return savesErrorText; }
@@ -186,6 +194,8 @@ public:
     Q_INVOKABLE void setMuted(bool muted);
     Q_INVOKABLE bool setMouseSettings(double sensitivity, bool invertX, bool invertY, double centerRate);
     Q_INVOKABLE bool setGameWindowSize(int width, int height);
+    Q_INVOKABLE bool setGraphicsAspect(const QString& aspect);
+    Q_INVOKABLE bool setGpuScale(int scale);
     Q_INVOKABLE bool setTestMenuEnabled(bool enabled);
     Q_INVOKABLE void refreshSaves();
     Q_INVOKABLE bool setActiveSaveSlot(int slot);
