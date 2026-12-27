@@ -28,6 +28,28 @@ def synthetic_grid():
     return FUNCTION + "".join(blocks) + "}\n"
 
 
+def synthetic_minmax(bindings, fd):
+    blocks = []
+    for pc, opcode, operation, ft in bindings:
+        left, right = f"ctx->vu0_vf[{fd}]", f"ctx->vu0_vf[{ft}]"
+        blocks.append(f"    // 0x{pc:x}: 0x{opcode:x}  synthetic\n"
+                      f"    ctx->pc = 0x{pc:x}u;\n"
+                      f"    {{ __m128 res = _mm_{operation}_ps({left}, {right}); "
+                      "__m128i mask = _mm_set_epi32(0, -1, -1, -1); "
+                      f"{left} = _mm_blendv_ps({left}, res, _mm_castsi128_ps(mask)); }}\n")
+    return FUNCTION + "".join(blocks) + "}\n"
+
+
+def synthetic_activation():
+    return synthetic_minmax(((0x130848, 0x4bc2212f, "min", 2),
+                             (0x13084c, 0x4bc3212b, "max", 3)), 4)
+
+
+def synthetic_clamp():
+    return synthetic_minmax(((0x1b827c, 0x4bcd632f, "min", 13),
+                             (0x1b8280, 0x4bce632b, "max", 14)), 12)
+
+
 class Vu0RegistersTests(unittest.TestCase):
     def test_discard_write_keeps_rhs_and_vf0_reads(self):
         source = FUNCTION + "    ctx->vu0_vf[0] = READ128(side_effect());\n    consume(ctx->vu0_vf[0]);\n}\n"
@@ -68,6 +90,35 @@ class Vu0RegistersTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             vu.prepare_source(vu.prepare_source(synthetic_grid(), vu.GRID_UNIT), vu.GRID_UNIT)
 
+    def test_activation_bindings_and_drift(self):
+        source = synthetic_activation()
+        result = vu.prepare_source(source, vu.ACTIVATION_UNIT)
+        self.assertEqual(result.count("drakengard::eeVu0MinMaxXyz("), 2)
+        for broken in (source.replace("0x4bc2212f", "0x4bc2212e"),
+                       source.replace("_mm_set_epi32(0, -1", "_mm_set_epi32(-1, -1", 1),
+                       source.replace("ctx->vu0_vf[3]", "ctx->vu0_vf[5]"),
+                       source + source):
+            with self.assertRaises(ValueError):
+                vu.prepare_source(broken, vu.ACTIVATION_UNIT)
+
+    def test_clamp_bindings_and_drift(self):
+        source = synthetic_clamp()
+        result = vu.prepare_source(source, vu.CLAMP_UNIT)
+        self.assertIn("eeVu0MinMaxXyz(ctx->vu0_vf[12], ctx->vu0_vf[13], false)", result)
+        self.assertIn("eeVu0MinMaxXyz(ctx->vu0_vf[12], ctx->vu0_vf[14], true)", result)
+        self.assertEqual(vu.prepare_source(source, "unrelated.cpp"), source)
+        for broken in (source.replace("0x4bcd632f", "0x4bcd632e"),
+                       source.replace("0x4bce632b", "0x4bce632a"),
+                       source.replace("_mm_set_epi32(0, -1", "_mm_set_epi32(-1, -1", 1),
+                       source.replace("ctx->vu0_vf[12]", "ctx->vu0_vf[11]", 1),
+                       source.replace("ctx->vu0_vf[13]", "ctx->vu0_vf[14]", 1),
+                       source.replace("_mm_max_ps", "_mm_min_ps", 1),
+                       source + source):
+            with self.assertRaises(ValueError):
+                vu.prepare_source(broken, vu.CLAMP_UNIT)
+        with self.assertRaises(ValueError):
+            vu.prepare_source(result, vu.CLAMP_UNIT)
+
     def test_no_input_access_before_opt_in(self):
         with patch.object(Path, "read_bytes", side_effect=AssertionError("input read")):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -78,6 +129,8 @@ class Vu0RegistersTests(unittest.TestCase):
             root = Path(directory); source = root / "source"; source.mkdir()
             elf = root / "fixture.elf"; elf.write_bytes(b"synthetic-only-input")
             (source / vu.GRID_UNIT).write_text(synthetic_grid(), encoding="utf-8")
+            (source / vu.ACTIVATION_UNIT).write_text(synthetic_activation(), encoding="utf-8")
+            (source / vu.CLAMP_UNIT).write_text(synthetic_clamp(), encoding="utf-8")
             (source / "other.cpp").write_text(FUNCTION + "ctx->vu0_vf[0] = f();\n}", encoding="utf-8")
             unchanged = FUNCTION + "    ctx->vu0_vf[1] = ctx->vu0_vf[0];\n}\n"
             (source / "unchanged.cpp").write_text(unchanged, encoding="utf-8")
@@ -87,11 +140,11 @@ class Vu0RegistersTests(unittest.TestCase):
                     vu.prepare(source, output, elf)
                 self.assertFalse(output.exists())
                 with patch.object(vu, "expected", return_value=hashlib.sha256(elf.read_bytes()).hexdigest()):
-                    self.assertEqual(vu.prepare(source, output, elf), (3, 2))
+                    self.assertEqual(vu.prepare(source, output, elf), (5, 4))
                     self.assertFalse((output / "unchanged.cpp").exists())
                     self.assertEqual((source / "unchanged.cpp").read_text(), unchanged)
                     stamp = (output / vu.GRID_UNIT).stat().st_mtime_ns
-                    self.assertEqual(vu.prepare(source, output, elf), (3, 0))
+                    self.assertEqual(vu.prepare(source, output, elf), (5, 0))
                     self.assertEqual((output / vu.GRID_UNIT).stat().st_mtime_ns, stamp)
                     self.assertEqual((source / vu.GRID_UNIT).read_text(), synthetic_grid())
                     # An unchanged original is stale if it exists in sparse output.
@@ -101,6 +154,15 @@ class Vu0RegistersTests(unittest.TestCase):
                     (output / "unchanged.cpp").unlink()
                     with self.assertRaises(ValueError):
                         vu.prepare(source, root / "public", elf)
+                    (source / vu.CLAMP_UNIT).write_text("broken", encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        vu.prepare(source, root / "build/broken-clamp", elf)
+                    self.assertFalse((root / "build/broken-clamp").exists())
+                    (source / vu.CLAMP_UNIT).unlink()
+                    with self.assertRaises(ValueError):
+                        vu.prepare(source, root / "build/missing-clamp", elf)
+                    self.assertFalse((root / "build/missing-clamp").exists())
+                    (source / vu.CLAMP_UNIT).write_text(synthetic_clamp(), encoding="utf-8")
                     (source / vu.GRID_UNIT).write_text("broken", encoding="utf-8")
                     fresh = root / "build/fresh"
                     with self.assertRaises(ValueError):

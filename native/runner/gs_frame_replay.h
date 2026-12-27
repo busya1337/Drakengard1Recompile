@@ -878,7 +878,7 @@ private:
             beginInterval(backend, tick, vram, displayConfigured, std::move(image));
             return {};
         }
-        if (tick < frame.startTick || tick - frame.startTick != 1)
+        if (tick < frame.startTick || ((producer || rolling) && tick - frame.startTick != 1))
             reject(GsReplayFrame::Status::Discontinuous);
         frame.endTick = tick;
         if (producer && frame.status == GsReplayFrame::Status::Complete && compactImages) {

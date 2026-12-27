@@ -122,6 +122,15 @@ Preparation lives in `scripts/build_pal.py`, `scripts/translate_pal.py` and rela
 
 GitHub CI runs preparation on Ubuntu/Windows with Python 3.10/3.13, then per-OS builds combine the launcher with native smoke/`ps2_recomp`. It publishes the `canary-linux-x64` and `canary-windows-x64` launcher bundles and a combined bundle with MANIFEST and SHA256SUMS. To build a full Windows x64 kit from a selected commit, manually run `.github/workflows/canary-kit.yml` (`workflow_dispatch`); it publishes only `canary-kit-windows-x64` for that run. Other canary artifacts are not published by this manual workflow. The kit includes the toolchain, bundled Python, FFmpeg, source, `setup.cmd`, canary launcher and recompiler; it can build the runner locally with the user's own ISO, while game packaging remains local because it requires private inputs. Windows-native full local setup, game execution and gameplay remain unverified.
 
+For optional local VU0 binding checks, first prepare the private lift in `generated/lift-011` and configure the native build so `build/native/private_headers` and the PS2Recomp runtime includes under `tools/ps2recomp` are available. On Windows, put LLVM-MinGW's `bin` directory on `PATH` so both `clang++` and its runtime DLLs are available. From the repository root, run:
+
+```powershell
+python tests/run_vu0_activation_test.py
+python tests/run_vu0_clamp_test.py
+```
+
+These compile prepared instruction sequences locally; they are not public CI tests and do not launch the game. The clamp test checks stored position bits with controlled stale MAC flags, not collision correctness. Keep the private lift and generated test artifacts out of Git.
+
 ## Git workflow
 
 Use `main` for stable releases and `develop` for integration. Keep `features` and `hotfix` as starter branches based on `develop` and `main`, respectively. Refresh each starter from its base before use. Create `feature/<short-name>` from `features` and open a pull request to `develop` for review. Create `hotfix-<short-name>` from `hotfix`, then review and merge the pull request into `main`. Merge the fix into `develop` as well. When integration is ready for release, open a pull request from `develop` to `main` for review.

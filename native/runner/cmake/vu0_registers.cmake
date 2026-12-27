@@ -14,6 +14,8 @@ function(drakengard_prepare_vu0_registers source_variable source_directory outpu
     # this new helper keeps unrelated unity units and the existing PCH stable.
     configure_file("${REPO_ROOT}/native/runner/ee_vu0_sub.h"
         "${CMAKE_BINARY_DIR}/private_headers/ee_vu0_sub.h" COPYONLY)
+    configure_file("${REPO_ROOT}/native/runner/ee_vu0_minmax.h"
+        "${CMAKE_BINARY_DIR}/private_headers/ee_vu0_minmax.h" COPYONLY)
     set(prepared_sources)
     foreach(source IN LISTS ${source_variable})
         get_filename_component(name "${source}" NAME)

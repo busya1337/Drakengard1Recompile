@@ -7,6 +7,8 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 GRID_UNIT = "fn_002408DC_0x2408dc.cpp"
+ACTIVATION_UNIT = "fn_00130828_0x130828.cpp"
+CLAMP_UNIT = "fn_001B8244_0x1b8244.cpp"
 MARKER = "// Prepared macro-VU register semantics v1."
 DISCARD = "drakengard::discardVu0Write"
 # Game bindings are restricted to two instruction identities. The surrounding
@@ -18,6 +20,25 @@ VF0 = r"ctx\s*->\s*vu0_vf\s*\[\s*0\s*\]"
 WRITE = re.compile(VF0 + r"\s*=(?!=)")
 SIMPLE_WRITE = re.compile(VF0 + r"[ \t]*=[ \t]*(?P<rhs>[^;\n]+);")
 OTHER_WRITE = re.compile(VF0 + r"\s*(?:[+*/&|^-]=|\+\+|--)")
+
+
+def _gameplay_minmax(text, pc, opcode, operation, fd, ft):
+    if len(re.findall(rf"^    // 0x{pc:x}:", text, re.MULTILINE)) != 1:
+        raise ValueError(f"Pinned gameplay min/max instruction duplicated/missing at {pc:#x}")
+    left = f"ctx->vu0_vf[{fd}]"
+    right = f"ctx->vu0_vf[{ft}]"
+    body = (f"{{ __m128 res = _mm_{operation}_ps({left}, {right}); "
+            "__m128i mask = _mm_set_epi32(0, -1, -1, -1); "
+            f"{left} = _mm_blendv_ps({left}, res, _mm_castsi128_ps(mask)); }}")
+    pattern = re.compile(
+        rf"(?P<comment>    // 0x{pc:x}: 0x{opcode:x}  [^\n]+\n)"
+        + re.escape(f"    ctx->pc = 0x{pc:x}u;\n    {body}"))
+    if len(list(pattern.finditer(text))) != 1:
+        raise ValueError(f"Pinned gameplay min/max instruction shape changed at {pc:#x}")
+    replacement = (rf"\g<comment>    ctx->pc = 0x{pc:x}u;" + "\n"
+                   f"    {left} = drakengard::eeVu0MinMaxXyz({left}, {right}, "
+                   f"{'true' if operation == 'max' else 'false'});")
+    return pattern.sub(lambda m: m.expand(replacement), text, count=1)
 
 
 def _grid_sub(text, binding):
@@ -45,11 +66,20 @@ def _grid_sub(text, binding):
 
 def prepare_source(text, name):
     """Pure transform. Accept originals only, so prepared text cannot hide drift."""
-    if MARKER in text or DISCARD in text or '"ee_vu0_sub.h"' in text:
+    if MARKER in text or DISCARD in text or '"ee_vu0_sub.h"' in text or '"ee_vu0_minmax.h"' in text:
         raise ValueError("Expected original generated source, not a prepared unit")
     if OTHER_WRITE.search(text):
         raise ValueError("Unreviewed VF0 assignment operator")
     changed = False
+    minmax = name in (ACTIVATION_UNIT, CLAMP_UNIT)
+    if name == ACTIVATION_UNIT:
+        text = _gameplay_minmax(text, 0x130848, 0x4bc2212f, "min", 4, 2)
+        text = _gameplay_minmax(text, 0x13084c, 0x4bc3212b, "max", 4, 3)
+        changed = True
+    elif name == CLAMP_UNIT:
+        text = _gameplay_minmax(text, 0x1b827c, 0x4bcd632f, "min", 12, 13)
+        text = _gameplay_minmax(text, 0x1b8280, 0x4bce632b, "max", 12, 14)
+        changed = True
     if name == GRID_UNIT:
         for binding in GRID_SUBS:
             text = _grid_sub(text, binding)
@@ -66,7 +96,8 @@ def prepare_source(text, name):
                 raise ValueError("Unreviewed nested VF0 assignment")
         text = SIMPLE_WRITE.sub(lambda m: f'{DISCARD}({m.group("rhs")});', text)
         changed = True
-    return (MARKER + '\n#include "ee_vu0_sub.h"\n' + text) if changed else text
+    return (MARKER + '\n#include "ee_vu0_sub.h"\n'
+            + ('#include "ee_vu0_minmax.h"\n' if minmax else '') + text) if changed else text
 
 
 def prepare(source, output, elf):
@@ -80,6 +111,10 @@ def prepare(source, output, elf):
     paths = sorted(source.glob("*.cpp"))
     if not any(path.name == GRID_UNIT for path in paths):
         raise ValueError("Missing pinned grid compiler unit")
+    if not any(path.name == ACTIVATION_UNIT for path in paths):
+        raise ValueError("Missing pinned activation compiler unit")
+    if not any(path.name == CLAMP_UNIT for path in paths):
+        raise ValueError("Missing pinned movement clamp compiler unit")
     # Validate the complete batch before creating/replacing compiler units.
     prepared = []
     for path in paths:

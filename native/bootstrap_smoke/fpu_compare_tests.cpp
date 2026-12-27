@@ -19,14 +19,20 @@ void comparisons() {
         Case{0x007fffff,0x80000001,true,false,true}, // denormals compare as zero
         Case{0x00800000,0x007fffff,false,false,false}, // first normal remains nonzero
         Case{0x80800000,0x80000001,false,true,true},
-        Case{0x3f800000,0x7fffffff,false,true,true}, // real PS2 max sentinel, not host NaN
-        Case{0xffffffff,0xbf800000,false,true,true}, // negative max sentinel
-        Case{0x7fffffff,0x7f800000,true,false,true}, // all exponent255 patterns clamp
-        Case{0xff800001,0xffc00000,true,false,true},
-        Case{0x7f7fffff,0x7fffffff,true,false,true}, // pinned clamp boundary
-        Case{0xff7fffff,0xffffffff,true,false,true},
-        Case{0x7f7ffffe,0x7fffffff,false,true,true},
-        Case{0xff7ffffe,0xffffffff,false,false,false},
+        Case{0x3f800000,0x7fffffff,false,true,true}, // exponent255 stays above normals
+        Case{0xffffffff,0xbf800000,false,true,true},
+        Case{0x7fffffff,0x7f800000,false,false,false}, // exponent255 fractions remain distinct
+        Case{0xff800001,0xffc00000,false,false,false}, // negative exponent255 order reverses
+        Case{0x7f7fffff,0x7f800000,false,true,true}, // exponent boundary
+        Case{0xff7fffff,0xff800000,false,false,false}, // negative exponent boundary reverses
+        Case{0x7f800000,0x7f800001,false,true,true},
+        Case{0xff800000,0xff800001,false,false,false},
+        Case{0xff800001,0xff800000,false,true,true},
+        Case{0xffc00000,0xff800001,false,true,true},
+        Case{0x7f800001,0x7fffffff,false,true,true},
+        Case{0xff7fffff,0xffffffff,false,false,false},
+        Case{0x7fc12345,0x7fc12345,true,false,true}, // identical positive extended operand
+        Case{0xffc12345,0xffc12345,true,false,true}, // identical negative extended operand
         Case{0x3f800000,0x3f800001,false,true,true} // no incidental low-bit truncation
     };
     for (const auto& item:cases) {
@@ -36,6 +42,7 @@ void comparisons() {
         require(drakengard::eeFpuLessEqual(left,right)==item.lessEqual,"C.LE domain mismatch");
         require(drakengard::eeFpuEqual(right,left)==item.equal,"C.EQ is not symmetric");
         require(drakengard::eeFpuLess(right,left)==(!item.equal && !item.less),"reverse ordering mismatch");
+        require(drakengard::eeFpuLessEqual(right,left)==(!item.less),"reverse inclusive ordering mismatch");
     }
 }
 void nearestCandidate() {
