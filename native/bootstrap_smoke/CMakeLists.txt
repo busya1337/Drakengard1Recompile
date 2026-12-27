@@ -145,6 +145,16 @@ if(EXISTS "${vu_root}/ps2xRuntime/include/ps2_runtime_macros.h")
     else()
         target_compile_options(trace_macro PRIVATE -msse4.1)
     endif()
+    add_executable(ee_fpu_compare_binding fpu_compare_binding_tests.cpp)
+    target_include_directories(ee_fpu_compare_binding BEFORE PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/combined_macros"
+        ../runner "${vu_root}/ps2xRuntime/include" "${vu_root}/ps2xRuntime/src/lib"
+        "${vu_root}/ps2xIOP/include")
+    if(MSVC)
+        target_compile_options(ee_fpu_compare_binding PRIVATE /arch:AVX2)
+    else()
+        target_compile_options(ee_fpu_compare_binding PRIVATE -msse4.1)
+    endif()
+    add_test(NAME ee_fpu_compare_generated_binding COMMAND ee_fpu_compare_binding)
 endif()
 if(TARGET trace_macro)
     add_test(NAME reference_trace_macro COMMAND "${CMAKE_COMMAND}" -E env
