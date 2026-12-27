@@ -18,6 +18,22 @@ int main() {
     CHECK(parseText(defaultTemplateText(),&c));
     CHECK(hasValidFirmwareShape(c));
     CHECK(c.activeSlot==1);
+    CHECK(c.perfOverlay=="simple");
+    for (const auto* mode : {"off","simple","detailed","profiler"}) {
+        CHECK(validPerfOverlay(mode));
+        auto text=std::string(defaultTemplateText());
+        const auto at=text.find("perf_overlay=simple");
+        CHECK(at!=std::string::npos);
+        text.replace(at,19,std::string("perf_overlay=")+mode);
+        CHECK(parseText(text,&c)&&c.perfOverlay==mode);
+    }
+    for (const auto* mode : {"", "Simple", "detailedx", "unknown"}) {
+        auto text=std::string(defaultTemplateText());
+        const auto at=text.find("perf_overlay=simple");
+        CHECK(at!=std::string::npos);
+        text.replace(at,19,std::string("perf_overlay=")+mode);
+        CHECK(parseText(text,&c)&&c.perfOverlay=="simple");
+    }
     for (const int slot : {1,2,10,999}) {
         auto text=std::string(defaultTemplateText());
         const auto at=text.find("active_slot=1");
@@ -36,7 +52,11 @@ int main() {
     const auto activeSlotAt=oldTemplate.find("active_slot=1");
     CHECK(activeSlotAt!=std::string::npos);
     oldTemplate.erase(activeSlotAt,std::string("active_slot=1\n").size());
+    const auto overlayAt=oldTemplate.find("perf_overlay=simple\n");
+    CHECK(overlayAt!=std::string::npos);
+    oldTemplate.erase(overlayAt,std::string("perf_overlay=simple\n").size());
     CHECK(parseText(oldTemplate,&c)&&c.activeSlot==1);
+    CHECK(c.perfOverlay=="simple");
     CHECK(c.mouse.sensitivity==0.003f&&c.mouse.centerRate==0.01f&&!c.mouse.invertX&&c.mouse.invertY);
     CHECK(!c.debug.testMenu);
     IniFile doc; CHECK(IniFile::parse("; keep\n[Unknown]\nx=one\nx=two\n",&doc));
@@ -71,6 +91,7 @@ int main() {
     const auto temp=std::filesystem::temp_directory_path()/"drakengard-config-test";
     std::error_code ec;std::filesystem::remove_all(temp,ec);std::filesystem::create_directories(temp);
     CHECK(ensureConfig(temp));std::string raw;CHECK(loadConfig(temp,&c,&raw));CHECK(hasValidFirmwareShape(c));
+    CHECK(raw.find("perf_overlay=simple")!=std::string::npos);
     {
         ConfigManager manager;
         const auto managerDir=temp/"manager";
@@ -83,6 +104,8 @@ int main() {
         ConfigManager created;
         CHECK(created.load(missing,true));CHECK(created.loaded());
         CHECK(std::filesystem::is_regular_file(missing/"config"/"Drakengard.ini"));
+        CHECK(created.snapshot().perfOverlay=="simple");
+        CHECK(!created.update([](auto& v){v.perfOverlay="Simple";return true;}));
         CHECK(manager.load(managerDir,true));CHECK(manager.loaded());
         CHECK(manager.updateMouse(Mouse{.25f,false,true,.3f}));
         DrakengardConfig reloaded;CHECK(loadConfig(managerDir,&reloaded));
@@ -110,10 +133,14 @@ int main() {
     CHECK(updateConfig(temp,raw,[](auto& v){v.volume=33;v.activeSlot=3;return true;}));
     CHECK(!updateConfig(temp,{},[](auto& v){v.activeSlot=0;return true;}));
     CHECK(!updateConfig(temp,{},[](auto& v){v.activeSlot=-1;return true;}));
+    CHECK(!updateConfig(temp,{},[](auto& v){v.perfOverlay="Simple";return true;}));
     CHECK(loadConfig(temp,&c,&raw));CHECK(c.volume==33&&c.activeSlot==3);
     CHECK(updateConfig(temp,raw,[](auto& v){v.volume=33;v.mouse.sensitivity=0.125f;v.mouse.invertY=true;v.debug.testMenu=true;return true;}));
     CHECK(!updateConfig(temp,raw,[](auto&){return true;}));
     CHECK(loadConfig(temp,&c));CHECK(c.volume==33&&c.mouse.sensitivity==0.125f&&c.mouse.invertY&&c.debug.testMenu);
+    CHECK(loadConfig(temp,&c,&raw));
+    CHECK(updateConfig(temp,raw,[](auto& v){v.perfOverlay="profiler";return true;},&raw));
+    CHECK(loadConfig(temp,&c,&raw)&&c.perfOverlay=="profiler"&&raw.find("perf_overlay=profiler")!=std::string::npos);
     CHECK(loadConfig(temp,&c,&raw));
     CHECK(updateConfig(temp,raw,[](auto& v){v.mouse.sensitivity=0.0001f;v.mouse.centerRate=1.0f;return true;},&raw));
     CHECK(loadConfig(temp,&c)&&c.mouse.sensitivity==0.0001f&&c.mouse.centerRate==1.0f);
@@ -121,6 +148,8 @@ int main() {
     CHECK(loadConfig(temp,&c,&raw));
     CHECK(updateConfig(temp,raw,[](auto& v){v.volume=34;return true;}));
     CHECK(loadConfig(temp,&c,&raw)&&c.volume==34&&raw.find("; user comment")!=std::string::npos&&raw.find("x=kept")!=std::string::npos&&raw.find("custom_flag=kept")!=std::string::npos&&raw.find("; debug comment")!=std::string::npos);
+    CHECK(updateConfig(temp,raw,[](auto& v){v.perfOverlay="detailed";return true;}));
+    CHECK(loadConfig(temp,&c,&raw)&&c.perfOverlay=="detailed"&&c.liveScale==1&&raw.find("live_scale=1")!=std::string::npos&&raw.find("; user comment")!=std::string::npos&&raw.find("x=kept")!=std::string::npos&&raw.find("custom_flag=kept")!=std::string::npos&&raw.find("; debug comment")!=std::string::npos);
     const std::string inputText="[Input]\nversion=2\nactive=custom\n; preserve input\n[Input.profile.custom]\ndevice=9\ncustom_binding=YES\n";
     {std::ofstream f(temp/"config"/"Drakengard.ini",std::ios::trunc);f<<raw<<inputText;}
     CHECK(loadConfig(temp,&c,&raw));

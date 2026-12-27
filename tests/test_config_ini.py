@@ -13,6 +13,20 @@ TEMPLATE = (Path(__file__).resolve().parents[1] / "config/Drakengard.ini").read_
 
 
 class IniDuplicateSectionTests(unittest.TestCase):
+    def test_perf_overlay_validation(self):
+        Ini(TEMPLATE).validate()
+        for value in ("off", "simple", "detailed", "profiler"):
+            candidate = Ini(TEMPLATE)
+            candidate.set("Graphics", "perf_overlay", value)
+            candidate.validate()
+        for value in ("", "OFF", "Simple", "unknown", "simplex"):
+            candidate = Ini(TEMPLATE)
+            candidate.set("Graphics", "perf_overlay", value)
+            with self.assertRaisesRegex(ValueError, "Graphics/perf_overlay"):
+                candidate.validate()
+        old = TEMPLATE.replace("perf_overlay=simple\n", "")
+        Ini(old).validate()
+
     def test_active_slot_validation(self):
         Ini(TEMPLATE).validate()
         for slot in ("1", "2", "10", "999", "2147483647"):

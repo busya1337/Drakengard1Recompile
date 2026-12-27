@@ -124,6 +124,9 @@ class Ini:
                 if value is not None and (not re.fullmatch(r"[0-9]+", value)
                                           or not low <= int(value) <= high):
                     raise ValueError(f"invalid {section}/{key}")
+        perf_overlay = self.get("Graphics", "perf_overlay")
+        if perf_overlay is not None and perf_overlay not in ("off", "simple", "detailed", "profiler"):
+            raise ValueError("invalid Graphics/perf_overlay")
         for key, low, high in (("sensitivity", 0.0001, 1.0), ("center_rate", 0.0, 1.0)):
             value = self.get("Mouse", key)
             if value is not None:
