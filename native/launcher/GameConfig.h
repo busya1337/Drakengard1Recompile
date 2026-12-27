@@ -15,6 +15,8 @@ public:
     int volume() const { return value.volume; }
     int lastVolume() const { return value.lastVolume; }
     int liveScale() const { return value.liveScale; }
+    int gameWidth() const { return value.gameWidth; }
+    int gameHeight() const { return value.gameHeight; }
     int windowWidth() const { return value.windowWidth; }
     int windowHeight() const { return value.windowHeight; }
     double mouseSensitivity() const { return value.mouse.sensitivity; }

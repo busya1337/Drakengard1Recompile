@@ -77,6 +77,16 @@ ApplicationWindow {
             list.push({label:"Инверсия мыши Y", kind:"mouse-invert-y", enabled:true})
             return list
         }
+        if (currentPage === "Графика" && controller.configValid) {
+            const options = controller.gameWindowSizeOptions
+            const list = []
+            for (let i = 0; i < options.length; ++i) {
+                const option = options[i]
+                list.push({label: option.label, kind: "game-window-size", width: option.width, height: option.height,
+                           enabled: !(controller.gameActive || controller.buildActive)})
+            }
+            return list
+        }
         if (currentPage === "Звук")
             return [{label:"Громкость", kind:"volume", enabled:!controller.gameActive},
                     {label:controller.muted ? "Включить звук" : "Выключить звук", kind:"mute", enabled:!controller.gameActive}]
@@ -162,6 +172,7 @@ ApplicationWindow {
         } else if (item.kind === "mouse-invert-x") controller.setMouseSettings(controller.mouseSensitivity, !controller.mouseInvertX, controller.mouseInvertY, controller.mouseCenterRate)
         else if (item.kind === "mouse-invert-y") controller.setMouseSettings(controller.mouseSensitivity, controller.mouseInvertX, !controller.mouseInvertY, controller.mouseCenterRate)
         else if (item.kind === "test-menu") controller.setTestMenuEnabled(!controller.testMenuEnabled)
+        else if (item.kind === "game-window-size") controller.setGameWindowSize(item.width, item.height)
         else if (item.kind === "mute") controller.setMuted(!controller.muted)
         else if (item.kind === "save-slot") controller.setActiveSaveSlot(item.slot)
         else if (item.kind === "open-saves") controller.openSavesFolder()
@@ -252,6 +263,22 @@ ApplicationWindow {
         }
         if (action === 6) { setBigPicture(!bigPicture); return }
         const controls = pageControls()
+        if (focusZone === 1 && currentPage === "Графика" && (action === 2 || action === 3)) {
+            const options = controller.gameWindowSizeOptions
+            if (options.length) {
+                let current = 0
+                for (let i = 0; i < options.length; ++i) {
+                    if (options[i].width === controller.gameWidth && options[i].height === controller.gameHeight) {
+                        current = i
+                        break
+                    }
+                }
+                const next = (current + (action === 3 ? 1 : -1) + options.length) % options.length
+                contentIndex = next
+                controller.setGameWindowSize(options[next].width, options[next].height)
+            }
+            return
+        }
         if (focusZone === 1 && contentIndex < controls.length &&
                 ["volume", "mouse-sensitivity", "mouse-center-rate"].indexOf(controls[contentIndex].kind) >= 0 &&
                 (action === 2 || action === 3)) {
@@ -277,7 +304,7 @@ ApplicationWindow {
         else if (action === 0) contentIndex = firstEnabled(controls, contentIndex, -1)
         else if (action === 1) contentIndex = firstEnabled(controls, contentIndex, 1)
         else if (action === 4 && controls.length) {
-            if (currentPage === "Управление" || currentPage === "Звук" || currentPage === "Сохранения" || currentPage === "Debug") activateControl(contentIndex)
+            if (currentPage === "Управление" || currentPage === "Звук" || currentPage === "Сохранения" || currentPage === "Debug" || currentPage === "Графика") activateControl(contentIndex)
             else activateMainControl(contentIndex)
         }
     }
@@ -320,6 +347,12 @@ ApplicationWindow {
             if (window.currentPage==="Сохранения" && controls.length &&
                     (window.contentIndex>=controls.length || !controls[window.contentIndex].enabled))
                 window.contentIndex=window.firstEnabled(controls,window.contentIndex,1)
+        }
+        function onGraphicsChanged() {
+            const controls = window.pageControls()
+            if (window.focusZone === 1 && window.currentPage === "Графика" && controls.length &&
+                    (window.contentIndex >= controls.length || !controls[window.contentIndex].enabled))
+                window.contentIndex = window.firstEnabled(controls, window.contentIndex, 1)
         }
         function onVerificationChanged() {
             const controls = window.pageControls()
@@ -963,11 +996,36 @@ ApplicationWindow {
                         }
                         ColumnLayout {
                             anchors.fill:parent; visible:controller.configValid&&window.currentPage==="Графика"; spacing:8
-                            enabled: !(controller.gameActive || controller.buildActive)
-                            Text { text:"Пункты станут доступны после поддержки движком."; color:"#a99e8e" }
+                            Text { text:"Размер игрового окна"; color:"#e0c47e"; font.pixelSize:17 }
+                            Text { text:"Применяется при следующем запуске игры."; color:"#a99e8e"; wrapMode:Text.WordWrap; Layout.fillWidth:true }
+                            Repeater {
+                                objectName:"gameWindowSizeOptions"
+                                model:controller.gameWindowSizeOptions
+                                delegate:GButton {
+                                    required property var modelData
+                                    required property int index
+                                    objectName:"gameWindowSizeOption-"+index
+                                    text:modelData.label
+                                    Layout.fillWidth:true
+                                    implicitHeight:38
+                                    enabled:!(controller.gameActive||controller.buildActive)
+                                    current:modelData.width===controller.gameWidth&&modelData.height===controller.gameHeight
+                                    selected:window.focusZone===1&&window.currentPage==="Графика"&&window.contentIndex===index
+                                    onClicked:{window.focusZone=1;window.contentIndex=index;controller.setGameWindowSize(modelData.width,modelData.height)}
+                                }
+                            }
+                            Text {
+                                objectName:"graphicsErrorText"
+                                text:controller.graphicsError
+                                visible:text.length>0
+                                color:"#d58a81"
+                                wrapMode:Text.WordWrap
+                                Layout.fillWidth:true
+                            }
+                            Text { text:"Остальные параметры станут доступны после поддержки движком."; color:"#a99e8e"; wrapMode:Text.WordWrap; Layout.fillWidth:true }
                             Repeater {
                                 objectName:"graphicsOptions"
-                                model:["Режим окна","Монитор","Разрешение","Пропорции","Внутренний масштаб","Вертикальная синхронизация","Фильтрация текстур","Счётчик FPS"]
+                                model:["Режим окна","Монитор","Пропорции","Внутренний масштаб","Вертикальная синхронизация","Фильтрация текстур","Счётчик FPS"]
                                 delegate:GButton { required property string modelData; required property int index; objectName:"graphicsOption-"+index; text:modelData+" — Пока не поддерживается движком"; enabled:false; selected:false; Layout.fillWidth:true; implicitHeight:38 }
                             }
                         }

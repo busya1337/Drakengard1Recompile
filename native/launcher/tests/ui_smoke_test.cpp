@@ -611,10 +611,13 @@ private slots:
         QCOMPARE(controller.muted(), !wasMuted);
         controller.setMuted(wasMuted);
         root->setProperty("currentPage", "Графика");
+        auto* windowSizeOptions = root->findChild<QObject*>("gameWindowSizeOptions");
+        QVERIFY(windowSizeOptions);
+        QCOMPARE(windowSizeOptions->property("count").toInt(), 4);
         auto* options = root->findChild<QObject*>("graphicsOptions");
         QVERIFY(options);
-        QCOMPARE(options->property("count").toInt(), 8);
-        for (int i=0; i<8; ++i) {
+        QCOMPARE(options->property("count").toInt(), 7);
+        for (int i=0; i<7; ++i) {
             QQuickItem* option = nullptr;
             QVERIFY(QMetaObject::invokeMethod(options, "itemAt", Q_RETURN_ARG(QQuickItem*, option), Q_ARG(int, i)));
             QVERIFY(option);
@@ -683,6 +686,178 @@ private slots:
         QVERIFY(root->property("bigPicture").toBool());
         action(controller, 6);
         QVERIFY(!root->property("bigPicture").toBool());
+        QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
+        engine.rootObjects().clear();
+    }
+    void graphicsWindowSizeSelectionPersistsAndRejectsInvalid() {
+        Fixture f;
+        QVERIFY(f.create());
+        const QByteArray customConfig = QString(
+            "[Config]\nversion=1\n\n[Firmware]\nboot_elf=%1\niso=%2\n"
+            "\n[Input]\nversion=1\nactive=default\n\n[Input.profile.default]\ndevice=0\n"
+            "\n[Audio]\nvolume=5\nlast_volume=5\n"
+            "\n[Graphics]\n; keep graphics comment\nlive_scale=2\ngame_width=1600\ngame_height=900\nunknown_graphics=preserve\n"
+            "\n[Launcher]\nwindow_width=1111\nwindow_height=777\n"
+            "\n[Saves]\nactive_card=saves/Slot1.ps2\n\n[Debug]\nEXTRA=preserve\n")
+            .arg(QDir(f.root).relativeFilePath(f.elf), QDir(f.root).relativeFilePath(f.iso)).toUtf8();
+        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), customConfig));
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QCOMPARE(controller.gameWidth(), 1600);
+        QCOMPARE(controller.gameHeight(), 900);
+        QVERIFY(controller.graphicsError().isEmpty());
+        const auto initialOptions = controller.gameWindowSizeOptions();
+        QCOMPARE(initialOptions.size(), 5);
+        QCOMPARE(initialOptions[0].toMap()["label"].toString(), QString("Авто"));
+        QCOMPARE(initialOptions[0].toMap()["width"].toInt(), 0);
+        QCOMPARE(initialOptions[0].toMap()["height"].toInt(), 0);
+        QVERIFY(!initialOptions[0].toMap()["current"].toBool());
+        QCOMPARE(initialOptions[4].toMap()["label"].toString(), QString("Другое (1600×900)"));
+        QCOMPARE(initialOptions[4].toMap()["width"].toInt(), 1600);
+        QCOMPARE(initialOptions[4].toMap()["height"].toInt(), 900);
+        QVERIFY(initialOptions[4].toMap()["current"].toBool());
+
+        auto configText = [&]() {
+            QFile file(launcher::GameConfig::configPath(f.root));
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+
+        QQmlApplicationEngine engine;
+        qmlProblems.clear();
+        auto* root = loadUi(engine, controller);
+        QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
+        auto* window = qobject_cast<QQuickWindow*>(root);
+        QVERIFY(window);
+        root->setProperty("width", 1280);
+        root->setProperty("height", 800);
+        window->showNormal();
+        QCoreApplication::processEvents();
+        root->setProperty("wizardOpen", false);
+        root->setProperty("currentPage", "Графика");
+        root->setProperty("focusZone", 1);
+        QCoreApplication::processEvents();
+        auto* sizeOptions = root->findChild<QObject*>("gameWindowSizeOptions");
+        QVERIFY(sizeOptions);
+        QCOMPARE(sizeOptions->property("count").toInt(), 5);
+        QQuickItem* customItem = nullptr;
+        QVERIFY(QMetaObject::invokeMethod(sizeOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, customItem), Q_ARG(int, 4)));
+        QVERIFY(customItem);
+        QCOMPARE(customItem->property("text").toString(), QString("Другое (1600×900)"));
+        QVERIFY(customItem->property("current").toBool());
+        QVERIFY(customItem->property("enabled").toBool());
+        root->setProperty("contentIndex", 4);
+        QCoreApplication::processEvents();
+        QVERIFY(customItem->property("selected").toBool());
+        auto* disabledOptions = root->findChild<QObject*>("graphicsOptions");
+        QVERIFY(disabledOptions);
+        QCOMPARE(disabledOptions->property("count").toInt(), 7);
+        for (int i = 0; i < 7; ++i) {
+            QQuickItem* option = nullptr;
+            QVERIFY(QMetaObject::invokeMethod(disabledOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, option), Q_ARG(int, i)));
+            QVERIFY(option);
+            QVERIFY(!option->property("enabled").toBool());
+            QVERIFY(option->property("text").toString().contains("Пока не поддерживается движком"));
+        }
+
+        controller.setVolume(42);
+        controller.saveUiGeometry(1190, 730);
+        QByteArray saved = configText();
+        QVERIFY(saved.contains("game_width=1600"));
+        QVERIFY(saved.contains("game_height=900"));
+        QVERIFY(saved.contains("live_scale=2"));
+        QVERIFY(saved.contains("; keep graphics comment"));
+        QVERIFY(saved.contains("unknown_graphics=preserve"));
+        QVERIFY(saved.contains("window_width=1190"));
+        QVERIFY(saved.contains("window_height=730"));
+        QVERIFY(saved.contains("volume=42"));
+        QVERIFY(saved.contains("EXTRA=preserve"));
+
+        root->setProperty("contentIndex", 1);
+        action(controller, 4);
+        QCOMPARE(controller.gameWidth(), 1280);
+        QCOMPARE(controller.gameHeight(), 720);
+        saved = configText();
+        QVERIFY(saved.contains("game_width=1280"));
+        QVERIFY(saved.contains("game_height=720"));
+        QVERIFY(saved.contains("live_scale=2"));
+        QVERIFY(saved.contains("; keep graphics comment"));
+        QVERIFY(saved.contains("unknown_graphics=preserve"));
+        QVERIFY(saved.contains("EXTRA=preserve"));
+        QVERIFY(saved.contains("window_width=1190"));
+        QVERIFY(saved.contains("window_height=730"));
+        QCoreApplication::processEvents();
+        QCOMPARE(sizeOptions->property("count").toInt(), 4);
+        QCOMPARE(controller.gameWindowSizeOptions().size(), 4);
+        QQuickItem* option1 = nullptr;
+        QVERIFY(QMetaObject::invokeMethod(sizeOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, option1), Q_ARG(int, 1)));
+        QVERIFY(option1);
+        QCOMPARE(option1->property("text").toString(), QString("1280×720"));
+        QVERIFY(option1->property("current").toBool());
+
+        root->setProperty("contentIndex", 1);
+        action(controller, 3);
+        QCOMPARE(controller.gameWidth(), 1920);
+        QCOMPARE(controller.gameHeight(), 1080);
+        QCOMPARE(root->property("contentIndex").toInt(), 2);
+        action(controller, 2);
+        QCOMPARE(controller.gameWidth(), 1280);
+        QCOMPARE(controller.gameHeight(), 720);
+        QCOMPARE(root->property("contentIndex").toInt(), 1);
+
+        auto* mainColumn = root->findChild<QObject*>("mainColumn");
+        QVERIFY(mainColumn);
+        QVERIFY(QMetaObject::invokeMethod(mainColumn, "forceActiveFocus"));
+        QTRY_VERIFY_WITH_TIMEOUT(mainColumn->property("activeFocus").toBool(), 2000);
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(root->property("contentIndex").toInt(), 2);
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(controller.gameWidth(), 1920);
+        QCOMPARE(controller.gameHeight(), 1080);
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(controller.gameWidth(), 2560);
+        QCOMPARE(controller.gameHeight(), 1440);
+        QTest::keyClick(window, Qt::Key_Left);
+        QCOMPARE(controller.gameWidth(), 1920);
+        QCOMPARE(controller.gameHeight(), 1080);
+
+        root->setProperty("contentIndex", 0);
+        action(controller, 4);
+        QCOMPARE(controller.gameWidth(), 0);
+        QCOMPARE(controller.gameHeight(), 0);
+        saved = configText();
+        QVERIFY(saved.contains("game_width=0"));
+        QVERIFY(saved.contains("game_height=0"));
+        QVERIFY(saved.contains("live_scale=2"));
+        QVERIFY(saved.contains("; keep graphics comment"));
+        QVERIFY(saved.contains("unknown_graphics=preserve"));
+        QVERIFY(saved.contains("EXTRA=preserve"));
+
+        const QByteArray bytesBeforeInvalid = configText();
+        QSignalSpy graphicsChanged(&controller, &launcher::LauncherController::graphicsChanged);
+        QVERIFY(!controller.setGameWindowSize(1280, 0));
+        QCOMPARE(controller.graphicsError(), QString("Недопустимый размер игрового окна."));
+        QCOMPARE(configText(), bytesBeforeInvalid);
+        QVERIFY(!controller.setGameWindowSize(16385, 720));
+        QCOMPARE(controller.graphicsError(), QString("Недопустимый размер игрового окна."));
+        QCOMPARE(configText(), bytesBeforeInvalid);
+        QVERIFY(graphicsChanged.count() >= 2);
+        QCoreApplication::processEvents();
+        auto* graphicsErrorText = root->findChild<QObject*>("graphicsErrorText");
+        QVERIFY(graphicsErrorText);
+        QCOMPARE(graphicsErrorText->property("text").toString(), QString("Недопустимый размер игрового окна."));
+        QVERIFY(graphicsErrorText->property("visible").toBool());
+        QVERIFY(controller.setGameWindowSize(0, 0));
+        QVERIFY(controller.graphicsError().isEmpty());
+        QCOMPARE(configText(), bytesBeforeInvalid);
+        QCoreApplication::processEvents();
+        QVERIFY(!graphicsErrorText->property("visible").toBool());
+
+        controller.launching = true;
+        QVERIFY(!controller.setGameWindowSize(1280, 720));
+        QVERIFY(!controller.graphicsError().isEmpty());
+        QCOMPARE(configText(), bytesBeforeInvalid);
+        controller.launching = false;
+
         QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
         engine.rootObjects().clear();
     }

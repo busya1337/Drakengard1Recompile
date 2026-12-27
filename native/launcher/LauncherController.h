@@ -70,6 +70,10 @@ class LauncherController : public QObject {
     Q_PROPERTY(bool mouseInvertY READ mouseInvertY NOTIFY mouseChanged)
     Q_PROPERTY(double mouseCenterRate READ mouseCenterRate NOTIFY mouseChanged)
     Q_PROPERTY(QString mouseError READ mouseError NOTIFY mouseChanged)
+    Q_PROPERTY(int gameWidth READ gameWidth NOTIFY graphicsChanged)
+    Q_PROPERTY(int gameHeight READ gameHeight NOTIFY graphicsChanged)
+    Q_PROPERTY(QString graphicsError READ graphicsError NOTIFY graphicsChanged)
+    Q_PROPERTY(QVariantList gameWindowSizeOptions READ gameWindowSizeOptions NOTIFY graphicsChanged)
     Q_PROPERTY(bool testMenuEnabled READ testMenuEnabled NOTIFY debugSettingsChanged)
     Q_PROPERTY(QString debugSettingsError READ debugSettingsError NOTIFY debugSettingsChanged)
     Q_PROPERTY(QString savesError READ savesError NOTIFY savesChanged)
@@ -137,6 +141,10 @@ public:
     bool mouseInvertY() const { return config.mouseInvertY(); }
     double mouseCenterRate() const { return config.mouseCenterRate(); }
     QString mouseError() const { return mouseErrorText; }
+    int gameWidth() const { return config.gameWidth(); }
+    int gameHeight() const { return config.gameHeight(); }
+    QString graphicsError() const { return graphicsErrorText; }
+    QVariantList gameWindowSizeOptions() const;
     bool testMenuEnabled() const { return config.testMenuEnabled(); }
     QString debugSettingsError() const { return debugSettingsErrorText; }
     QString savesError() const { return savesErrorText; }
@@ -177,6 +185,7 @@ public:
     Q_INVOKABLE void setVolume(int value);
     Q_INVOKABLE void setMuted(bool muted);
     Q_INVOKABLE bool setMouseSettings(double sensitivity, bool invertX, bool invertY, double centerRate);
+    Q_INVOKABLE bool setGameWindowSize(int width, int height);
     Q_INVOKABLE bool setTestMenuEnabled(bool enabled);
     Q_INVOKABLE void refreshSaves();
     Q_INVOKABLE bool setActiveSaveSlot(int slot);
@@ -203,6 +212,7 @@ signals:
     void gamepadRawChanged();
     void audioChanged();
     void mouseChanged();
+    void graphicsChanged();
     void debugSettingsChanged();
     void savesChanged();
     void buildChanged();
@@ -238,7 +248,7 @@ private:
     bool captureActive = false;
     int gameVolume = 5, lastNonZeroVolume = 5;
     QString audioErrorText;
-    QString mouseErrorText, debugSettingsErrorText;
+    QString mouseErrorText, graphicsErrorText, debugSettingsErrorText;
     ExpectedHashes expected;
     GameConfig config;
     bool validConfig = false, verifying = false, pending = false, isDirty = false;

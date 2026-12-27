@@ -36,6 +36,8 @@ private slots:
         QVERIFY(!config.mouseInvertX());
         QVERIFY(qAbs(config.mouseCenterRate() - 0.01) < 1e-6);
         QVERIFY(!config.testMenuEnabled());
+        QCOMPARE(config.gameWidth(), 0);
+        QCOMPARE(config.gameHeight(), 0);
         QVERIFY(!config.rawBytes().isEmpty());
 
         const QByteArray original = configBytes(dir.path());
@@ -80,6 +82,62 @@ private slots:
         QFile unchanged(GameConfig::configPath(good.path()));
         QVERIFY(unchanged.open(QIODevice::ReadOnly));
         QCOMPARE(unchanged.readAll(), bytes);
+    }
+
+    void gameWindowSizeRoundtripPreservesGraphicsAndLauncherSettings() {
+        QTemporaryDir dir;
+        const QByteArray graphicsConfig =
+            "[Config]\nversion=1\n\n[Firmware]\nboot_elf=data/boot.elf\niso=old.iso\n\n"
+            "[Graphics]\n; keep graphics comment\nlive_scale=2\ngame_width=1600\ngame_height=900\n"
+            "unknown_graphics=preserve\n\n"
+            "[Launcher]\nwindow_width=1111\nwindow_height=777\n";
+        QVERIFY(writeConfig(dir.path(), graphicsConfig));
+        GameConfig config;
+        QString error;
+        QVERIFY2(GameConfig::read(GameConfig::configPath(dir.path()), &config, &error), qPrintable(error));
+        QCOMPARE(config.gameWidth(), 1600);
+        QCOMPARE(config.gameHeight(), 900);
+        QCOMPARE(config.liveScale(), 2);
+        QCOMPARE(config.windowWidth(), 1111);
+        QCOMPARE(config.windowHeight(), 777);
+        QVERIFY(config.writeVerified(GameConfig::configPath(dir.path()), dir.filePath("new.iso"), &error));
+        QFile file(GameConfig::configPath(dir.path()));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto saved = file.readAll();
+        QVERIFY(saved.contains("game_width=1600"));
+        QVERIFY(saved.contains("game_height=900"));
+        QVERIFY(saved.contains("live_scale=2"));
+        QVERIFY(saved.contains("; keep graphics comment"));
+        QVERIFY(saved.contains("unknown_graphics=preserve"));
+        QVERIFY(saved.contains("window_width=1111"));
+        QVERIFY(saved.contains("window_height=777"));
+        QVERIFY(saved.contains("iso=new.iso"));
+    }
+
+    void partialOrInvalidGameWindowSizeFallsBackToAuto() {
+        const QList<QByteArray> pairs{
+            QByteArray("game_width=1280\n"),
+            QByteArray("game_width=1280\ngame_height=0\n"),
+            QByteArray("game_width=1280\ngame_height=0x2D0\n"),
+            QByteArray("game_width=16385\ngame_height=720\n")
+        };
+        for (const auto& pair : pairs) {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            const QByteArray data =
+                "[Config]\nversion=1\n\n[Firmware]\nboot_elf=data/boot.elf\niso=old.iso\n\n"
+                "[Graphics]\nlive_scale=2\n" + pair +
+                "\n[Launcher]\nwindow_width=1111\nwindow_height=777\n";
+            QVERIFY(writeConfig(dir.path(), data));
+            GameConfig config;
+            QString error;
+            QVERIFY2(GameConfig::read(GameConfig::configPath(dir.path()), &config, &error), qPrintable(error));
+            QCOMPARE(config.gameWidth(), 0);
+            QCOMPARE(config.gameHeight(), 0);
+            QCOMPARE(config.liveScale(), 2);
+            QCOMPARE(config.windowWidth(), 1111);
+            QCOMPARE(config.windowHeight(), 777);
+        }
     }
 
     void refusesMissingOrExternallyChangedWrite() {

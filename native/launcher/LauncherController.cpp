@@ -829,6 +829,65 @@ bool LauncherController::setMouseSettings(double sensitivity, bool invertX, bool
     emit mouseChanged();
     return true;
 }
+bool LauncherController::setGameWindowSize(int width, int height) {
+    if (gameActive() || !validConfig) {
+        graphicsErrorText = gameActive() ? "Размер игрового окна нельзя менять во время игры."
+                                         : "Размер игрового окна недоступен: config/Drakengard.ini не прочитан.";
+        emit graphicsChanged();
+        return false;
+    }
+    if (!drakengard::config::validGameWindowSize(width, height)) {
+        graphicsErrorText = "Недопустимый размер игрового окна.";
+        emit graphicsChanged();
+        return false;
+    }
+    if (width == config.gameWidth() && height == config.gameHeight()) {
+        graphicsErrorText.clear();
+        emit graphicsChanged();
+        return true;
+    }
+    QString error;
+    if (!updateConfigFile(dir, &configOriginalBytes, [=](auto& cfg) {
+            cfg.gameWidth = width;
+            cfg.gameHeight = height;
+            return true;
+        }, &error)) {
+        graphicsErrorText = "Не удалось сохранить размер игрового окна: " + error;
+        emit graphicsChanged();
+        return false;
+    }
+    QString readError;
+    if (!GameConfig::read(configFile, &config, &readError)) {
+        graphicsErrorText = "Размер игрового окна сохранён, но не удалось перечитать config/Drakengard.ini: " + readError;
+        emit graphicsChanged();
+        return false;
+    }
+    configOriginalBytes = config.rawBytes();
+    graphicsErrorText.clear();
+    emit graphicsChanged();
+    return true;
+}
+QVariantList LauncherController::gameWindowSizeOptions() const {
+    const int currentWidth = config.gameWidth(), currentHeight = config.gameHeight();
+    QVariantList options;
+    bool matchedPreset = false;
+    const struct Preset { int width, height; const char* label; } presets[] = {
+        {0, 0, "Авто"}, {1280, 720, "1280×720"}, {1920, 1080, "1920×1080"}, {2560, 1440, "2560×1440"}
+    };
+    for (const auto& preset : presets) {
+        const bool current = currentWidth == preset.width && currentHeight == preset.height;
+        matchedPreset = matchedPreset || current;
+        options.push_back(QVariantMap{{"width", preset.width}, {"height", preset.height},
+                                      {"label", QString::fromUtf8(preset.label)}, {"current", current}});
+    }
+    if (!matchedPreset && drakengard::config::validGameWindowSize(currentWidth, currentHeight) &&
+        !(currentWidth == 0 && currentHeight == 0)) {
+        options.push_back(QVariantMap{{"width", currentWidth}, {"height", currentHeight},
+                                      {"label", QStringLiteral("Другое (%1×%2)").arg(currentWidth).arg(currentHeight)},
+                                      {"current", true}});
+    }
+    return options;
+}
 bool LauncherController::setTestMenuEnabled(bool enabled) {
     if (gameActive() || !validConfig) {
         debugSettingsErrorText = gameActive() ? "Настройку тестового меню нельзя менять во время игры."
