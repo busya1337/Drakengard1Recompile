@@ -100,4 +100,33 @@ int main() {
     CHECK(s.gpuMsPerFrame==0&&s.gpuSubmitsPerFrame==0&&s.gpuDrawsPerFrame==0);
     CHECK(s.gpuBarriersPerFrame==0&&s.submitCpuMsPerFrame==0);
     CHECK(s.gpuAvgQueryMs==5&&s.gpuMaxQueryMs==9&&s.uploadMBps>0);
+
+    PerfOverlayMetrics fractional(100);
+    PerfOverlayInstrumentation sample{};
+    fractional.setLevel(3);
+    fractional.observePresented(100,std::nullopt,sample);
+    fractional.observePresented(150,1,sample);
+    CHECK(fractional.observePresented(200,2,sample));
+    sample.cpuCalls[0]=1;
+    fractional.observePresented(250,3,sample);
+    CHECK(fractional.observePresented(300,4,sample));
+    CHECK(fractional.snapshot().cpuCallsPerFrame[0]==0.5);
+
+    PerfOverlayMetrics dropped(100);
+    sample={};sample.gpuAvailable=true;
+    dropped.setLevel(3);
+    dropped.observePresented(100,std::nullopt,sample);
+    dropped.observePresented(150,1,sample);
+    CHECK(dropped.observePresented(200,2,sample));
+    sample.gpu.queryTotalNs=4'000'000;sample.gpu.queryCount=1;sample.gpu.queryMaxNs=6'000'000;
+    dropped.observePresented(250,3,sample);
+    CHECK(dropped.observePresented(300,4,sample));
+    sample.gpu.queryTotalNs=9'000'000;sample.gpu.queryCount=2;sample.gpu.queryDrops=1;
+    sample.gpu.submits=2;sample.gpu.draws=4;sample.gpu.barriers=3;sample.gpu.uploadBytes=2'000'000;
+    dropped.observePresented(350,5,sample);
+    CHECK(dropped.observePresented(400,6,sample));
+    CHECK(dropped.snapshot().gpuQueryIncomplete&&!dropped.snapshot().gpuQueryAvailable);
+    CHECK(dropped.snapshot().gpuQueriesDropped==1&&dropped.snapshot().gpuAvgQueryMs==0&&dropped.snapshot().gpuMsPerFrame==0);
+    CHECK(dropped.snapshot().gpuSubmitsPerFrame==1&&dropped.snapshot().gpuDrawsPerFrame==2);
+    CHECK(dropped.snapshot().uploadMBps>0);
 }

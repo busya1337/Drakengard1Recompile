@@ -51,6 +51,7 @@ int main() {
     perfGpuRecordSubmit(100, 3, 2);
     perfGpuRecordUpload(64);
     perfGpuRecordReadback(32);
+    perfGpuRecordQueryDrop();
     const auto gpu = perfGpuSnapshot();
     CHECK(gpu.queryTotalNs == gpuBefore.queryTotalNs + 35);
     CHECK(gpu.queryCount == gpuBefore.queryCount + 2);
@@ -61,6 +62,7 @@ int main() {
     CHECK(gpu.uploadBytes == gpuBefore.uploadBytes + 64 && gpu.uploadCalls == gpuBefore.uploadCalls + 1);
     CHECK(gpu.readbackBytes == gpuBefore.readbackBytes + 32 && gpu.readbackCalls == gpuBefore.readbackCalls + 1);
     CHECK(gpu.submitCpuNs == gpuBefore.submitCpuNs + 100);
+    CHECK(gpu.queryDrops == gpuBefore.queryDrops + 1);
 
     configurePerfOverlay("off");
     const auto cpuBefore = gsCpuPhaseSnapshot();
