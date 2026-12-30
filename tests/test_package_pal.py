@@ -14,6 +14,38 @@ from config_ini import Ini
 
 
 class PackageTests(unittest.TestCase):
+    def test_invalid_or_missing_inherited_perf_overlay_is_packaged_as_simple(self):
+        for inherited in ("", "perf_overlay=turbo\n", "perf_overlay=off\n"):
+            with self.subTest(inherited=inherited), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                config = root / "config"
+                config.mkdir()
+                (config / "Drakengard.ini").write_text(
+                    "[Config]\nversion=1\n[Firmware]\nboot_elf=data/boot.elf\niso=old.iso\n"
+                    "[Graphics]\n; preserved\nlive_scale=2\n", encoding="utf-8")
+                iso = root / "disc.iso"
+                iso.write_bytes(b"iso")
+                runner = build_paths.runner_executable(root)
+                runner.parent.mkdir(parents=True)
+                runner.write_bytes(b"exe")
+                out = root / "out"
+                (out / "config").mkdir(parents=True)
+                (out / "config/Drakengard.ini").write_text(
+                    "[Graphics]\n; user comment\nlive_scale=3\n" + inherited, encoding="utf-8")
+
+                def fingerprint(path):
+                    return {"sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                with patch.object(package_pal, "ROOT", root), \
+                        patch.object(package_pal, "fingerprint", side_effect=fingerprint), \
+                        patch.object(package_pal, "expected", return_value=fingerprint(iso)["sha256"]), \
+                        patch.object(sys, "argv", ["package_pal.py", str(iso), "--out", str(out)]):
+                    package_pal.main()
+                ini = Ini.read(out / "config/Drakengard.ini")
+                expected = "off" if inherited == "perf_overlay=off\n" else "simple"
+                self.assertEqual(ini.get("Graphics", "perf_overlay"), expected)
+                self.assertEqual(ini.get("Graphics", "live_scale"), "3")
+                self.assertIn("; user comment", ini.text())
+
     def test_unified_config_preserves_user_sections_and_removes_stale_files(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

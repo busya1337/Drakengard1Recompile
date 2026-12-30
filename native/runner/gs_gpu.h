@@ -1,6 +1,7 @@
 #pragma once
 #include "gs_frontend_profile.h"
 #include "gs_cpu_phases.h"
+#include "perf_state.h"
 #include "gs_gpu_context.h"
 #include "gs_gpu_shader.h"
 #include "gs_cpu_fastpath.h"
@@ -448,7 +449,8 @@ template<class Signature> auto load(const char* name) {
     };
     void (*update)(U,ptrdiff_t,ptrdiff_t,const void*)=load<void(U,ptrdiff_t,ptrdiff_t,const void*)>("glBufferSubData");
     uint64_t writes{},reads{},syncNs{},drawCount{},dispatchBarriers{},uploadCalls{},readbackCalls{};
-     U timeQueries[timeQueryCapacity]{},timeQueryModes[timeQueryCapacity]{},timeRingNext{},timeRingRead{},timeQueriesPending{};
+     U timeQueries[timeQueryCapacity]{},timeQueryModes[timeQueryCapacity]{},timeQueryCapture[timeQueryCapacity]{},
+       timeRingNext{},timeRingRead{},timeQueriesPending{};
     bool timeQueriesReady{};
     uint64_t queryTimeNs{},queryTimeCount{},queryTimeMax{};
     DispatchAccessProfile dispatchProfile;
@@ -464,6 +466,9 @@ template<class Signature> auto load(const char* name) {
     std::vector<UploadEvent> uploadEvents;
     uint64_t stagedUploadBytes{};
      static bool gpuTimeProfilingEnabled() {
+        return gpuTimeLoggingEnabled() || perfGpuTimingRequested().load(std::memory_order_relaxed);
+     }
+     static bool gpuTimeLoggingEnabled() {
         static const bool enabled=[] {
             const char* value=std::getenv("DRAKENGARD_GS_GPU_TIME");
             return value&&value[0]=='1';
@@ -485,7 +490,7 @@ template<class Signature> auto load(const char* name) {
         return delay;
      }
      void drainGpuTimeQueries() {
-        if(!gpuTimeProfilingEnabled()||!timeQueriesPending)return;
+        if(!timeQueriesPending)return;
         static auto available=load<void(U,U,U*)>("glGetQueryObjectuiv");
         static auto result=load<void(U,U,uint64_t*)>("glGetQueryObjectui64v");
         const U reportEvery=gpuTestCycleEnabled()?16:64;
@@ -497,12 +502,17 @@ template<class Signature> auto load(const char* name) {
             uint64_t ns{};
             result(timeQueries[timeRingRead],0x8866,&ns);
             lastMode=timeQueryModes[timeRingRead];
-            queryTimeNs+=ns;
-            queryTimeMax=std::max(queryTimeMax,ns);
-            ++queryTimeCount;
+            if(timeQueryCapture[timeRingRead])
+                perfGpuRecordQuery(ns);
+            timeQueryCapture[timeRingRead]=0;
+            if(gpuTimeLoggingEnabled()){
+                queryTimeNs+=ns;
+                queryTimeMax=std::max(queryTimeMax,ns);
+                ++queryTimeCount;
+            }
             timeRingRead=(timeRingRead+1)%timeQueryCapacity;
             --timeQueriesPending;
-            if(queryTimeCount==reportEvery){
+            if(gpuTimeLoggingEnabled()&&queryTimeCount==reportEvery){
                 std::cerr<<"[gs-gpu-time] submits="<<queryTimeCount
                     <<" total_ms="<<queryTimeNs*1e-6
                     <<" avg_ms="<<(double(queryTimeNs)*1e-6/double(queryTimeCount))
@@ -545,6 +555,8 @@ template<class Signature> auto load(const char* name) {
         gpuNewerDepth.reset();
         writes+=size;
         ++uploadCalls;
+        if(perfGpuTimingRequested().load(std::memory_order_relaxed))
+            perfGpuRecordUpload(size);
         shadow.record(0,size,host);
     }
     void queueUpload(const std::bitset<512>& pages,uint8_t* host) {
@@ -638,6 +650,8 @@ template<class Signature> auto load(const char* name) {
         auto readPages=[&]{
             return download.each([&](U pos,U len){
                 ++readbackCalls;read(ssbo,pos,len,host+pos);
+                if(perfGpuTimingRequested().load(std::memory_order_relaxed))
+                    perfGpuRecordReadback(len);
                 shadow.record(pos,len,host);
             });
         };
@@ -804,6 +818,10 @@ template<class Signature> auto load(const char* name) {
         if(p.done()) dispatchCheckSummary("limit");
      }
      void submit(){
+        drainGpuTimeQueries();
+        const bool capturePerf = perfGpuTimingRequested().load(std::memory_order_relaxed);
+        const auto perfSubmitStarted = capturePerf ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        const uint64_t perfDrawStart = drawCount, perfBarrierStart = dispatchBarriers;
         plannedSegments.clear();
         tileTable.clear();
         tileIndices.clear();
@@ -852,9 +870,10 @@ template<class Signature> auto load(const char* name) {
             if(timeQueriesPending<timeQueryCapacity){
                 begin(0x88bf,timeQueries[timeRingNext]);
                 timeQueryModes[timeRingNext]=U(testMode);
+                timeQueryCapture[timeRingNext]=perfGpuTimingRequested().load(std::memory_order_relaxed);
                 timeQuery.endQuery=end;
                 timeQuery.active=true;
-            }
+            } else if(perfGpuTimingRequested().load(std::memory_order_relaxed)) perfGpuRecordQueryDrop();
         }
         static uint64_t submitCount{};
         const bool periodicErrorCheck=++submitCount%128==0;
@@ -940,6 +959,7 @@ template<class Signature> auto load(const char* name) {
                 writes+=uploads.each([&](U pos,U len){
                     ++uploadCalls;
                     update(ssbo,pos,len,event.snapshot.data()+offset);
+                    if(capturePerf)perfGpuRecordUpload(len);
                     offset+=len;
                 });
                 if(submitProfileEnabled)uploadNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1348,6 +1368,10 @@ template<class Signature> auto load(const char* name) {
             <<" uploaded="<<writes<<" downloaded="<<reads<<" upload_calls="<<uploadCalls
             <<" readback_calls="<<readbackCalls<<" dispatch_barriers="<<dispatchBarriers
             <<" submit_ms="<<syncNs*1e-6<<" error_ms="<<errorProfileMs<<std::endl;
+        if(capturePerf)
+            perfGpuRecordSubmit(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now()-perfSubmitStarted).count(),
+                drawCount-perfDrawStart,dispatchBarriers-perfBarrierStart);
         if(cmdStatsEnabled&&cmdStats.submits==256){
             std::cerr<<"[gs-gpu-cmdstats] submits="<<cmdStats.submits
                 <<" cmds="<<cmdStats.cmds<<" fastCmds="<<cmdStats.fastCmds<<" generalCmds="<<cmdStats.generalCmds

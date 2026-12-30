@@ -16,7 +16,7 @@ import tempfile
 import time
 
 import make_build_kit
-from config_ini import Ini, migrate_legacy
+from config_ini import Ini, migrate_legacy, normalize_perf_overlay
 from check_public_tree import allowed_path
 from offline_deps import patch_offline_ffmpeg
 
@@ -337,6 +337,7 @@ def _activate(staging, install, state_path):
             new_ini.merge_sections(Ini.read(old_ini_path), exclude={"Config", "Firmware"})
         else:
             migrate_legacy(new_ini, install)
+        normalize_perf_overlay(new_ini)
         new_ini.validate()
         from package_pal import atomic_write
         atomic_write(new_ini_path, new_ini.text().encode("utf-8"))

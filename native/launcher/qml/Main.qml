@@ -34,6 +34,7 @@ ApplicationWindow {
     property bool initialSetupChecked: false
     property bool pathEditing: false
     property bool nameEditing: false
+    property string lastPerfOverlay: ""
     property bool suppressNextKey: false
     property bool committingInlinePath: false
     property bool bigPicture: false
@@ -71,6 +72,22 @@ ApplicationWindow {
         return -1
     }
     readonly property var pages: controller.debugTabVisible ? ["Главная", "Файлы игры", "Управление", "Графика", "Звук", "Сохранения", "Модификации", "О проекте", "Debug"] : ["Главная", "Файлы игры", "Управление", "Графика", "Звук", "Сохранения", "Модификации", "О проекте"]
+    readonly property string perfOverlayDescriptionText: {
+        const options = controller.perfOverlayOptions
+        for (let i = 0; i < options.length; ++i) {
+            if (options[i].value === controller.perfOverlay)
+                return options[i].description
+        }
+        return ""
+    }
+    function perfOverlayIndex() {
+        const options = controller.perfOverlayOptions
+        for (let i = 0; i < options.length; ++i) {
+            if (options[i].value === controller.perfOverlay)
+                return i
+        }
+        return 0
+    }
     function refreshDebugLog() { debugLogText = controller.debugLog() }
     readonly property string serif: Qt.platform.os === "windows" ? "Georgia" : "DejaVu Serif"
     function findVisualByName(item, name) {
@@ -147,6 +164,21 @@ ApplicationWindow {
         if (currentPage === "Звук")
             return [{label:"Громкость", kind:"volume", enabled:!controller.gameActive},
                     {label:controller.muted ? "Включить звук" : "Выключить звук", kind:"mute", enabled:!controller.gameActive}]
+        if (currentPage === "Графика" && controller.configValid) {
+            const list = []
+            const options = controller.perfOverlayOptions
+            for (let i = 0; i < options.length; ++i) {
+                const option = options[i]
+                list.push({
+                    label: option.label,
+                    kind: "perf-overlay",
+                    value: option.value,
+                    objectName: "perfOverlayOption-" + i,
+                    enabled: !(controller.gameActive || controller.buildActive)
+                })
+            }
+            return list
+        }
         if (currentPage === "Debug")
             return [{label:controller.testMenuEnabled ? "Тестовое меню: вкл" : "Тестовое меню: выкл", kind:"test-menu", enabled:controller.configValid && !(controller.gameActive || controller.buildActive)}]
         if (currentPage === "Сохранения") {
@@ -185,8 +217,12 @@ ApplicationWindow {
     function activateSidebar() {
         currentPage = pages[navIndex]
         focusZone = 1
-        contentIndex = 0
+        contentIndex = currentPage === "Графика" ? perfOverlayIndex() : 0
         if (currentPage === "Сохранения") controller.refreshSaves()
+        if (currentPage === "Графика") {
+            lastPerfOverlay = controller.perfOverlay
+            scheduleGraphicsReveal()
+        }
     }
     function closeProfileComboMenu() {
         if (controlProfileCombo)
@@ -214,10 +250,28 @@ ApplicationWindow {
         if (currentPage === "Сохранения") controller.refreshSaves()
         if (currentPage === "Debug") refreshDebugLog()
         closeProfileComboMenu()
+        if (currentPage === "Графика") {
+            contentIndex = perfOverlayIndex()
+            lastPerfOverlay = controller.perfOverlay
+            scheduleGraphicsReveal()
+        }
     }
     onControlTabChanged: {
         closeProfileComboMenu()
         if (controlTabInitialized) controller.cancelCapture()
+    }
+    onContentIndexChanged: {
+        if (currentPage === "Графика") scheduleGraphicsReveal()
+    }
+    function scheduleGraphicsReveal() {
+        let attempts = 6
+        function reveal() {
+            if (window.currentPage !== "Графика" || !controller.configValid) return
+            const item = findVisualByName(graphicsScroll, "perfOverlayOption-" + window.contentIndex)
+            if (item) scrollItemIntoView(graphicsScroll, item, 0)
+            if (--attempts > 0) Qt.callLater(reveal)
+        }
+        Qt.callLater(reveal)
     }
     Timer { interval: 500; repeat: true; running: window.currentPage === "Debug"; onTriggered: window.refreshDebugLog() }
     function setBigPicture(on) {
@@ -266,6 +320,7 @@ ApplicationWindow {
             controller.setAxisInvert(item.axis, !axis.invert)
         } else if (item.kind === "mouse-invert-x") controller.setMouseSettings(controller.mouseSensitivity, !controller.mouseInvertX, controller.mouseInvertY, controller.mouseCenterRate)
         else if (item.kind === "mouse-invert-y") controller.setMouseSettings(controller.mouseSensitivity, controller.mouseInvertX, !controller.mouseInvertY, controller.mouseCenterRate)
+        else if (item.kind === "perf-overlay") controller.setPerfOverlay(item.value)
         else if (item.kind === "test-menu") controller.setTestMenuEnabled(!controller.testMenuEnabled)
         else if (item.kind === "mute") controller.setMuted(!controller.muted)
         else if (item.kind === "save-slot") controller.setActiveSaveSlot(item.slot)
@@ -374,6 +429,19 @@ ApplicationWindow {
         }
         if (action === 6) { setBigPicture(!bigPicture); return }
         const controls = pageControls()
+        if (focusZone === 1 && currentPage === "Графика" && (action === 2 || action === 3)) {
+            const options = controller.perfOverlayOptions
+            if (options.length) {
+                let current = 0
+                for (let i = 0; i < options.length; ++i) {
+                    if (options[i].value === controller.perfOverlay) { current = i; break }
+                }
+                const next = (current + (action === 3 ? 1 : -1) + options.length) % options.length
+                contentIndex = next
+                controller.setPerfOverlay(options[next].value)
+            }
+            return
+        }
         if (focusZone === 1 && contentIndex >= 0 && contentIndex < controls.length && (action === 2 || action === 3)) {
             const item = controls[contentIndex]
             if (item.kind === "filter-keyboard" || item.kind === "filter-gamepad") {
@@ -426,7 +494,7 @@ ApplicationWindow {
         else if (action === 0) contentIndex = firstEnabled(controls, contentIndex, -1)
         else if (action === 1) contentIndex = firstEnabled(controls, contentIndex, 1)
         else if (action === 4 && controls.length) {
-            if (currentPage === "Управление" || currentPage === "Звук" || currentPage === "Сохранения" || currentPage === "Debug") activateControl(contentIndex)
+            if (currentPage === "Управление" || currentPage === "Графика" || currentPage === "Звук" || currentPage === "Сохранения" || currentPage === "Debug") activateControl(contentIndex)
             else activateMainControl(contentIndex)
         }
     }
@@ -435,6 +503,7 @@ ApplicationWindow {
         controlTabInitialized = true
         profileFilter = controller.controlDeviceType
         lastActiveProfile = controller.activeControlProfile
+        lastPerfOverlay = controller.perfOverlay
         const size = controller.loadUiGeometry()
         width = Math.max(minimumWidth, size[0])
         height = Math.max(minimumHeight, size[1])
@@ -488,6 +557,17 @@ ApplicationWindow {
             if (window.currentPage === "Управление" && controls.length &&
                     (window.contentIndex < 0 || window.contentIndex >= controls.length || !controls[window.contentIndex].enabled))
                 window.contentIndex = window.firstEnabled(controls, window.contentIndex, 1)
+        }
+        function onGraphicsChanged() {
+            const overlayChanged = window.lastPerfOverlay !== controller.perfOverlay
+            window.lastPerfOverlay = controller.perfOverlay
+            const controls = window.pageControls()
+            if (window.currentPage === "Графика" && window.focusZone === 1 && overlayChanged)
+                window.contentIndex = window.perfOverlayIndex()
+            if (window.currentPage === "Графика" && controls.length &&
+                    (window.contentIndex >= controls.length || !controls[window.contentIndex].enabled))
+                window.contentIndex = window.firstEnabled(controls, window.contentIndex, 1)
+            window.scheduleGraphicsReveal()
         }
         function onVerificationChanged() {
             const controls = window.pageControls()
@@ -1637,14 +1717,83 @@ ApplicationWindow {
                             Text { text:"Меняется только громкость игры. Системная громкость не затрагивается."; color:"#a99e8e"; wrapMode:Text.WordWrap; Layout.fillWidth:true }
                             Text { text:controller.audioError; color:"#d58a81"; visible:text.length>0 }
                         }
-                        ColumnLayout {
-                            anchors.fill:parent; visible:controller.configValid&&window.currentPage==="Графика"; spacing:8
-                            enabled: !(controller.gameActive || controller.buildActive)
-                            Text { text:"Пункты станут доступны после поддержки движком."; color:"#a99e8e" }
-                            Repeater {
-                                objectName:"graphicsOptions"
-                                model:["Режим окна","Монитор","Разрешение","Пропорции","Внутренний масштаб","Вертикальная синхронизация","Фильтрация текстур","Счётчик FPS"]
-                                delegate:GButton { required property string modelData; required property int index; objectName:"graphicsOption-"+index; text:modelData+" — Пока не поддерживается движком"; enabled:false; selected:false; Layout.fillWidth:true; implicitHeight:38 }
+                        Flickable {
+                            id: graphicsScroll
+                            objectName: "graphicsScroll"
+                            anchors.fill: parent
+                            visible: controller.configValid && window.currentPage === "Графика"
+                            clip: true
+                            contentWidth: width
+                            contentHeight: graphicsContent.implicitHeight
+                            boundsBehavior: Flickable.StopAtBounds
+                            ColumnLayout {
+                                id: graphicsContent
+                                width: graphicsScroll.width
+                                spacing: 8
+                                Text { text: "Оверлей производительности"; color: "#e0c47e"; font.pixelSize: 18 }
+                                Text {
+                                    objectName: "perfOverlayHint"
+                                    text: "Применяется при следующем запуске игры. F9 в игре циклически переключает уровни без записи в конфиг; профайлер включает дорогие счётчики и добавляет накладные расходы."
+                                    color: "#a99e8e"
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    objectName: "perfOverlayDescription"
+                                    text: window.perfOverlayDescriptionText
+                                    visible: text.length > 0
+                                    color: "#d8cfc0"
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                }
+                                Repeater {
+                                    objectName: "perfOverlayOptions"
+                                    model: controller.perfOverlayOptions
+                                    delegate: GButton {
+                                        required property var modelData
+                                        required property int index
+                                        objectName: "perfOverlayOption-" + index
+                                        text: (modelData.value === controller.perfOverlay ? "✓  " : "") + modelData.label
+                                        Layout.fillWidth: true
+                                        implicitHeight: 38
+                                        enabled: !(controller.gameActive || controller.buildActive)
+                                        current: modelData.value === controller.perfOverlay
+                                        selected: window.focusZone === 1 && window.currentPage === "Графика" && window.contentIndex === index
+                                        onClicked: {
+                                            window.focusZone = 1
+                                            window.contentIndex = index
+                                            controller.setPerfOverlay(modelData.value)
+                                        }
+                                    }
+                                }
+                                Text {
+                                    objectName: "graphicsErrorText"
+                                    text: controller.graphicsError
+                                    visible: text.length > 0
+                                    color: "#d58a81"
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    text: "Пункты станут доступны после поддержки движком."
+                                    color: "#a99e8e"
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                }
+                                Repeater {
+                                    objectName: "graphicsOptions"
+                                    model: ["Режим окна","Монитор","Разрешение","Пропорции","Внутренний масштаб","Вертикальная синхронизация","Фильтрация текстур"]
+                                    delegate: GButton {
+                                        required property string modelData
+                                        required property int index
+                                        objectName: "graphicsOption-" + index
+                                        text: modelData + " — Пока не поддерживается движком"
+                                        enabled: false
+                                        selected: false
+                                        Layout.fillWidth: true
+                                        implicitHeight: 38
+                                    }
+                                }
                             }
                         }
                         ColumnLayout {

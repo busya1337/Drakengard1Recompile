@@ -10,6 +10,7 @@
 #include "host_frame_presenter.h"
 #include "native_phase_time.h"
 #include "sampling_profiler.h"
+#include "perf_overlay.h"
 #include "vu_decode_profile.h"
 #include "vu_hot_profile.h"
 #include "vif1_phase_time.h"
@@ -294,8 +295,7 @@ public:
 
     void drawFpsOverlay() const {
         if (liveFpsOverlayHidden().load(std::memory_order_relaxed)) return;
-        DrawRectangle(12, 12, MeasureText(displayedFps.c_str(), 24) + 20, 44, Color{0, 0, 0, 170});
-        DrawText(displayedFps.c_str(), 22, 22, 24, WHITE);
+        perfOverlayDraw();
     }
 
     void hostUploaded() {
@@ -315,6 +315,9 @@ public:
                 presented = GsPresentRate::Observation{mode, hostUploadRequest, hostUploadSource};
             }
         }
+        std::optional<uint64_t> tickToCount;
+        if (presented) tickToCount = presented->source;
+        perfOverlayObservePresented(tickToCount);
         const auto report = presentRate.observe(GsPresentRate::Clock::now(), presented);
         if (!report) return;
         const auto fps = std::to_string(static_cast<unsigned>(report->sourceFps + 0.5));
@@ -337,6 +340,7 @@ public:
     }
 
     void release() {
+        perfOverlayReset();
         liveFpsValue().store(-1, std::memory_order_relaxed);
         GsVBlankStats capture;
         if (recording) {

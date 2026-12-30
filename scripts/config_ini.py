@@ -22,6 +22,7 @@ l2 r2 l1 r1 triangle circle cross square
 """.split())
 _DIRECTION_NAMES = frozenset(f"{axis}.{side}" for axis in ("lx", "ly", "rx", "ry")
                               for side in ("negative", "positive"))
+PERF_OVERLAY_VALUES = ("off", "simple", "detailed", "profiler")
 
 
 class Ini:
@@ -141,6 +142,9 @@ class Ini:
                 if value is not None and (not re.fullmatch(r"[0-9]+", value)
                                           or not low <= int(value) <= high):
                     raise ValueError(f"invalid {section}/{key}")
+        perf_overlay = self.get("Graphics", "perf_overlay")
+        if perf_overlay is not None and perf_overlay not in PERF_OVERLAY_VALUES:
+            raise ValueError("invalid Graphics/perf_overlay")
         for key, low, high in (("sensitivity", 0.0001, 1.0), ("center_rate", 0.0, 1.0)):
             value = self.get("Mouse", key)
             if value is not None:
@@ -203,6 +207,12 @@ class Ini:
 
     def text(self):
         return "\n".join(self.lines) + "\n"
+
+
+def normalize_perf_overlay(ini):
+    if ini.get("Graphics", "perf_overlay") not in PERF_OVERLAY_VALUES:
+        ini.set("Graphics", "perf_overlay", "simple")
+    return ini
 
 
 def migrate_legacy(ini, root):

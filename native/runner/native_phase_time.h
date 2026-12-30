@@ -1,5 +1,7 @@
 #pragma once
 
+#include "perf_state.h"
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -29,7 +31,8 @@ class NativePhaseTime {
 
 public:
     explicit NativePhaseTime(std::atomic<int64_t>& counter, bool applicable = true) noexcept
-        : counter(counter), started(applicable && measureNativePhases.load(std::memory_order_relaxed)
+        : counter(counter), started(applicable && (measureNativePhases.load(std::memory_order_relaxed) ||
+              perfNativePhaseCaptureRequested().load(std::memory_order_relaxed))
               ? Clock::now() : Clock::time_point{}) {}
     NativePhaseTime(const NativePhaseTime&) = delete;
     NativePhaseTime& operator=(const NativePhaseTime&) = delete;

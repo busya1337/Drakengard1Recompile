@@ -12,11 +12,49 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import translate_pal
-from translate_pal import probe_addresses, split
+from translate_pal import probe_addresses, probe_function_ids, split
 from prepare_firmware import SIF_RANGES
 
 
 class PalMapTests(unittest.TestCase):
+    def test_probe_function_id_alternatives_and_plain_ids(self):
+        self.assertEqual(
+            probe_function_ids(
+                "fn_0018C34(0|4)_ fn_00(130818|130828|13F6A4)_ fn_00146B08_"
+            ),
+            {0x18C340, 0x18C344, 0x130818, 0x130828, 0x13F6A4, 0x146B08},
+        )
+
+    def test_probe_function_ids_from_actor_factory_probe(self):
+        probe = (
+            Path(__file__).resolve().parents[1]
+            / "native/runner/cmake/actor_factory_probe.cmake"
+        )
+        self.assertEqual(
+            probe_function_ids(probe.read_text()),
+            {
+                0x18C340, 0x18C344,
+                0x130818, 0x130828, 0x13F6A4,
+                0x1693EC, 0x1694B8,
+                0x146B08,
+                0x16764C, 0x1677E0, 0x167AC4, 0x167C54, 0x167E54,
+                0x185B88, 0x185338,
+                0x283C6C,
+                0x1710A4, 0x194680, 0x18C6FC, 0x194BCC,
+                0x184EC0, 0x18653C, 0x179A40, 0x179A44,
+                0x17C5F4, 0x1776F4, 0x194D78, 0x18C804,
+            },
+        )
+
+    def test_probe_function_ids_skip_nonmatching_and_malformed_text(self):
+        self.assertEqual(
+            probe_function_ids(
+                "not_fn_00123456_ fn_GARBAGE_ fn_00(123|)_ "
+                "fn_00(12|34_ fn_0012|34_"
+            ),
+            set(),
+        )
+
     def test_return_includes_delay_slot(self):
         code = struct.pack("<4I", 0, 0x03E00008, 0, 0)
         self.assertEqual(split(code, 0, 16, 0, []), [(0, 12), (12, 16)])

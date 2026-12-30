@@ -129,8 +129,12 @@ drakengard_replace_pinned(runtime_presentation_metric
     "host frame texture initialization")
 drakengard_replace_pinned(runtime_presentation_metric
     "        UploadFrame(frameTex, this, presentWidth, presentHeight);"
-    "        UploadFrame(frameTex, this, presentWidth, presentHeight, livePresenter);"
+    "        drakengard::perfOverlayBeginFrame();\n        UploadFrame(frameTex, this, presentWidth, presentHeight, livePresenter);\n        drakengard::perfOverlayEndUpload();"
     "host live GS latch")
+drakengard_replace_pinned(runtime_presentation_metric
+    "        BeginDrawing();\n        ClearBackground"
+    "        BeginDrawing();\n        drakengard::perfOverlayBeginDraw();\n        ClearBackground"
+    "host draw timing start")
 drakengard_replace_pinned(runtime_presentation_metric
     [=[        const float srcWidth = static_cast<float>(std::max<uint32_t>(1u, presentWidth));
         const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
@@ -150,7 +154,7 @@ drakengard_replace_pinned(runtime_presentation_metric
     "host frame draw")
 drakengard_replace_pinned(runtime_presentation_metric
     "        EndDrawing();"
-    "        EndDrawing();\n        livePresenter.windowPresented(liveDrawn, frameTex.id != 0 && presentWidth && presentHeight, screenWidth, screenHeight);"
+    "        drakengard::perfOverlayEndDraw();\n        drakengard::perfOverlayBeginPresent();\n        EndDrawing();\n        livePresenter.windowPresented(liveDrawn, frameTex.id != 0 && presentWidth && presentHeight, screenWidth, screenHeight);"
     "host window presentation")
 drakengard_replace_pinned(runtime_presentation_metric
     "        uint32_t presentWidth = FB_WIDTH;"

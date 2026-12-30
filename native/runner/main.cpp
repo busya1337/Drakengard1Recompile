@@ -1,4 +1,5 @@
 #include "gs_gpu_context.h"
+#include "perf_state.h"
 #include "ps2_runtime.h"
 #include "verify_input.h"
 #include "iop_bridge.h"
@@ -378,8 +379,10 @@ int main(int argc, char** argv) {
     ActionBindingRuntime actionBindings;
     const auto configDir = base / "config";
     refreshActionBindings(actionBindings, configDir, config.controls.active, config.controls.activeProfile().device);
+    drakengard::configurePerfOverlay(config.perfOverlay);
     configManager.addListener([&](const drakengard::config::DrakengardConfig& cfg) {
         const auto previousDevice = actionBindings.device;
+        drakengard::configurePerfOverlay(cfg.perfOverlay);
         drakengard::configureDirectInput({cfg.mouse.sensitivity, cfg.mouse.invertX,
                                           cfg.mouse.invertY, cfg.mouse.centerRate});
         refreshActionBindings(actionBindings, configDir, cfg.controls.active, cfg.controls.activeProfile().device);

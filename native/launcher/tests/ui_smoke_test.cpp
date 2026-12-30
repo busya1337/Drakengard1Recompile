@@ -11,6 +11,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <utility>
 #include <limits>
 #ifndef Q_OS_WIN
@@ -147,9 +148,21 @@ private slots:
         for (bool malformed : {false, true}) {
             QTemporaryDir dir;
             QVERIFY(dir.isValid());
-            if (malformed) QVERIFY(writeFile(launcher::GameConfig::configPath(dir.path()), "[Config]\nversion=bad\n"));
+            const QByteArray malformedBytes = "[Config]\nversion=bad\n";
+            if (malformed) QVERIFY(writeFile(launcher::GameConfig::configPath(dir.path()), malformedBytes));
             launcher::LauncherController controller(dir.path(), {});
             QCOMPARE(controller.configValid(), !malformed);
+            if (malformed) {
+                QFile before(launcher::GameConfig::configPath(dir.path()));
+                QVERIFY(before.open(QIODevice::ReadOnly));
+                const QByteArray bytes = before.readAll();
+                before.close();
+                QVERIFY(!controller.setPerfOverlay("detailed"));
+                QVERIFY(!controller.graphicsError().isEmpty());
+                QFile after(launcher::GameConfig::configPath(dir.path()));
+                QVERIFY(after.open(QIODevice::ReadOnly));
+                QCOMPARE(after.readAll(), bytes);
+            }
             if (!malformed) QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 5000);
             QVERIFY(!controller.ready());
             QQmlApplicationEngine engine;
@@ -1908,14 +1921,17 @@ private slots:
         root->setProperty("currentPage", "Графика");
         auto* options = root->findChild<QObject*>("graphicsOptions");
         QVERIFY(options);
-        QCOMPARE(options->property("count").toInt(), 8);
-        for (int i=0; i<8; ++i) {
+        QCOMPARE(options->property("count").toInt(), 7);
+        for (int i=0; i<7; ++i) {
             QQuickItem* option = nullptr;
             QVERIFY(QMetaObject::invokeMethod(options, "itemAt", Q_RETURN_ARG(QQuickItem*, option), Q_ARG(int, i)));
             QVERIFY(option);
             QVERIFY(!option->property("enabled").toBool());
             QVERIFY(option->property("text").toString().contains("Пока не поддерживается движком"));
         }
+        auto* perfOptions = root->findChild<QObject*>("perfOverlayOptions");
+        QVERIFY(perfOptions);
+        QCOMPARE(perfOptions->property("count").toInt(), 4);
         root->setProperty("currentPage", "Управление");
         QCoreApplication::processEvents();
         controller.startCapture("button:0", "key");
@@ -1982,6 +1998,320 @@ private slots:
         QVERIFY(root->property("bigPicture").toBool());
         action(controller, 6);
         QVERIFY(!root->property("bigPicture").toBool());
+        QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
+        engine.rootObjects().clear();
+    }
+    void perfOverlaySelectionPersistsAndRejectsInvalid() {
+        Fixture f;
+        QVERIFY(f.create());
+        QByteArray custom = f.config(f.iso, {}, {});
+        const QByteArray oldGraphics = "[Graphics]\nlive_scale=1\n";
+        QVERIFY(custom.contains(oldGraphics));
+        custom.replace(oldGraphics,
+            "[Graphics]\n; keep graphics comment\nlive_scale=2\nperf_overlay=detailed\nunknown_graphics=preserve\n");
+        const QByteArray oldWindow = "window_width=1280\nwindow_height=800";
+        QVERIFY(custom.contains(oldWindow));
+        custom.replace(oldWindow, "window_width=1111\nwindow_height=777");
+        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), custom));
+
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QCOMPARE(controller.perfOverlay(), QString("detailed"));
+        QCOMPARE(controller.loadUiGeometry().value(0).toInt(), 1111);
+        QCOMPARE(controller.loadUiGeometry().value(1).toInt(), 777);
+
+        const QStringList values{"off", "simple", "detailed", "profiler"};
+        const QStringList labelWords{"Выкл", "Простой", "Подробный", "Профайлер"};
+        const QVariantList options = controller.perfOverlayOptions();
+        QCOMPARE(options.size(), 4);
+        const QRegularExpression cyrillic("[А-Яа-я]");
+        for (int i = 0; i < 4; ++i) {
+            const QVariantMap option = options[i].toMap();
+            QCOMPARE(option["value"].toString(), values[i]);
+            const QString label = option["label"].toString();
+            const QString description = option["description"].toString();
+            QVERIFY(!label.isEmpty());
+            QVERIFY(!description.isEmpty());
+            QVERIFY(label.contains(labelWords[i]));
+            QVERIFY(cyrillic.match(label).hasMatch());
+            QVERIFY(cyrillic.match(description).hasMatch());
+            QCOMPARE(option["current"].toBool(), values[i] == "detailed");
+        }
+        QVERIFY(options[1].toMap()["label"].toString().contains("FPS"));
+        QVERIFY(options[2].toMap()["label"].toString().contains("график"));
+        QVERIFY(options[3].toMap()["label"].toString().contains("CPU/GPU/native/latch"));
+
+        auto readConfig = [&]() {
+            QFile file(launcher::GameConfig::configPath(f.root));
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+
+        QQmlApplicationEngine engine;
+        qmlProblems.clear();
+        auto* root = loadUi(engine, controller);
+        QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
+        auto* window = qobject_cast<QQuickWindow*>(root);
+        QVERIFY(window);
+        root->setProperty("width", 1280);
+        root->setProperty("height", 800);
+        window->showNormal();
+        QCoreApplication::processEvents();
+        root->setProperty("currentPage", "Графика");
+        root->setProperty("focusZone", 1);
+        QCoreApplication::processEvents();
+
+        auto* perfOptions = root->findChild<QObject*>("perfOverlayOptions");
+        QVERIFY(perfOptions);
+        QCOMPARE(perfOptions->property("count").toInt(), 4);
+        for (int i = 0; i < 4; ++i) {
+            QQuickItem* item = nullptr;
+            QVERIFY(QMetaObject::invokeMethod(perfOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, item), Q_ARG(int, i)));
+            QVERIFY(item);
+            const QString expectedText = (values[i] == "detailed" ? QString("✓  ") : QString())
+                + options[i].toMap()["label"].toString();
+            QCOMPARE(item->property("text").toString(), expectedText);
+            QCOMPARE(item->property("current").toBool(), values[i] == "detailed");
+        }
+        auto* hint = root->findChild<QObject*>("perfOverlayHint");
+        QVERIFY(hint);
+        QVERIFY(hint->property("text").toString().contains("F9"));
+        QVERIFY(hint->property("text").toString().contains("накладные расходы"));
+        auto* description = root->findChild<QObject*>("perfOverlayDescription");
+        QVERIFY(description);
+        QVERIFY(description->property("visible").toBool());
+        QCOMPARE(description->property("text").toString(), options[2].toMap()["description"].toString());
+        auto* disabledOptions = root->findChild<QObject*>("graphicsOptions");
+        QVERIFY(disabledOptions);
+        QCOMPARE(disabledOptions->property("count").toInt(), 7);
+        const QStringList graphicsNames{
+            "Режим окна", "Монитор", "Разрешение", "Пропорции",
+            "Внутренний масштаб", "Вертикальная синхронизация", "Фильтрация текстур"
+        };
+        for (int i = 0; i < 7; ++i) {
+            QQuickItem* item = nullptr;
+            QVERIFY(QMetaObject::invokeMethod(disabledOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, item), Q_ARG(int, i)));
+            QVERIFY(item);
+            QVERIFY(!item->property("enabled").toBool());
+            const QString text = item->property("text").toString();
+            QVERIFY(text.contains(graphicsNames[i]));
+            QVERIFY(text.contains("Пока не поддерживается движком"));
+            QVERIFY(!text.contains("Счётчик FPS"));
+        }
+
+        root->setProperty("width", 1120);
+        root->setProperty("height", 700);
+        root->setProperty("currentPage", "Графика");
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 3);
+        QCoreApplication::processEvents();
+        auto* scrollObject = root->findChild<QObject*>("graphicsScroll");
+        QVERIFY(scrollObject);
+        auto* scroll = qobject_cast<QQuickItem*>(scrollObject);
+        QVERIFY(scroll);
+        auto selectedOptionVisible = [&]() {
+            QQuickItem* option = nullptr;
+            if (!QMetaObject::invokeMethod(perfOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, option), Q_ARG(int, 3)) ||
+                    !option)
+                return false;
+            const QPointF pos = option->mapToItem(scroll, QPointF(0, 0));
+            const qreal epsilon = 0.5;
+            return option->property("selected").toBool()
+                && pos.y() >= -epsilon
+                && pos.y() + option->height() <= scroll->height() + epsilon;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(selectedOptionVisible(), 3000);
+        root->setProperty("width", 1280);
+        root->setProperty("height", 800);
+        QCoreApplication::processEvents();
+
+        controller.setVolume(42);
+        controller.saveUiGeometry(1190, 730);
+        QByteArray saved = readConfig();
+        QVERIFY(saved.contains("perf_overlay=detailed"));
+        QVERIFY(saved.contains("live_scale=2"));
+        QVERIFY(saved.contains("; keep graphics comment"));
+        QVERIFY(saved.contains("unknown_graphics=preserve"));
+        QVERIFY(saved.contains("window_width=1190"));
+        QVERIFY(saved.contains("window_height=730"));
+        QVERIFY(saved.contains("EXTRA=preserve"));
+
+        for (int i = 0; i < 4; ++i) {
+            root->setProperty("focusZone", 1);
+            root->setProperty("contentIndex", i);
+            action(controller, 4);
+            QCOMPARE(controller.perfOverlay(), values[i]);
+            QCoreApplication::processEvents();
+            saved = readConfig();
+            QVERIFY(saved.contains(("perf_overlay=" + values[i]).toUtf8()));
+            QVERIFY(saved.contains("live_scale=2"));
+            QVERIFY(saved.contains("; keep graphics comment"));
+            QVERIFY(saved.contains("unknown_graphics=preserve"));
+            QVERIFY(saved.contains("EXTRA=preserve"));
+            QCOMPARE(description->property("text").toString(), options[i].toMap()["description"].toString());
+            QVERIFY(description->property("visible").toBool());
+            for (int j = 0; j < 4; ++j) {
+                QQuickItem* item = nullptr;
+                QVERIFY(QMetaObject::invokeMethod(perfOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, item), Q_ARG(int, j)));
+                QVERIFY(item);
+                QCOMPARE(item->property("current").toBool(), j == i);
+                QCOMPARE(item->property("selected").toBool(), j == i);
+                const QString expectedText = (j == i ? QString("✓  ") : QString())
+                    + options[j].toMap()["label"].toString();
+                QCOMPARE(item->property("text").toString(), expectedText);
+            }
+        }
+
+        QVERIFY(controller.setPerfOverlay("off"));
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 0);
+        action(controller, 3);
+        QCOMPARE(controller.perfOverlay(), QString("simple"));
+        QCOMPARE(root->property("contentIndex").toInt(), 1);
+        action(controller, 2);
+        QCOMPARE(controller.perfOverlay(), QString("off"));
+        QCOMPARE(root->property("contentIndex").toInt(), 0);
+        QVERIFY(controller.setPerfOverlay("profiler"));
+        root->setProperty("contentIndex", 3);
+        action(controller, 3);
+        QCOMPARE(controller.perfOverlay(), QString("off"));
+        QCOMPARE(root->property("contentIndex").toInt(), 0);
+        action(controller, 2);
+        QCOMPARE(controller.perfOverlay(), QString("profiler"));
+        QCOMPARE(root->property("contentIndex").toInt(), 3);
+
+        QCOMPARE(description->property("text").toString(), options[3].toMap()["description"].toString());
+        QVERIFY(description->property("text").toString().contains("накладные расходы"));
+        QVERIFY(controller.setPerfOverlay("off"));
+        QCoreApplication::processEvents();
+        QCOMPARE(description->property("text").toString(), options[0].toMap()["description"].toString());
+        QVERIFY(description->property("text").toString().contains("Без оверлея"));
+
+        auto* mainColumn = root->findChild<QObject*>("mainColumn");
+        QVERIFY(mainColumn);
+        QVERIFY(QMetaObject::invokeMethod(mainColumn, "forceActiveFocus"));
+        QTRY_VERIFY_WITH_TIMEOUT(mainColumn->property("activeFocus").toBool(), 2000);
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 1);
+        QCoreApplication::processEvents();
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(root->property("contentIndex").toInt(), 2);
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(controller.perfOverlay(), QString("detailed"));
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(controller.perfOverlay(), QString("profiler"));
+        QTest::keyClick(window, Qt::Key_Left);
+        QCOMPARE(controller.perfOverlay(), QString("detailed"));
+
+        const QByteArray beforeInvalid = readConfig();
+        for (const QString& invalid : {QString("turbo"), QString("Simple"), QString("")}) {
+            QVERIFY(!controller.setPerfOverlay(invalid));
+            QVERIFY(!controller.graphicsError().isEmpty());
+            QCOMPARE(readConfig(), beforeInvalid);
+        }
+        QCoreApplication::processEvents();
+        auto* graphicsError = root->findChild<QObject*>("graphicsErrorText");
+        QVERIFY(graphicsError);
+        QVERIFY(graphicsError->property("visible").toBool());
+        QVERIFY(!graphicsError->property("text").toString().isEmpty());
+        QVERIFY(controller.setPerfOverlay("simple"));
+        QVERIFY(controller.graphicsError().isEmpty());
+        QCoreApplication::processEvents();
+        QVERIFY(!graphicsError->property("visible").toBool());
+        saved = readConfig();
+        QVERIFY(saved.contains("perf_overlay=simple"));
+        QVERIFY(saved.contains("live_scale=2"));
+        QVERIFY(saved.contains("; keep graphics comment"));
+        QVERIFY(saved.contains("unknown_graphics=preserve"));
+        QVERIFY(saved.contains("EXTRA=preserve"));
+
+        const QByteArray beforeBlocked = readConfig();
+        controller.launching = true;
+        QVERIFY(!controller.setPerfOverlay("detailed"));
+        QVERIFY(controller.graphicsError().contains("во время игры"));
+        QCOMPARE(readConfig(), beforeBlocked);
+        controller.launching = false;
+        controller.kitBuildActive = true;
+        QVERIFY(!controller.setPerfOverlay("detailed"));
+        QVERIFY(controller.graphicsError().contains("во время сборки"));
+        QCOMPARE(readConfig(), beforeBlocked);
+        controller.kitBuildActive = false;
+        QVERIFY(controller.setPerfOverlay("simple"));
+        QVERIFY(controller.graphicsError().isEmpty());
+
+        QVERIFY(controller.setPerfOverlay("profiler"));
+        root->setProperty("focusZone", 0);
+        root->setProperty("navIndex", 0);
+        action(controller, 4);
+        QCOMPARE(root->property("currentPage").toString(), QString("Главная"));
+        root->setProperty("focusZone", 0);
+        root->setProperty("navIndex", 3);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QCOMPARE(root->property("currentPage").toString(), QString("Графика"));
+        QCOMPARE(root->property("contentIndex").toInt(), 3);
+        {
+            QQuickItem* currentOption = nullptr;
+            QQuickItem* firstOption = nullptr;
+            QVERIFY(QMetaObject::invokeMethod(perfOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, currentOption), Q_ARG(int, 3)));
+            QVERIFY(QMetaObject::invokeMethod(perfOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, firstOption), Q_ARG(int, 0)));
+            QVERIFY(currentOption);
+            QVERIFY(firstOption);
+            QVERIFY(currentOption->property("selected").toBool());
+            QVERIFY(currentOption->property("current").toBool());
+            QVERIFY(currentOption->property("text").toString().startsWith("✓"));
+            QVERIFY(!firstOption->property("selected").toBool());
+            QCOMPARE(firstOption->property("text").toString(), options[0].toMap()["label"].toString());
+            QCOMPARE(description->property("text").toString(), options[3].toMap()["description"].toString());
+        }
+
+        QVERIFY(controller.setPerfOverlay("detailed"));
+        QCoreApplication::processEvents();
+        QCOMPARE(root->property("contentIndex").toInt(), 2);
+        root->setProperty("focusZone", 0);
+        root->setProperty("navIndex", 0);
+        action(controller, 4);
+        QCOMPARE(root->property("currentPage").toString(), QString("Главная"));
+        root->setProperty("focusZone", 0);
+        root->setProperty("navIndex", 3);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QCOMPARE(root->property("currentPage").toString(), QString("Графика"));
+        QCOMPARE(root->property("contentIndex").toInt(), 2);
+        {
+            QQuickItem* detailedOption = nullptr;
+            QQuickItem* profilerOption = nullptr;
+            QVERIFY(QMetaObject::invokeMethod(perfOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, detailedOption), Q_ARG(int, 2)));
+            QVERIFY(QMetaObject::invokeMethod(perfOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, profilerOption), Q_ARG(int, 3)));
+            QVERIFY(detailedOption);
+            QVERIFY(profilerOption);
+            QVERIFY(detailedOption->property("selected").toBool());
+            QVERIFY(detailedOption->property("current").toBool());
+            QVERIFY(detailedOption->property("text").toString().startsWith("✓"));
+            QVERIFY(!profilerOption->property("selected").toBool());
+            QVERIFY(!profilerOption->property("current").toBool());
+            QCOMPARE(profilerOption->property("text").toString(), options[3].toMap()["label"].toString());
+            QCOMPARE(description->property("text").toString(), options[2].toMap()["description"].toString());
+        }
+
+        QVERIFY(!controller.setPerfOverlay("invalid"));
+        QVERIFY(!controller.graphicsError().isEmpty());
+        QByteArray externallyUpdated = readConfig();
+        QVERIFY(externallyUpdated.contains("perf_overlay=detailed"));
+        externallyUpdated.replace("perf_overlay=detailed", "perf_overlay=profiler");
+        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), externallyUpdated));
+        QSignalSpy graphicsChanged(&controller, &launcher::LauncherController::graphicsChanged);
+        controller.launchGame();
+        QCOMPARE(controller.perfOverlay(), QString("profiler"));
+        QCOMPARE(graphicsChanged.count(), 1);
+        QCoreApplication::processEvents();
+        QCOMPARE(description->property("text").toString(), options[3].toMap()["description"].toString());
+        QVERIFY(controller.graphicsError().isEmpty());
+        QQuickItem* reloadedOption = nullptr;
+        QVERIFY(QMetaObject::invokeMethod(perfOptions, "itemAt", Q_RETURN_ARG(QQuickItem*, reloadedOption), Q_ARG(int, 3)));
+        QVERIFY(reloadedOption);
+        QVERIFY(reloadedOption->property("current").toBool());
+        QVERIFY(reloadedOption->property("text").toString().startsWith("✓"));
+
         QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
         engine.rootObjects().clear();
     }
