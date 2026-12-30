@@ -20,8 +20,8 @@ class InputDecouplingTests(unittest.TestCase):
             src.write_text(code, encoding="utf-8")
             built = subprocess.run(
                 [compiler, "-std=c++20", "-pthread", "-Wall", "-Wextra",
-                 "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH", "-I",
-                 str(ROOT / "native/runner"), str(src),
+                  "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH", "-I",
+                  str(ROOT / "native/runner"), "-I", str(ROOT / "native/controls"), str(src),
                  *(str(ROOT / path) for path in sources), "-o", str(exe)],
                 capture_output=True, text=True, timeout=30)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
@@ -148,6 +148,74 @@ int main() {
     assert(dx == 0 && dy == 0);
 }
 ''', ("native/runner/game_input.cpp",))
+
+    def test_capture_neutral_cancels_pending_press(self):
+        self.compile_and_run("game_input_capture_cancel_test", r'''
+#include "game_input.h"
+#include <cassert>
+int main() {
+    using namespace drakengard;
+    VirtualPadInput input{}; input.connected = true; input.buttons = 0xfffe;
+    gameInputPublish(0, input); // A press is pending, but EE has not advanced.
+    input.buttons = 0xffff; input.cancelPending = true;
+    gameInputPublish(0, input); // Capture neutral must discard that pending edge.
+    input.cancelPending = false;
+    gameInputAdvance(0);
+    assert(gameInputRead(GameInputView::Raw, 0, GameInputSelector::Pressed) == 0);
+    assert(gameInputRead(GameInputView::Canonical, 0, GameInputSelector::Pressed) == 0);
+}
+''', ("native/runner/game_input.cpp",))
+
+    def test_worker_mouse_recenter_and_analog_trigger_helpers(self):
+        self.compile_and_run("host_input_math_test", r'''
+#include "host_pad_input.h"
+#include <cassert>
+#include <cmath>
+int main() {
+    auto delta = hostMouseDelta(500, 400, 500, 400, 0, 0, false, false);
+    assert(delta.resetAccumulation && delta.discard);
+
+    delta = hostMouseDelta(510, 405, 500, 400, 500, 400, true, true);
+    assert(!delta.discard && delta.x == 10 && delta.y == 5);
+
+    delta = hostMouseDelta(500, 400, 500, 400, 510, 405, true, true);
+    assert(delta.discard && delta.x == 0 && delta.y == 0); // GLFW recenter warp
+
+    delta = hostMouseDelta(502, 400, 500, 400, 500, 400, true, true);
+    assert(!delta.discard && delta.x == 2 && delta.y == 0);
+    delta = hostMouseDelta(500, 400, 500, 400, 502, 400, true, true);
+    assert(delta.discard && delta.x == 0 && delta.y == 0);
+
+    // Focus/menu release clears the baseline; reactivation discards its first
+    // absolute sample instead of carrying a stale delta across the transition.
+    delta = hostMouseDelta(515, 400, 500, 400, 500, 400, false, false);
+    assert(delta.resetAccumulation && delta.discard);
+    delta = hostMouseDelta(520, 400, 500, 400, 515, 400, false, false);
+    assert(delta.resetAccumulation && delta.discard);
+    assert(hostMouseRelativeDiscardFirst(false, false, false)); // focus/menu reactivation
+    assert(!hostMouseRelativeDiscardFirst(true, true, true));   // next fresh raw batch
+
+    assert(hostAnalogTriggerFraction(-10, 0, 255) == 0);
+    assert(hostAnalogTriggerFraction(255, 0, 255) == 1);
+    assert(hostAnalogTriggerPressed(hostAnalogTriggerFraction(128, 0, 255)));
+    assert(!hostAnalogTriggerPressed(hostAnalogTriggerFraction(127, 0, 255)));
+    assert(hostAnalogTriggerFraction(50, 10, 10) == 0);
+
+    HostTriggerState trigger;
+    assert(!trigger.down());
+    trigger.analogFraction=0.8f;
+    assert(trigger.down());
+    trigger.analogFraction=0;
+    assert(!trigger.down());
+    trigger.digitalDown=true;
+    assert(trigger.down());
+    trigger.analogFraction=0.9f;
+    trigger.digitalDown=false;
+    assert(trigger.down());
+    trigger.clear(); // disconnect/reconnect clears both input sources
+    assert(!trigger.down() && !trigger.digitalDown && trigger.analogFraction==0);
+}
+''')
 
     def test_wgl_presentation_syntax(self):
         compiler = shutil.which("x86_64-w64-mingw32-g++")
