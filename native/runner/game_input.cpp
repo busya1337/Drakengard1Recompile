@@ -14,6 +14,8 @@ struct PortState {
     VirtualPadInput latest{};
     VirtualPadInput latched{};
     InputState raw, canonical;
+    uint32_t publishedRaw{}, publishedCanonical{};
+    uint32_t pendingRaw{}, pendingCanonical{};
     uint32_t cachePrev{}, cacheVal{12};
 };
 std::mutex mutex;
@@ -38,16 +40,16 @@ uint32_t canonicalMask(const VirtualPadInput& input) {
     return result;
 }
 
-void advance(InputState& state, uint32_t next) {
+void advance(InputState& state, uint32_t next, uint32_t pending) {
     const uint32_t old = state.current;
     if (old != next) {
         state.current = next;
-        state.pressed = (old ^ next) & next;
+        state.pressed = ((old ^ next) & next) | pending;
         state.holdFrames = state.repeatCounter = state.repeatMask = 0;
         state.repeat = state.pressed;
         return;
     }
-    state.pressed = 0;
+    state.pressed = pending;
     if (next) {
         ++state.holdFrames;
         state.repeatMask = 0;
@@ -65,7 +67,18 @@ void advance(InputState& state, uint32_t next) {
 void gameInputPublish(uint32_t port, const VirtualPadInput& input) {
     if (port >= ports.size()) return;
     std::lock_guard lock(mutex);
-    ports[port].latest = input;
+    auto& p = ports[port];
+    const uint32_t rawDown = input.connected ? (~input.buttons & 0xffffu) : 0;
+    const uint32_t canonicalDown = canonicalMask(input);
+    if (input.cancelPending || !input.connected) {
+        p.pendingRaw = p.pendingCanonical = 0;
+    } else {
+        p.pendingRaw |= rawDown & ~p.publishedRaw;
+        p.pendingCanonical |= canonicalDown & ~p.publishedCanonical;
+    }
+    p.publishedRaw = rawDown;
+    p.publishedCanonical = canonicalDown;
+    p.latest = input;
 }
 
 uint32_t gameInputRead(GameInputView view, uint32_t port, GameInputSelector selector, uint32_t frame) {
@@ -100,8 +113,11 @@ void gameInputAdvance(uint32_t port) {
     auto& p = ports[port];
     p.latched = p.latest;
     const uint32_t raw = p.latched.connected ? (~p.latched.buttons & 0xffffu) : 0;
-    advance(p.raw, raw);
-    advance(p.canonical, canonicalMask(p.latched));
+    const uint32_t canonical = canonicalMask(p.latched);
+    const uint32_t pendingRaw = p.pendingRaw, pendingCanonical = p.pendingCanonical;
+    p.pendingRaw = p.pendingCanonical = 0;
+    advance(p.raw, raw, pendingRaw);
+    advance(p.canonical, canonical, pendingCanonical);
     p.cachePrev = p.cacheVal;
     p.cacheVal = 12;
 }

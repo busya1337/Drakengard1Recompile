@@ -10,13 +10,15 @@ class PerfOverlayWiringTests(unittest.TestCase):
         presenter = (ROOT / "native/runner/gs_live_presenter.h").read_text(encoding="utf-8")
         main = (ROOT / "native/runner/main.cpp").read_text(encoding="utf-8")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        overlay = (ROOT / "native/runner/perf_overlay.h").read_text(encoding="utf-8")
         for hook in ("perfOverlayBeginFrame", "perfOverlayEndUpload", "perfOverlayBeginDraw",
                      "perfOverlayEndDraw", "perfOverlayBeginPresent"):
             self.assertIn(hook, dispatch)
-        self.assertIn("perfOverlayObservePresented(tickToCount)", presenter)
+        self.assertIn("perfOverlayObservePresented(tickToCount,presentedAtNs,timing)", presenter)
+        self.assertIn("perfOverlayHandleInput()", overlay)
+        self.assertIn("perfOverlayTakeFrameTiming()", overlay)
         self.assertIn("liveFpsOverlayHidden().load(std::memory_order_relaxed)", presenter)
         self.assertIn("perfOverlayDraw();", presenter)
-        overlay = (ROOT / "native/runner/perf_overlay.h").read_text(encoding="utf-8")
         bars = (ROOT / "native/runner/perf_bars.h").read_text(encoding="utf-8")
         self.assertIn("perfBarWidth(", overlay)
         self.assertIn("perfBarScales(s)", overlay)

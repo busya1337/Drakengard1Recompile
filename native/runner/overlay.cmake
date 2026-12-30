@@ -77,10 +77,21 @@ function(drakengard_configure_runner)
         "${REPO_ROOT}/native/controls/ControlMapper.cpp"
         "${REPO_ROOT}/native/runner/host_audio_output.cpp"
         "${REPO_ROOT}/native/runner/test_menu.cpp"
+        "${REPO_ROOT}/native/runner/window_presentation.cpp"
         "${REPO_ROOT}/native/runner/direct_input.cpp"
         "${REPO_ROOT}/native/runner/game_input.cpp"
         "${REPO_ROOT}/native/runner/pad_control_file.cpp"
         "${REPO_ROOT}/native/runner/host_arrow_input.cpp" ${guest_sources})
+    if(WIN32)
+        target_sources(ps2EntryRunner PRIVATE "${REPO_ROOT}/native/runner/window_presentation_wgl.cpp")
+        target_link_libraries(ps2EntryRunner PRIVATE opengl32 gdi32 user32)
+        set_source_files_properties("${REPO_ROOT}/native/runner/window_presentation_wgl.cpp"
+            TARGET_DIRECTORY ps2EntryRunner PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+    else()
+        target_sources(ps2EntryRunner PRIVATE "${REPO_ROOT}/native/runner/window_presentation_glx.cpp")
+        set_source_files_properties("${REPO_ROOT}/native/runner/window_presentation_glx.cpp"
+            TARGET_DIRECTORY ps2EntryRunner PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+    endif()
     # Keep raylib declarations out of the WinAPI input/control unity units.
     set_source_files_properties("${REPO_ROOT}/native/runner/host_pad_input.cpp"
         "${REPO_ROOT}/native/runner/host_audio_output.cpp"
@@ -90,6 +101,7 @@ function(drakengard_configure_runner)
         "${REPO_ROOT}/native/runner/direct_input.cpp"
         "${REPO_ROOT}/native/runner/sampling_profiler.cpp"
         "${REPO_ROOT}/native/runner/game_input.cpp"
+        "${REPO_ROOT}/native/runner/window_presentation.cpp"
         TARGET_DIRECTORY ps2EntryRunner PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS

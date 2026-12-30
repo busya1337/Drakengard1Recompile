@@ -121,45 +121,168 @@ include("${CMAKE_CURRENT_LIST_DIR}/caim_vif_trace.cmake")
 drakengard_trace_caim_micro(runtime_presentation_metric)
 drakengard_replace_pinned(runtime_presentation_metric
     "        SetConfigFlags(FLAG_WINDOW_RESIZABLE);\n        InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);"
-    "        SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI);\n        InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);\n        drakengard::sizeGameWindow();"
+    "        SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI | FLAG_WINDOW_ALWAYS_RUN);\n        InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);\n        drakengard::sizeGameWindow();"
     "host game window initialization")
 drakengard_replace_pinned(runtime_presentation_metric
     "    Texture2D frameTex = LoadTextureFromImage(blank);\n    UnloadImage(blank);"
-    "    Texture2D frameTex = LoadTextureFromImage(blank);\n    UnloadImage(blank);\n    drakengard::HostFramePresenter framePresenter(frameTex);\n    drakengard::GsLivePresenter livePresenter;"
-    "host frame texture initialization")
+    "    Texture2D frameTex = LoadTextureFromImage(blank);\n    UnloadImage(blank);\n    drakengard::HostFramePresenter framePresenter(frameTex);\n    drakengard::GsLivePresenter livePresenter;\n    drakengard::WindowPresentation presentation;\n    presentation.start();"
+    "host frame texture and window presentation initialization")
+set(loop_start_anchor "    uint64_t tick = 0;\n    while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))")
+string(FIND "${runtime_presentation_metric}" "${loop_start_anchor}" loop_start)
+if(loop_start LESS 0)
+    message(FATAL_ERROR "Pinned runtime presentation loop changed")
+endif()
+set(cleanup_anchor "    requestStop();\n    if (gameThread.joinable())")
+string(FIND "${runtime_presentation_metric}" "${cleanup_anchor}" cleanup_start)
+if(cleanup_start LESS_EQUAL loop_start)
+    message(FATAL_ERROR "Pinned runtime presentation cleanup changed")
+endif()
+string(SUBSTRING "${runtime_presentation_metric}" 0 ${loop_start} runtime_before_loop)
+string(SUBSTRING "${runtime_presentation_metric}" ${cleanup_start} -1 runtime_after_loop)
+set(runtime_loop [=[    using Clock = std::chrono::steady_clock;
+    constexpr auto inputPeriod = std::chrono::milliseconds(4);
+    constexpr auto renderPeriod = std::chrono::microseconds(16667);
+    auto nextInput = Clock::now();
+    auto nextRender = nextInput;
+    auto lastInput = nextInput;
+    auto lastInputReport = nextInput;
+    uint64_t tick = 0, loopTick = 0, inputTicks = 0;
+    double maxInputGapMs = 0;
+    const char* inputLogEnv = std::getenv("DRAKENGARD_INPUT_PUMP_LOG");
+    const bool logInputPump = inputLogEnv && std::string_view(inputLogEnv) == "1";
+    std::array<RenderTexture2D, drakengard::WindowPresentation::SlotCount> slots{};
+    int slotWidth = 0, slotHeight = 0;
+    while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire) && !presentation.failed()) {
+        auto now = Clock::now();
+        if (now >= nextInput) {
+            PollInputEvents();
+            if (WindowShouldClose()) {
+                RUNTIME_LOG("[run] window close requested, breaking out of loop");
+                requestStop();
+                break;
+            }
+            if (drakengard::gsFieldHotkeyEnabled() && IsWindowFocused() && IsKeyPressed(KEY_F8))
+                drakengard::armGsFieldCapture();
+            if (!IsWindowState(FLAG_WINDOW_HIDDEN) && IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();
+            drakengard::testMenuUpdateInput();
+            drakengard::perfOverlayHandleInput();
+            pollVirtualPadInput();
+            pollDirectMouseCapture();
+            int fbWidth = GetRenderWidth(), fbHeight = GetRenderHeight();
+            if (fbWidth <= 0) fbWidth = GetScreenWidth();
+            if (fbHeight <= 0) fbHeight = GetScreenHeight();
+            presentation.setFramebufferSize(fbWidth, fbHeight);
+            maxInputGapMs = std::max(maxInputGapMs,
+                std::chrono::duration<double, std::milli>(now - lastInput).count());
+            lastInput = now;
+            ++inputTicks;
+            if (logInputPump && now - lastInputReport >= std::chrono::seconds(1)) {
+                const double elapsed = std::chrono::duration<double>(now - lastInputReport).count();
+                std::cerr << "[input-pump] hz=" << inputTicks / elapsed
+                          << " max_gap_ms=" << maxInputGapMs << '\n';
+                inputTicks = 0; maxInputGapMs = 0; lastInputReport = now;
+            }
+            nextInput = now + inputPeriod;
+        }
+        drakengard::FrameCompletion completed;
+        while (presentation.pollCompletion(completed)) {
+            const auto& info = completed.info;
+            const drakengard::GsPresentationSource source{info.liveDrawn, info.hostTextureValid,
+                info.displayWidth, info.displayHeight, info.liveTick, info.hostRequest, info.hostSource,
+                info.hostValid, info.hostProgressive};
+            livePresenter.windowPresented(source, completed.completedNs,
+                {info.frameStartNs, info.uploadEndNs, info.drawStartNs, info.drawEndNs, info.presentStartNs});
+        }
+        now = Clock::now();
+        if (now >= nextRender && !IsWindowMinimized() && presentation.hasFreeSlot()) {
+            const int width = std::max(1, GetScreenWidth()), height = std::max(1, GetScreenHeight());
+            if (width != slotWidth || height != slotHeight) {
+                if (presentation.allSlotsFree()) {
+                    for (auto& target : slots) if (target.id) UnloadRenderTexture(target);
+                    for (auto& target : slots) {
+                        target = LoadRenderTexture(width, height);
+                        if (!target.id) throw std::runtime_error("Could not allocate presentation render texture");
+                    }
+                    slotWidth = width; slotHeight = height;
+                }
+            }
+            if (slotWidth == width && slotHeight == height) {
+                PS2_IF_AGRESSIVE_LOGS({
+                    loopTick++;
+                    if ((loopTick % 120) == 0) {
+                        uint64_t curDma = m_memory.dmaStartCount();
+                        uint64_t curGif = m_memory.gifCopyCount();
+                        uint64_t curGs = m_memory.gsWriteCount();
+                        uint64_t curVif = m_memory.vifWriteCount();
+                        const GSRegisters& gs = m_memory.gs();
+                        const uint32_t dbgPc = m_debugPc.load(std::memory_order_relaxed);
+                        const uint32_t dbgRa = m_debugRa.load(std::memory_order_relaxed);
+                        const uint32_t dbgSp = m_debugSp.load(std::memory_order_relaxed);
+                        const uint32_t dbgGp = m_debugGp.load(std::memory_order_relaxed);
+                        const auto eeSnapshot = m_eeScheduler->snapshot();
+                        RUNTIME_LOG("[run:tick] tick=" << loopTick
+                            << " pc=0x" << std::hex << dbgPc << " ra=0x" << dbgRa << " sp=0x" << dbgSp
+                            << " gp=0x" << dbgGp << " dispfb1=0x" << gs.dispfb1 << " display1=0x" << gs.display1
+                            << std::dec << " activeThreads=" << eeSnapshot.threads.size() << " dma=" << curDma
+                            << " gif=" << curGif << " gsw=" << curGs << " vif=" << curVif << std::endl);
+                    }
+                });
+                const int slot = presentation.acquireSlot();
+                if (slot >= 0) {
+                    uint32_t presentWidth = FB_WIDTH, presentHeight = DEFAULT_DISPLAY_HEIGHT;
+                    drakengard::perfOverlayBeginFrame();
+                    UploadFrame(frameTex, this, presentWidth, presentHeight, livePresenter);
+                    drakengard::perfOverlayEndUpload();
+                    BeginTextureMode(slots[slot]);
+                    drakengard::perfOverlayBeginDraw();
+                    ClearBackground(BLACK);
+                    const auto screenWidth = static_cast<float>(GetScreenWidth());
+                    const auto screenHeight = static_cast<float>(GetScreenHeight());
+                    const bool liveDrawn = livePresenter.draw(screenWidth, screenHeight);
+                    if (!liveDrawn)
+                        framePresenter.draw(presentWidth, presentHeight, screenWidth, screenHeight,
+                            drakengard::hostFieldSampleOffset(drakengard::latchedHostScanoutMode,
+                                drakengard::gsLatchedHostTick, drakengard::latchedHostProgressive));
+                    livePresenter.drawFpsOverlay();
+                    if (m_debugUiInitialized && m_debugUiDrawCallback)
+                        m_debugUiDrawCallback(*this, m_debugUiUserData);
+                    EndTextureMode();
+                    drakengard::perfOverlayEndDraw();
+                    drakengard::perfOverlayBeginPresent();
+                    const auto timing = drakengard::perfOverlayTakeFrameTiming();
+                    const auto source = livePresenter.presentationSource(liveDrawn,
+                        frameTex.id != 0 && presentWidth && presentHeight, screenWidth, screenHeight);
+                    drakengard::FrameInfo info{};
+                    info.sequence = ++tick; info.textureId = slots[slot].texture.id;
+                    info.liveDrawn = source.liveDrawn; info.hostTextureValid = source.hostTextureValid;
+                    info.displayWidth = source.width; info.displayHeight = source.height;
+                    info.presentStartNs = timing.presentStart; info.liveTick = source.liveTick;
+                    info.hostRequest = source.hostUploadRequest; info.hostSource = source.hostUploadSource;
+                    info.hostValid = source.hostUploadValid; info.hostProgressive = source.hostUploadProgressive;
+                    info.frameStartNs = timing.frameStart; info.uploadEndNs = timing.uploadEnd;
+                    info.drawStartNs = timing.drawStart; info.drawEndNs = timing.drawEnd;
+                    presentation.publishSlot(slot, info);
+                    nextRender = now + renderPeriod;
+                }
+            }
+        }
+        now = Clock::now();
+        const auto wake = now >= nextRender ? nextInput : std::min(nextInput, nextRender);
+        if (wake > now)
+            std::this_thread::sleep_for(std::min(std::chrono::duration_cast<std::chrono::microseconds>(wake - now),
+                                                std::chrono::microseconds(4000)));
+    }
+
+]=])
+set(runtime_presentation_metric "${runtime_before_loop}${runtime_loop}${runtime_after_loop}")
 drakengard_replace_pinned(runtime_presentation_metric
-    "        UploadFrame(frameTex, this, presentWidth, presentHeight);"
-    "        drakengard::perfOverlayBeginFrame();\n        UploadFrame(frameTex, this, presentWidth, presentHeight, livePresenter);\n        drakengard::perfOverlayEndUpload();"
-    "host live GS latch")
+    "    if (gameThread.joinable())\n    {\n        gameThread.join();\n    }\n\n    if (m_debugUiInitialized && m_debugUiShutdownCallback)"
+    "    if (gameThread.joinable())\n    {\n        gameThread.join();\n    }\n\n    presentation.requestStop();\n    presentation.shutdown();\n    for (auto& target : slots) if (target.id) UnloadRenderTexture(target);\n    if (m_debugUiInitialized && m_debugUiShutdownCallback)"
+    "window presentation cleanup")
 drakengard_replace_pinned(runtime_presentation_metric
-    "        BeginDrawing();\n        ClearBackground"
-    "        BeginDrawing();\n        drakengard::perfOverlayBeginDraw();\n        ClearBackground"
-    "host draw timing start")
-drakengard_replace_pinned(runtime_presentation_metric
-    [=[        const float srcWidth = static_cast<float>(std::max<uint32_t>(1u, presentWidth));
-        const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
-        const float screenWidth = static_cast<float>(GetScreenWidth());
-        const float screenHeight = static_cast<float>(GetScreenHeight());
-        const float scale = std::min(screenWidth / srcWidth, screenHeight / srcHeight);
-        const float dstWidth = srcWidth * scale;
-        const float dstHeight = srcHeight * scale;
-        const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
-        const Rectangle dstRect{
-            (screenWidth - dstWidth) * 0.5f,
-            (screenHeight - dstHeight) * 0.5f,
-            dstWidth,
-            dstHeight};
-        DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);]=]
-    "        const auto screenWidth = static_cast<float>(GetScreenWidth());\n        const auto screenHeight = static_cast<float>(GetScreenHeight());\n        const bool liveDrawn = livePresenter.draw(screenWidth, screenHeight);\n        if (!liveDrawn)\n            framePresenter.draw(presentWidth, presentHeight, screenWidth, screenHeight,\n                drakengard::hostFieldSampleOffset(drakengard::latchedHostScanoutMode,\n                    drakengard::gsLatchedHostTick, drakengard::latchedHostProgressive));\n        livePresenter.drawFpsOverlay();"
-    "host frame draw")
-drakengard_replace_pinned(runtime_presentation_metric
-    "        EndDrawing();"
-    "        drakengard::perfOverlayEndDraw();\n        drakengard::perfOverlayBeginPresent();\n        EndDrawing();\n        livePresenter.windowPresented(liveDrawn, frameTex.id != 0 && presentWidth && presentHeight, screenWidth, screenHeight);"
-    "host window presentation")
-drakengard_replace_pinned(runtime_presentation_metric
-    "        uint32_t presentWidth = FB_WIDTH;"
-    "        if (drakengard::gsFieldHotkeyEnabled() && IsWindowFocused() && IsKeyPressed(KEY_F8)) drakengard::armGsFieldCapture();\n        if (!IsWindowState(FLAG_WINDOW_HIDDEN) && IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();\n        uint32_t presentWidth = FB_WIDTH;"
-    "host fullscreen input")
+    "    if (strictDeviceFailure) std::rethrow_exception(strictDeviceFailure);"
+    "    if (strictDeviceFailure) std::rethrow_exception(strictDeviceFailure);\n    presentation.rethrowIfFailed();"
+    "window presentation failure propagation")
 drakengard_replace_pinned(runtime_presentation_metric
     "    UnloadTexture(frameTex);\n    CloseWindow();"
     "    livePresenter.release();\n    framePresenter.release();\n    UnloadTexture(frameTex);\n    CloseWindow();"
@@ -228,11 +351,11 @@ drakengard_replace_pinned(runtime_presentation_metric
     "    drakengard::observeGsRgb(s_scratch, width, height);"
     "    drakengard::captureGsFields(drakengard::gsLatchedHostTick, drakengard::latchedHostScanoutMode, width, height, s_scratch, displayFbp, sourceFbp);\n    drakengard::observeGsRgb(s_scratch, width, height);"
     "bounded host field capture")
-set(runtime_presentation_metric "#include \"gs_field_diagnostic.h\"\n${runtime_presentation_metric}")
+set(runtime_presentation_metric "#include \"window_presentation.h\"\n#include \"host_pad_input.h\"\n#include \"test_menu.h\"\n#include \"perf_overlay.h\"\n#include \"gs_field_diagnostic.h\"\n#include <array>\n#include <chrono>\n#include <thread>\n#include <algorithm>\n#include <string_view>\n${runtime_presentation_metric}")
 file(CONFIGURE OUTPUT "${runtime_file}"
     CONTENT "#include \"caim_vif_trace.h\"\n#include \"gs_production_metrics.h\"\n#include \"gs_live_presenter.h\"\n#include \"capture/gs_frame_replay_export.h\"\n#include <exception>\n#include \"game_thread_guard.h\"\n#include \"kernel_functions.h\"\n#include \"strict_device_error.h\"\n#include \"sif_diagnostic.h\"\n#include \"sif_transport.h\"\n#include \"ee_transfer_diagnostic.h\"\n#include \"mtvu.h\"\n#include \"vu1_recording.h\"\n${runtime_presentation_metric}" @ONLY)
 set_source_files_properties("${runtime_file}" TARGET_DIRECTORY ps2_runtime PROPERTIES
-    INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib")
+    INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib;${REPO_ROOT}/native/controls;${REPO_ROOT}/native/config;${REPO_ROOT}/native/runner")
 
 # Opt-in VIF1/VU1 worker: the GS facade waits at HLE sync points while
 # presentation reads the GS without waiting, and VPU_STAT reads route through

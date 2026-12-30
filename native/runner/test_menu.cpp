@@ -43,6 +43,12 @@ bool paused;
 unsigned steps;
 bool loggedEntry;
 bool loggedPause;
+bool inputPass, drawPass;
+static std::array<bool, 4> axisCaptureArmed{};
+static int view{}, page{}, debugPage{}, bindingScroll{}, contextIndex{};
+static std::string error, loadedProfile, loadedDevice;
+static ActionBindings bindings;
+static std::vector<std::string> contexts;
 bool read(uint8_t* ram, uint32_t address, void* out, size_t size) {
     if (!ram || address > PS2_RAM_SIZE || size > PS2_RAM_SIZE - address) return false;
     std::memcpy(out, ram + address, size);
@@ -67,7 +73,7 @@ void resume() {
     steps = 0;
 }
 void text(int x, int y, const std::string& value, int size = 16) {
-    DrawText(value.c_str(), x, y, size, RAYWHITE);
+    if (drawPass) DrawText(value.c_str(), x, y, size, RAYWHITE);
 }
 std::string hex(const uint8_t* data, size_t size) {
     std::ostringstream s;
@@ -80,10 +86,12 @@ std::string hex(const uint8_t* data, size_t size) {
 }
 bool button(Rectangle r, const char* label) {
     const bool hover = CheckCollisionPointRec(GetMousePosition(), r);
-    DrawRectangleRec(r, hover ? DARKBLUE : BLUE);
-    DrawRectangleLinesEx(r, 1, SKYBLUE);
-    DrawText(label, static_cast<int>(r.x) + 6, static_cast<int>(r.y) + 5, 14, RAYWHITE);
-    return hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    if (drawPass) {
+        DrawRectangleRec(r, hover ? DARKBLUE : BLUE);
+        DrawRectangleLinesEx(r, 1, SKYBLUE);
+        DrawText(label, static_cast<int>(r.x) + 6, static_cast<int>(r.y) + 5, 14, RAYWHITE);
+    }
+    return inputPass && hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
 }
 std::filesystem::path bindingsPath(const std::string& profile) {
     return actionBindingsPath(bindingsDir, profile);
@@ -229,14 +237,10 @@ bool testMenuGameTick(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
     return true;
 }
 
-void testMenuDrawOverlay() {
+void testMenuLayout();
+
+void testMenuUpdateInput() {
     if (!IsWindowReady()) return;
-    static std::array<bool, 4> axisCaptureArmed{};
-    (void)axisCaptureArmed;
-    static int view{}, page{}, debugPage{}, bindingScroll{}, contextIndex{};
-    static std::string error, loadedProfile, loadedDevice;
-    static ActionBindings bindings;
-    static std::vector<std::string> contexts;
     if (IsKeyPressed(KEY_F10)) {
         const bool open = !testMenuEnabled();
         configureTestMenu(open);
@@ -248,10 +252,27 @@ void testMenuDrawOverlay() {
     if (!testMenuEnabled()) return;
     static bool exitKeyDisabled;
     if (!exitKeyDisabled) { SetExitKey(KEY_NULL); exitKeyDisabled = true; }
+    inputPass = true;
+    drawPass = false;
+    testMenuLayout();
+    inputPass = false;
+}
+
+void testMenuDrawOverlay() {
+    if (!IsWindowReady() || !testMenuEnabled()) return;
+    inputPass = false;
+    drawPass = true;
+    testMenuLayout();
+    drawPass = false;
+}
+
+void testMenuLayout() {
     Snapshot s;
     { std::lock_guard lock(mutex); s = latest; }
-    DrawRectangle(18, 18, 780, 500, Fade(BLACK, 0.88f));
-    DrawRectangleLines(18, 18, 780, 500, SKYBLUE);
+    if (drawPass) {
+        DrawRectangle(18, 18, 780, 500, Fade(BLACK, 0.88f));
+        DrawRectangleLines(18, 18, 780, 500, SKYBLUE);
+    }
     text(32, 24, "TEST MENU  |  F10 close", 18);
     const int fps = liveFpsValue().load(std::memory_order_relaxed);
     text(330, 28, fps < 0 ? "FPS: --" : TextFormat("FPS: %d", fps), 18);
@@ -357,7 +378,7 @@ void testMenuDrawOverlay() {
             } else if (page == 1) {
                 const auto profileName = controls.active;
                 const auto device = profileIt->second.device;
-                if (loadedProfile != profileName || loadedDevice != device) {
+                if (inputPass && (loadedProfile != profileName || loadedDevice != device)) {
                     captureType = captureIndex = -1;
                     loadedProfile = profileName; loadedDevice = device;
                     bindings = ActionBindings::fromProfile(profileName, profileIt->second);
@@ -368,12 +389,14 @@ void testMenuDrawOverlay() {
                     else if (!exists) error = "Bindings file missing; using control profile";
                     else error.clear();
                 }
-                contexts.clear();
-                for (const auto& action : actionCatalog())
-                    if (std::find(contexts.begin(), contexts.end(), action.context) == contexts.end())
-                        contexts.emplace_back(action.context);
+                if (inputPass) {
+                    contexts.clear();
+                    for (const auto& action : actionCatalog())
+                        if (std::find(contexts.begin(), contexts.end(), action.context) == contexts.end())
+                            contexts.emplace_back(action.context);
+                }
                 if (!contexts.empty()) {
-                    contextIndex = std::clamp(contextIndex, 0, static_cast<int>(contexts.size()) - 1);
+                    if (inputPass) contextIndex = std::clamp(contextIndex, 0, static_cast<int>(contexts.size()) - 1);
                     if (button({32, 102, 36, 26}, "<")) {
                         captureType = captureIndex = -1;
                         bindingScroll = 0;
@@ -386,10 +409,10 @@ void testMenuDrawOverlay() {
                     }
                     const std::string context = contexts[contextIndex];
                     text(118, 108, context);
-                    bindingScroll -= static_cast<int>(GetMouseWheelMove());
+                    if (inputPass) bindingScroll -= static_cast<int>(GetMouseWheelMove());
                     std::vector<const ActionDescriptor*> actions;
                     for (const auto& action : actionCatalog()) if (action.context == context) actions.push_back(&action);
-                    bindingScroll = std::clamp(bindingScroll, 0, std::max(0, static_cast<int>(actions.size()) - 12));
+                    if (inputPass) bindingScroll = std::clamp(bindingScroll, 0, std::max(0, static_cast<int>(actions.size()) - 12));
                     int row = 0;
                     for (int i = bindingScroll; i < static_cast<int>(actions.size()) && row < 12; ++i, ++row) {
                         const auto* action = actions[i]; const int y = 136 + row * 24;
@@ -429,12 +452,12 @@ void testMenuDrawOverlay() {
                         const auto* action = actions[selected];
                         return action->context == context ? action : nullptr;
                     };
-                    if (captureType == 0 && captureIndex >= 0 && captureIndex < static_cast<int>(actions.size())) {
+                    if (inputPass && captureType == 0 && captureIndex >= 0 && captureIndex < static_cast<int>(actions.size())) {
                         for (int key = GetKeyPressed(); key; key = GetKeyPressed()) if (key != KEY_F10) {
                             const auto mapped = hostControlKeyFromRaylibKey(key);
                             if (mapped != ControlKey::None) { commit(captureAt(captureIndex), Binding{mapped}); bindingCaptureCompleted = true; captureType = captureIndex = -1; break; }
                         }
-                    } else if (captureType == 1 && captureIndex >= 0 && captureIndex < static_cast<int>(actions.size()) &&
+                    } else if (inputPass && captureType == 1 && captureIndex >= 0 && captureIndex < static_cast<int>(actions.size()) &&
                                gamepad >= 0 && IsGamepadAvailable(gamepad)) {
                         constexpr int buttons[]{GAMEPAD_BUTTON_RIGHT_FACE_DOWN,GAMEPAD_BUTTON_RIGHT_FACE_RIGHT,
                             GAMEPAD_BUTTON_RIGHT_FACE_UP,GAMEPAD_BUTTON_RIGHT_FACE_LEFT,GAMEPAD_BUTTON_LEFT_FACE_UP,
@@ -536,11 +559,11 @@ void testMenuDrawOverlay() {
             }
         }
     } else {
-    if (IsKeyPressed(KEY_P) || IsKeyPressed(KEY_F1)) togglePause();
-    if (IsKeyPressed(KEY_SPACE)) requestStep();
-    if (IsKeyPressed(KEY_R)) resume();
-    if (IsKeyPressed(KEY_PAGE_UP)) debugPage = (debugPage + 4) % 5;
-    if (IsKeyPressed(KEY_PAGE_DOWN)) debugPage = (debugPage + 1) % 5;
+    if (inputPass && (IsKeyPressed(KEY_P) || IsKeyPressed(KEY_F1))) togglePause();
+    if (inputPass && IsKeyPressed(KEY_SPACE)) requestStep();
+    if (inputPass && IsKeyPressed(KEY_R)) resume();
+    if (inputPass && IsKeyPressed(KEY_PAGE_UP)) debugPage = (debugPage + 4) % 5;
+    if (inputPass && IsKeyPressed(KEY_PAGE_DOWN)) debugPage = (debugPage + 1) % 5;
     if (button({620, 54, 78, 26}, s.paused ? "Resume" : "Pause")) togglePause();
     if (button({704, 54, 78, 26}, "Run")) resume();
     if (s.paused && button({620, 84, 162, 26}, "Step once")) requestStep();

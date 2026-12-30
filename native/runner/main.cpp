@@ -465,8 +465,6 @@ int main(int argc, char** argv) {
             [](PS2Runtime& rt, void* data) {
                 auto& state = *static_cast<Diagnostics*>(data);
                 drakengard::testMenuDrawOverlay();
-                pollVirtualPadInput();
-                pollDirectMouseCapture();
                 state.capture.observe(rt.gs());
                 drakengard::pollGsProductionMetrics();
                 auto& ticks = state.frames;

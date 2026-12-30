@@ -18,5 +18,6 @@ void configureTestMenuControls(const std::filesystem::path& configDir, ActionBin
 bool testMenuEnabled();
 bool testMenuBindingCaptureActive();
 bool testMenuGameTick(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime);
+void testMenuUpdateInput();
 void testMenuDrawOverlay();
 }
