@@ -16,6 +16,29 @@ inline void discardVu0Write(__m128 value) {
     [[maybe_unused]] volatile uint32_t discarded[4];
     for (unsigned n=0;n<4;++n) discarded[n]=bits[n];
 }
+// Project S/Z from an already-computed macro-VU result without touching VF.
+// Denormal results normalize to signed zero; exponent-255 encodings are finite
+// PS2 extended values. U/O cannot be inferred from this normalized result:
+// their current bits are cleared and their sticky bits are preserved.
+template<class Context>
+inline uint32_t eeVu0ResultFlags(Context* ctx,unsigned destMask,__m128 res) {
+    if (destMask>15u)
+        throw std::runtime_error("Unsupported macro-VU result mask");
+    alignas(16) uint32_t result[4];
+    _mm_store_si128(reinterpret_cast<__m128i*>(result),_mm_castps_si128(res));
+    uint32_t mac=0;
+    for (unsigned component=0;component<4;++component) {
+        const uint32_t lane=1u<<(3u-component);
+        if (!(destMask&lane)) continue;
+        const uint32_t bits=result[component];
+        if (bits&0x80000000u) mac|=lane<<4;
+        if (!(bits&0x7f800000u)) mac|=lane;
+    }
+    const uint32_t current=(mac&15u?1u:0u)|(mac&0xf0u?2u:0u);
+    ctx->vu0_status=static_cast<uint16_t>((ctx->vu0_status&0xff0u)|current|(current<<6));
+    ctx->vu0_mac_flags=mac;
+    return mac;
+}
 // Functional macro-VU SUB/SUBbc for normal/zero finite operands and results.
 // This does not model FMAC latency. Use only after auditing flag-read spacing.
 // Reference contracts: PCSX2 pcsx2/VUops.cpp (_getDst, applyBinaryMACOp),

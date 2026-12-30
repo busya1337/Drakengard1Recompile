@@ -1,14 +1,53 @@
 #pragma once
+#define DRK_TRIANGLE_HELPERS \
+"// Precise edge products preserve coverage signs; FMA restores rounded ties, while weight math stays unqualified.\n" \
+"float edgeCross(vec2 a,vec2 b,vec2 p){\n" \
+"    precise float dx=b.x-a.x;\n" \
+"    precise float dy=b.y-a.y;\n" \
+"    precise float px=p.x-a.x;\n" \
+"    precise float py=p.y-a.y;\n" \
+"    precise float l=dx*py;\n" \
+"    precise float r=dy*px;\n" \
+"    precise float e=l-r;\n" \
+"    if(l==r&&e==0.0)e=fma(dx,py,-l)-fma(dy,px,-r);\n" \
+"    return e;\n" \
+"}\n" \
+"bool topLeft(vec2 d){\n" \
+"    return d.y<0.0||(d.y==0.0&&d.x>0.0);\n" \
+"}\n" \
+"bool triangleWeights(vec2 a,vec2 b,vec2 c,vec2 p,out vec3 w){\n" \
+"    precise float area=edgeCross(c,a,b);\n" \
+"    if(area==0.0){w=vec3(0.0);return false;}\n" \
+"    precise float winding=sign(area);\n" \
+"    precise vec3 rawEdges=vec3(-edgeCross(c,b,p),edgeCross(c,a,p),edgeCross(a,b,p));\n" \
+"    precise vec3 e=rawEdges*winding;\n" \
+"    if(any(lessThan(e,vec3(0.0)))){w=vec3(0.0);return false;}\n" \
+"    if((e.x==0.0&&!topLeft((c-b)*winding))||\n" \
+"       (e.y==0.0&&!topLeft((a-c)*winding))||\n" \
+"       (e.z==0.0&&!topLeft((b-a)*winding))){w=vec3(0.0);return false;}\n" \
+"    float invAbsArea=1.0/abs(area);\n" \
+"    float w0=e.x*invAbsArea;\n" \
+"    float w1=e.y*invAbsArea;\n" \
+"    float w2=1.0-w0-w1;\n" \
+"    w=vec3(w0,w1,w2);\n" \
+"    return true;\n" \
+"}\n"
 namespace drakengard::gpu_detail {
 inline constexpr char shader[] = R"GLSL(#version 430 core
 layout(local_size_x=8,local_size_y=8) in;
 layout(std430,binding=0) buffer Memory {uint mem[];};
 layout(std430,binding=1) readonly buffer Commands {uint data[];};
 layout(std430,binding=2) readonly buffer Swizzle {uint tab[];};
+layout(std430,binding=3) readonly buffer TileTable {uint tiles[];};
+layout(std430,binding=4) readonly buffer TileIndices {uint indices[];};
 layout(location=0) uniform uint start;
-uint c(int i){return data[start+uint(i)];}
-int k(int i){return int(c(i));}
-float f(int i){return uintBitsToFloat(c(i));}
+layout(location=1) uniform uint count;
+layout(location=2) uniform uint originPacked;
+layout(location=3) uniform uint tileInfo;
+layout(location=4) uniform uint tileTableBase;
+uint D(uint b,int i){return data[b+uint(i)];}
+int K(uint b,int i){return int(D(b,i));}
+float F(uint b,int i){return uintBitsToFloat(D(b,i));}
 ivec4 rgba(uint v){return ivec4((uvec4(v)>>uvec4(0,8,16,24))&255u);}
 uint packColor(ivec4 a){return uint(a.x)|(uint(a.y)<<8)|(uint(a.z)<<16)|(uint(a.w)<<24);}
 ivec4 expand16(uint v){return ivec4((v&31u)<<3,(v>>2)&248u,(v>>7)&248u,(v>>8)&128u);}
@@ -22,23 +61,14 @@ uint addr(int p,uint base,int bw,ivec2 xy){
     if(p>=48)a^=49152u;
     return (base*2048u+uint((xy.y/h)*(bw*64/w)+xy.x/w)*65536u+a)&33554431u;
 }
-uint readAt(int p,uint a){
-    uint v=mem[a>>5]>>(a&31u);
-    if(p==19)return v&255u;
-    if(p==20)return v&15u;
-    if(p==27)return v>>24;
-    if(p==36)return (v>>24)&15u;
-    if(p==44)return v>>28;
-    if(narrow(p))return v&65535u;
-    return (p&1)!=0?v&16777215u:v;
-}
-void put(int p,uint a,uint v){
-    if(narrow(p)){
-        uint sh=a&16u;
-        atomicAnd(mem[a>>5],~(65535u<<sh));
-        atomicOr(mem[a>>5],(v&65535u)<<sh);
-    }else if((p&1)!=0)mem[a>>5]=(mem[a>>5]&0xff000000u)|(v&16777215u);
-    else mem[a>>5]=v;
+void putHalf(uint a,uint v){
+    uint index=a>>5,sh=a&16u,old=mem[index],desired;
+    do{
+        desired=(old&~(65535u<<sh))|((v&65535u)<<sh);
+        uint previous=atomicCompSwap(mem[index],old,desired);
+        if(previous==old)break;
+        old=previous;
+    }while(true);
 }
 int wrapCoord(int x,int n,int mode,int lo,int hi){
     if(mode==0)return x&(n-1);
@@ -46,23 +76,663 @@ int wrapCoord(int x,int n,int mode,int lo,int hi){
     if(mode==2)return clamp(x,lo,max(lo,hi));
     return (x&lo)|hi;
 }
-ivec4 texel(ivec2 t){
-    t.x=wrapCoord(t.x,k(15),k(17)&3,k(18),k(19));
-    t.y=wrapCoord(t.y,k(16),(k(17)>>2)&3,k(20),k(21));
-    int p=k(14);
-    uint v=readAt(p,addr(p,c(12),k(13),t));
-    if(p>=16&&p<48)return rgba(c(64+int(v&255u)));
-    ivec4 a=narrow(p)?expand16(v):rgba(v);
-    if(narrow(p)||(p&1)!=0)a.w=a.w!=0?k(23):(k(24)!=0&&all(equal(a.xyz,ivec3(0)))?0:k(22));
-    return a;
+struct TextureConfig{
+    uint command;int psm;uint base;int bw,width,height,modeU,modeV,minU,maxU,minV,maxV;
+    int texa0,texa1,texa2;bool palette,narrowFormat,linear,alphaFix;
+    int addrW,addrH,addrOff,addrStride;uint addrBase,addrXor,readShift,readMask;
+};
+TextureConfig loadTexture(uint b){
+    TextureConfig c;
+    int textureFlags=K(b,17),p=K(b,14);
+    c.command=b;c.psm=p;c.base=D(b,12);c.bw=K(b,13);
+    c.width=K(b,15);c.height=K(b,16);
+    c.modeU=textureFlags&3;c.modeV=(textureFlags>>2)&3;
+    c.minU=K(b,18);c.maxU=K(b,19);c.minV=K(b,20);c.maxV=K(b,21);
+    c.texa0=K(b,24);c.texa1=K(b,23);c.texa2=K(b,22);
+    c.palette=p>=16&&p<48;
+    c.narrowFormat=narrow(p);c.linear=K(b,25)!=0;
+    c.alphaFix=p==1||p==2||p==10;
+    int w=64,h=32,off=0;
+    if(p==19){w=128;h=64;off=10240;}
+    else if(p==20){w=128;h=128;off=18432;}
+    else if(c.narrowFormat){h=64;off=((p&8)!=0)?6144:2048;}
+    c.addrW=w;c.addrH=h;c.addrOff=off;c.addrStride=c.bw*64/w;
+    c.addrBase=c.base*2048u;c.addrXor=p>=48?49152u:0u;
+    c.readShift=(p==27||p==36)?24u:(p==44?28u:0u);
+    if(p==19||p==27)c.readMask=255u;
+    else if(p==20||p==36||p==44)c.readMask=15u;
+    else if(c.narrowFormat)c.readMask=65535u;
+    else c.readMask=(p&1)!=0?16777215u:0xffffffffu;
+    return c;
 }
-ivec4 filtered(vec2 uv){
-    if(k(25)==0)return texel(ivec2(uv));
+uint configAddr(TextureConfig c,ivec2 t){
+    uint a=tab[c.addrOff+(t.y&(c.addrH-1))*c.addrW+(t.x&(c.addrW-1))]^c.addrXor;
+    return (c.addrBase+uint((t.y/c.addrH)*c.addrStride+t.x/c.addrW)*65536u+a)&33554431u;
+}
+ivec4 texelAt(TextureConfig c,ivec2 t){
+    uint a=configAddr(c,t);
+    uint word=mem[a>>5];
+    if(c.psm==0)return rgba(word);
+    if(c.psm==19)return rgba(D(c.command,64+int((word>>(a&31u))&255u)));
+    if(c.psm==20)return rgba(D(c.command,64+int((word>>(a&31u))&15u)));
+    uint v=c.psm==1?(word&0x00ffffffu):((word>>(a&31u)>>c.readShift)&c.readMask);
+    if(c.palette)return rgba(D(c.command,64+int(v&255u)));
+    ivec4 px=c.narrowFormat?expand16(v):rgba(v);
+    if(c.alphaFix)px.w=px.w!=0?c.texa1:(c.texa0!=0&&all(equal(px.xyz,ivec3(0)))?0:c.texa2);
+    return px;
+}
+int wrapU(TextureConfig c,int x){return wrapCoord(x,c.width,c.modeU,c.minU,c.maxU);}
+int wrapV(TextureConfig c,int y){return wrapCoord(y,c.height,c.modeV,c.minV,c.maxV);}
+ivec4 textureTexel(TextureConfig c,ivec2 t){return texelAt(c,ivec2(wrapU(c,t.x),wrapV(c,t.y)));}
+ivec4 sampleTexture(TextureConfig c,vec2 uv){
+    if(!c.linear)return textureTexel(c,ivec2(uv));
     vec2 p=uv-0.5;
     ivec2 i=ivec2(floor(p));
     vec2 d=fract(p);
-    return ivec4(mix(mix(vec4(texel(i)),vec4(texel(i+ivec2(1,0))),d.x),
-                     mix(vec4(texel(i+ivec2(0,1))),vec4(texel(i+ivec2(1,1))),d.x),d.y)+0.5);
+    int x0=wrapU(c,i.x),y0=wrapV(c,i.y);
+    if(d.x==0.0&&d.y==0.0)return texelAt(c,ivec2(x0,y0));
+    int x1=wrapU(c,i.x+1),y1=wrapV(c,i.y+1);
+    if(d.x==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x0,y1))),d.y)+0.5);
+    if(d.y==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x)+0.5);
+    return ivec4(mix(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x),
+                     mix(vec4(texelAt(c,ivec2(x0,y1))),vec4(texelAt(c,ivec2(x1,y1))),d.x),d.y)+0.5);
+}
+ivec4 filtered(uint b,vec2 uv){return sampleTexture(loadTexture(b),uv);}
+bool passTest(int a,int b,int test){
+    if(test<2)return test==1;
+    if(test<4)return test==2?a<b:a<=b;
+    if(test<6)return test==4?a==b:a>=b;
+    return test==6?a>b:a!=b;
+}
+int pickRGB(int sel,int src,int dst){return sel==0?src:sel==1?dst:0;}
+ivec4 combineTexture(uint b,ivec4 col,ivec4 s){
+    int mode=K(b,28)&3;
+    bool tcc=(K(b,28)&4)!=0;
+    ivec4 outc=s;
+    if(mode==0){
+        outc.rgb=clamp((s.rgb*col.rgb)>>7,0,255);
+        outc.a=tcc?clamp((s.a*col.a)>>7,0,255):col.a;
+    }else if(mode==1){
+        outc.a=tcc?s.a:col.a;
+    }else if(mode==2){
+        outc.rgb=clamp(((s.rgb*col.rgb)>>7)+col.a,0,255);
+        outc.a=tcc?clamp(s.a+col.a,0,255):col.a;
+    }else{
+        outc.rgb=clamp(((s.rgb*col.rgb)>>7)+col.a,0,255);
+        outc.a=tcc?s.a:col.a;
+    }
+    return outc;
+}
+uint framebufferRGBA(int fp,uint rawColor){
+    if(fp==2||fp==10)return packColor(expand16(rawColor));
+    if(fp==1)return (rawColor&0x00ffffffu)|0x80000000u;
+    return rawColor;
+}
+void localWritePixel(uint b,ivec2 xy,ivec4 src,uint z,int fog,
+                     int fp,int zp,uint colorAddr,uint depthAddr,
+                     inout uint rawColor,inout uint rawDepth,
+                     inout bool depthLoaded,inout bool touchedColor,inout bool touchedDepth){
+    int flags=K(b,26);
+    if((flags&64)!=0){
+        int f=clamp(fog,0,255),inverseFog=255-f;
+        ivec3 fc=rgba(D(b,29)).rgb;
+        src.rgb=((src.rgb*f)>>8)+((fc*inverseFog)>>8);
+    }
+    int test=K(b,8),fail=0;
+    bool pass=(test&1)==0||passTest(src.a,(test>>4)&255,(test>>1)&7);
+    bool writeRgb=true,writeAlpha=true,writeDepth=true;
+    if(!pass){
+        fail=(test>>12)&3;
+        if(fail==0)return;
+        if(fail==1)writeDepth=false;
+        else if(fail==2){writeRgb=false;writeAlpha=false;}
+        else{writeDepth=false;if(fp==0)writeAlpha=false;}
+    }
+    if(!writeRgb&&!writeAlpha&&!writeDepth)return;
+    bool preserveDestinationAlpha=writeRgb&&!writeAlpha&&fp==0;
+    bool destinationAlphaTestNeedsRead=(test&16384)!=0&&(fp==0||fp==2||fp==10);
+    uint fbrgba=0;
+    if(destinationAlphaTestNeedsRead)fbrgba=framebufferRGBA(fp,rawColor);
+    if((test&16384)!=0){
+        int datm=(test>>15)&1;
+        bool datePass=true;
+        if(fp==0)datePass=int((rawColor>>31)&1u)==datm;
+        else if(fp==2||fp==10)datePass=int((rawColor>>15)&1u)==datm;
+        if(!datePass)return;
+    }
+    int zt=(test>>17)&3;
+    if((zt==2||zt==3)&&!depthLoaded){
+        uint dv=mem[depthAddr>>5];
+        rawDepth=(zp==50||zp==58)?((dv>>(depthAddr&31u))&65535u):
+                 zp==49?(dv&0x00ffffffu):dv;
+        depthLoaded=true;
+    }
+    if(zt==0||(zt==2&&z<rawDepth)||(zt==3&&z<=rawDepth))return;
+    if(writeRgb||writeAlpha){
+        bool frmw=destinationAlphaTestNeedsRead||
+            ((flags&2)!=0)||D(b,5)!=0u||preserveDestinationAlpha;
+        if(frmw&&!destinationAlphaTestNeedsRead)fbrgba=framebufferRGBA(fp,rawColor);
+        ivec4 dst=rgba(fbrgba);
+        ivec3 sourceRgb=src.rgb;
+        if((flags&2)!=0){
+            if(!((flags&4)!=0&&(src.a&128)==0)){
+                int alphaReg=K(b,9);
+                int asel=alphaReg&3,bsel=(alphaReg>>2)&3,csel=(alphaReg>>4)&3,dsel=(alphaReg>>6)&3;
+                int cAlpha=csel==0?src.a:csel==1?dst.a:K(b,10);
+                ivec3 blended;
+                if((alphaReg&255)==0x44){
+                    blended=(((sourceRgb-dst.rgb)*src.a)>>7)+dst.rgb;
+                }else{
+                    blended=(((ivec3(pickRGB(asel,sourceRgb.r,dst.r),pickRGB(asel,sourceRgb.g,dst.g),pickRGB(asel,sourceRgb.b,dst.b))-
+                               ivec3(pickRGB(bsel,sourceRgb.r,dst.r),pickRGB(bsel,sourceRgb.g,dst.g),pickRGB(bsel,sourceRgb.b,dst.b)))*cAlpha)>>7)+
+                             ivec3(pickRGB(dsel,sourceRgb.r,dst.r),pickRGB(dsel,sourceRgb.g,dst.g),pickRGB(dsel,sourceRgb.b,dst.b));
+                }
+                src.rgb=(flags&8)!=0?clamp(blended,0,255):(blended&255);
+            }
+        }
+        if(writeAlpha&&(flags&16)!=0&&fp!=1)src.a|=128;
+        uint pixel=packColor(src);
+        if(D(b,5)!=0u)pixel=(pixel&~D(b,5))|(fbrgba&D(b,5));
+        if(preserveDestinationAlpha)pixel=(pixel&0x00ffffffu)|(fbrgba&0xff000000u);
+        if(fp==2||fp==10)
+            pixel=((pixel>>3)&31u)|((pixel>>6)&992u)|((pixel>>9)&31744u)|((pixel>>16)&32768u);
+        if(fp==2||fp==10)rawColor=pixel&65535u;
+        else if(fp==1)rawColor=(rawColor&0xff000000u)|(pixel&0x00ffffffu);
+        else rawColor=pixel;
+        touchedColor=true;
+    }
+    if(writeDepth&&D(b,11)==0u){
+        if(zp==50||zp==58)rawDepth=z&65535u;
+        else if(zp==49)rawDepth=z&0x00ffffffu;
+        else rawDepth=z;
+        touchedDepth=true;depthLoaded=true;
+    }
+}
+vec2 pos(uint b,int i){return vec2(F(b,i),F(b,i+1));}
+vec3 stq(uint b,int i){return vec3(F(b,i+4),F(b,i+5),F(b,i+6));}
+)GLSL"
+DRK_TRIANGLE_HELPERS
+R"GLSL(
+void main(){
+    ivec2 origin=ivec2(int(originPacked&0xffffu),int(originPacked>>16u));
+    ivec2 xy=origin+ivec2(gl_GlobalInvocationID.xy);
+    int fp=K(start,4),zp=K(start,7);
+    uint fbBase=D(start,2),fbw=D(start,3),zBase=D(start,6);
+    uint colorAddr=addr(fp,fbBase,int(fbw),xy),depthAddr=addr(zp,zBase,int(fbw),xy);
+    bool colorLoaded=false,depthLoaded=false,touchedColor=false,touchedDepth=false;
+    uint rawColor=0,rawDepth=0;
+    uint drkListOff=0u,drkListCnt=count;
+    bool drkSequential=(tileInfo&0x80000000u)!=0u;
+    if(!drkSequential){
+        int drkTx=int(xy.x>>4)-int(tileInfo&0xFFu);
+        int drkTy=int(xy.y>>4)-int((tileInfo>>8u)&0xFFu);
+        uint drkCellsW=(tileInfo>>16u)&0xFFu;
+        uint drkEntry=(tileTableBase+uint(drkTy)*drkCellsW+uint(drkTx))*2u;
+        drkListOff=tiles[drkEntry];
+        drkListCnt=tiles[drkEntry+1u];
+        drkListCnt=min(drkListCnt,count);
+    }
+    for(uint j=0;j<drkListCnt;j++){
+        uint drkIndex=drkSequential?j:indices[drkListOff+j];
+        uint b=start+drkIndex*320u;
+        if(xy.x<K(b,0)||xy.y<K(b,1)||xy.x>K(b,30)||xy.y>K(b,31))continue;
+        if(!colorLoaded){
+            uint cv=mem[colorAddr>>5];
+            rawColor=(fp==2||fp==10)?((cv>>(colorAddr&31u))&65535u):cv;
+            colorLoaded=true;
+        }
+        int typ=K(b,27),flags=K(b,26);
+        ivec4 col;
+        uint z;
+        int fog;
+        vec3 w=vec3(1,0,0);
+        vec2 uv=vec2(0);
+        bool textured=(flags&1)!=0&&typ!=0&&typ!=1&&typ!=2;
+        if(typ==6){
+            vec2 a=pos(b,32),v1=pos(b,40);
+            vec2 p=vec2(xy)+0.5;
+            vec2 t=(p-min(a,v1))/max(abs(v1-a),vec2(1));
+            uv=mix(stq(b,32).xy,stq(b,40).xy,t);
+            col=rgba(D(b,43));z=D(b,42);fog=int(D(b,47));
+            w=vec3(0,1,0);
+        }else if(typ==0){
+            col=rgba(D(b,35));z=D(b,34);fog=int(D(b,39));
+        }else if(typ==1||typ==2){
+            vec2 a=pos(b,32),v1=pos(b,40);
+            int x0=int(a.x),y0=int(a.y),x1=int(v1.x),y1=int(v1.y);
+            int dx=abs(x1-x0),dy=abs(y1-y0);
+            int sx=x1>x0?1:x1<x0?-1:0,sy=y1>y0?1:y1<y0?-1:0;
+            int total=max(dx,dy),lineStep=0;
+            if(total==0){
+                if(any(notEqual(xy,ivec2(x0,y0))))continue;
+            }else if(dx>=dy){
+                int kstep=(xy.x-x0)*sx;
+                if(sx==0||kstep<0||kstep>dx)continue;
+                int yk=y0+sy*((2*kstep*dy+dx)/(2*dx));
+                if(xy.y!=yk)continue;
+                lineStep=kstep;
+            }else{
+                int kstep=(xy.y-y0)*sy;
+                if(sy==0||kstep<0||kstep>dy)continue;
+                int xk=x0+sx*((2*kstep*dx+dy)/(2*dy));
+                if(xy.x!=xk)continue;
+                lineStep=kstep;
+            }
+            float t=float(lineStep)/float(max(total,1));
+            ivec4 c0=rgba(D(b,35)),c1=rgba(D(b,43));
+            col=(flags&32)!=0?clamp(ivec4(vec4(c0)+vec4(c1-c0)*t),0,255):c1;
+            double depth=double(D(b,34))+(double(D(b,42))-double(D(b,34)))*double(t);
+            z=uint(clamp(depth,double(0.0),double(4294967040.0)));
+            fog=clamp(int(float(D(b,39))+float(int(D(b,47))-int(D(b,39)))*t),0,255);
+        }else if(typ>=3&&typ<=5){
+            vec2 a=pos(b,32),v1=pos(b,40),v2=pos(b,48),p=vec2(xy)+0.5;
+            if(!triangleWeights(a,v1,v2,p,w))continue;
+            if((flags&32)!=0){
+                col=clamp(ivec4(vec4(rgba(D(b,35)))*w.x+vec4(rgba(D(b,43)))*w.y+
+                                vec4(rgba(D(b,51)))*w.z),0,255);
+            }else col=rgba(D(b,51));
+            fog=clamp(int(dot(w,vec3(D(b,39),D(b,47),D(b,55)))),0,255);
+            if(textured){
+                vec3 q=stq(b,32)*w.x+stq(b,40)*w.y+stq(b,48)*w.z;
+                float qq=abs(q.z)>1e-8?q.z:1.0;
+                uv=q.xy/qq;
+            }
+            double depth=double(D(b,34))*double(w.x)+double(D(b,42))*double(w.y)+double(D(b,50))*double(w.z);
+            z=uint(clamp(depth+double(0.5),double(0.0),double(4294967040.0)));
+        }else continue;
+        if(textured)col=combineTexture(b,col,filtered(b,uv));
+        localWritePixel(b,xy,col,z,fog,fp,zp,colorAddr,depthAddr,rawColor,rawDepth,
+                        depthLoaded,touchedColor,touchedDepth);
+    }
+    if(touchedColor){
+        if(fp==2||fp==10)putHalf(colorAddr,rawColor);
+        else if(fp==1)mem[colorAddr>>5]=(mem[colorAddr>>5]&0xff000000u)|(rawColor&0x00ffffffu);
+        else mem[colorAddr>>5]=rawColor;
+    }
+    if(touchedDepth){
+        if(zp==50||zp==58)putHalf(depthAddr,rawDepth);
+        else if(zp==49)mem[depthAddr>>5]=(mem[depthAddr>>5]&0xff000000u)|(rawDepth&0x00ffffffu);
+        else mem[depthAddr>>5]=rawDepth;
+    }
+}
+)GLSL";
+inline constexpr char shaderSnapshot[] = R"GLSL(#version 430 core
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,binding=0) readonly buffer Memory {uint mem[];};
+layout(std430,binding=2) readonly buffer Swizzle {uint tab[];};
+layout(std430,binding=5) writeonly buffer Snapshot {uint pixels[];};
+layout(location=0) uniform uint baseBlock;
+layout(location=1) uniform uint fbw;
+layout(location=2) uniform uint width;
+layout(location=3) uniform uint height;
+void main() {
+    uint x=gl_GlobalInvocationID.x,y=gl_GlobalInvocationID.y;
+    if(x>=width||y>=height)return;
+    uint a=(baseBlock*2048u+((y/32u)*fbw+x/64u)*65536u+
+        tab[(y&31u)*64u+(x&63u)])&33554431u;
+    pixels[y*width+x]=(mem[a>>5u]&0x00ffffffu)|0xff000000u;
+}
+)GLSL";
+inline constexpr char shaderFast[] = R"GLSL(#version 430 core
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,binding=0) buffer Memory {uint mem[];};
+layout(std430,binding=1) readonly buffer Commands {uint data[];};
+layout(std430,binding=2) readonly buffer Swizzle {uint tab[];};
+layout(std430,binding=3) readonly buffer TileTable {uint tiles[];};
+layout(std430,binding=4) readonly buffer TileIndices {uint indices[];};
+layout(location=0) uniform uint start;
+layout(location=1) uniform uint count;
+layout(location=2) uniform uint originPacked;
+layout(location=3) uniform uint tileInfo;
+layout(location=4) uniform uint tileTableBase;
+uint D(uint b,int i){return data[b+uint(i)];}
+int K(uint b,int i){return int(D(b,i));}
+float F(uint b,int i){return uintBitsToFloat(D(b,i));}
+ivec4 rgba(uint v){return ivec4((uvec4(v)>>uvec4(0,8,16,24))&255u);}
+uint packColor(ivec4 a){return uint(a.x)|(uint(a.y)<<8)|(uint(a.z)<<16)|(uint(a.w)<<24);}
+ivec4 expand16(uint v){return ivec4((v&31u)<<3,(v>>2)&248u,(v>>7)&248u,(v>>8)&128u);}
+bool narrow(int p){return (p&2)!=0 && (p<16||p>=48);}
+uint addr(int p,uint base,int bw,ivec2 xy){
+    int w=64,h=32,off=0;
+    if(p==19){w=128;h=64;off=10240;}
+    else if(p==20){w=128;h=128;off=18432;}
+    else if(narrow(p)){h=64;off=((p&8)!=0)?6144:2048;}
+    uint a=tab[off+(xy.y&(h-1))*w+(xy.x&(w-1))];
+    if(p>=48)a^=49152u;
+    return (base*2048u+uint((xy.y/h)*(bw*64/w)+xy.x/w)*65536u+a)&33554431u;
+}
+void putHalf(uint a,uint v){
+    uint index=a>>5,sh=a&16u,old=mem[index],desired;
+    do{
+        desired=(old&~(65535u<<sh))|((v&65535u)<<sh);
+        uint previous=atomicCompSwap(mem[index],old,desired);
+        if(previous==old)break;
+        old=previous;
+    }while(true);
+}
+int wrapCoord(int x,int n,int mode,int lo,int hi){
+    if(mode==0)return x&(n-1);
+    if(mode==1)return clamp(x,0,n-1);
+    if(mode==2)return clamp(x,lo,max(lo,hi));
+    return (x&lo)|hi;
+}
+void depthAdd(inout vec2 acc,float x){
+    float s=acc.x+x,v=s-acc.x,e=(acc.x-(s-v))+(x-v);
+    float t=acc.y+e,u=t-acc.y,f=(acc.y-(t-u))+(e-u);
+    float h=s+t,z=h-s,l=(s-(h-z))+(t-z)+f;
+    float n=h+l;
+    acc=vec2(n,l-(n-h));
+}
+void depthProduct(inout vec2 acc,uint d,float w){
+    float hi=float(d>>16u)*65536.0,lo=float(d&65535u);
+    float p=hi*w;
+    depthAdd(acc,p);depthAdd(acc,fma(hi,w,-p));
+    p=lo*w;
+    depthAdd(acc,p);depthAdd(acc,fma(lo,w,-p));
+}
+uint roundedDepth(uint d0,uint d1,uint d2,vec3 w){
+    vec2 acc=vec2(0.0);
+    depthProduct(acc,d0,w.x);depthProduct(acc,d1,w.y);depthProduct(acc,d2,w.z);
+    depthAdd(acc,0.5);
+    if(acc.x<0.0||(acc.x==0.0&&acc.y<0.0))return 0u;
+    const float depthMax=4294967040.0;
+    if(acc.x>depthMax||(acc.x==depthMax&&acc.y>0.0))return 4294967040u;
+    float high=floor(acc.x/65536.0)*65536.0;
+    float low=(acc.x-high)+acc.y;
+    if(low<0.0){high-=65536.0;low+=65536.0;}
+    else if(low>=65536.0){high+=65536.0;low-=65536.0;}
+    return uint(high)+uint(floor(low));
+}
+struct TextureConfig{
+    uint command;int psm;uint base;int bw,width,height,modeU,modeV,minU,maxU,minV,maxV;
+    int texa0,texa1,texa2;bool palette,narrowFormat,linear,alphaFix;
+    int addrW,addrH,addrOff,addrStride;uint addrBase,addrXor,readShift,readMask;
+};
+TextureConfig loadTexture(uint b){
+    TextureConfig c;
+    int textureFlags=K(b,17),p=K(b,14);
+    c.command=b;c.psm=p;c.base=D(b,12);c.bw=K(b,13);
+    c.width=K(b,15);c.height=K(b,16);
+    c.modeU=textureFlags&3;c.modeV=(textureFlags>>2)&3;
+    c.minU=K(b,18);c.maxU=K(b,19);c.minV=K(b,20);c.maxV=K(b,21);
+    c.texa0=K(b,24);c.texa1=K(b,23);c.texa2=K(b,22);
+    c.palette=p>=16&&p<48;
+    c.narrowFormat=narrow(p);c.linear=K(b,25)!=0;
+    c.alphaFix=p==1||p==2||p==10;
+    int w=64,h=32,off=0;
+    if(p==19){w=128;h=64;off=10240;}
+    else if(p==20){w=128;h=128;off=18432;}
+    else if(c.narrowFormat){h=64;off=((p&8)!=0)?6144:2048;}
+    c.addrW=w;c.addrH=h;c.addrOff=off;c.addrStride=c.bw*64/w;
+    c.addrBase=c.base*2048u;c.addrXor=p>=48?49152u:0u;
+    c.readShift=(p==27||p==36)?24u:(p==44?28u:0u);
+    if(p==19||p==27)c.readMask=255u;
+    else if(p==20||p==36||p==44)c.readMask=15u;
+    else if(c.narrowFormat)c.readMask=65535u;
+    else c.readMask=(p&1)!=0?16777215u:0xffffffffu;
+    return c;
+}
+uint configAddr(TextureConfig c,ivec2 t){
+    uint a=tab[c.addrOff+(t.y&(c.addrH-1))*c.addrW+(t.x&(c.addrW-1))]^c.addrXor;
+    return (c.addrBase+uint((t.y/c.addrH)*c.addrStride+t.x/c.addrW)*65536u+a)&33554431u;
+}
+ivec4 texelAt(TextureConfig c,ivec2 t){
+    uint a=configAddr(c,t);
+    uint word=mem[a>>5];
+    if(c.psm==0)return rgba(word);
+    if(c.psm==19)return rgba(D(c.command,64+int((word>>(a&31u))&255u)));
+    if(c.psm==20)return rgba(D(c.command,64+int((word>>(a&31u))&15u)));
+    uint v=c.psm==1?(word&0x00ffffffu):((word>>(a&31u)>>c.readShift)&c.readMask);
+    if(c.palette)return rgba(D(c.command,64+int(v&255u)));
+    ivec4 px=c.narrowFormat?expand16(v):rgba(v);
+    if(c.alphaFix)px.w=px.w!=0?c.texa1:(c.texa0!=0&&all(equal(px.xyz,ivec3(0)))?0:c.texa2);
+    return px;
+}
+int wrapU(TextureConfig c,int x){return wrapCoord(x,c.width,c.modeU,c.minU,c.maxU);}
+int wrapV(TextureConfig c,int y){return wrapCoord(y,c.height,c.modeV,c.minV,c.maxV);}
+ivec4 textureTexel(TextureConfig c,ivec2 t){return texelAt(c,ivec2(wrapU(c,t.x),wrapV(c,t.y)));}
+ivec4 sampleTexture(TextureConfig c,vec2 uv){
+    if(!c.linear)return textureTexel(c,ivec2(uv));
+    vec2 p=uv-0.5;
+    ivec2 i=ivec2(floor(p));
+    vec2 d=fract(p);
+    int x0=wrapU(c,i.x),y0=wrapV(c,i.y);
+    if(d.x==0.0&&d.y==0.0)return texelAt(c,ivec2(x0,y0));
+    int x1=wrapU(c,i.x+1),y1=wrapV(c,i.y+1);
+    if(d.x==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x0,y1))),d.y)+0.5);
+    if(d.y==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x)+0.5);
+    return ivec4(mix(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x),
+                     mix(vec4(texelAt(c,ivec2(x0,y1))),vec4(texelAt(c,ivec2(x1,y1))),d.x),d.y)+0.5);
+}
+ivec4 combineTexture(ivec4 col,ivec4 s,int mode,bool tcc){
+    ivec4 outc=s;
+    if(mode==0){
+        outc.rgb=clamp((s.rgb*col.rgb)>>7,0,255);
+        outc.a=tcc?clamp((s.a*col.a)>>7,0,255):col.a;
+    }else if(mode==1){
+        outc.a=tcc?s.a:col.a;
+    }else if(mode==2){
+        outc.rgb=clamp(((s.rgb*col.rgb)>>7)+col.a,0,255);
+        outc.a=tcc?clamp(s.a+col.a,0,255):col.a;
+    }else{
+        outc.rgb=clamp(((s.rgb*col.rgb)>>7)+col.a,0,255);
+        outc.a=tcc?s.a:col.a;
+    }
+    return outc;
+}
+vec2 pos(uint b,int i){return vec2(F(b,i),F(b,i+1));}
+vec3 stq(uint b,int i){return vec3(F(b,i+4),F(b,i+5),F(b,i+6));}
+)GLSL"
+DRK_TRIANGLE_HELPERS
+R"GLSL(
+void main(){
+    ivec2 origin=ivec2(int(originPacked&0xffffu),int(originPacked>>16u));
+    ivec2 xy=origin+ivec2(gl_GlobalInvocationID.xy);
+    int fp=K(start,4),zp=K(start,7);
+    uint fbBase=D(start,2),fbw=D(start,3),zBase=D(start,6);
+    uint colorAddr=addr(fp,fbBase,int(fbw),xy),depthAddr=addr(zp,zBase,int(fbw),xy);
+    uint rawColor=0,rawDepth=0;
+    bool touchedColor=false,touchedDepth=false,depthLoaded=false;
+    uint drkListOff=0u,drkListCnt=count;
+    bool drkSequential=(tileInfo&0x80000000u)!=0u;
+    if(!drkSequential){
+        int drkTx=int(xy.x>>4)-int(tileInfo&0xFFu);
+        int drkTy=int(xy.y>>4)-int((tileInfo>>8u)&0xFFu);
+        uint drkCellsW=(tileInfo>>16u)&0xFFu;
+        uint drkEntry=(tileTableBase+uint(drkTy)*drkCellsW+uint(drkTx))*2u;
+        drkListOff=tiles[drkEntry];
+        drkListCnt=tiles[drkEntry+1u];
+        drkListCnt=min(drkListCnt,count);
+    }
+    for(uint j=0;j<drkListCnt;j++){
+        uint drkIndex=drkSequential?j:indices[drkListOff+j];
+        uint b=start+drkIndex*320u;
+        if(xy.x<K(b,0)||xy.y<K(b,1)||xy.x>K(b,30)||xy.y>K(b,31))continue;
+        vec2 a=pos(b,32),v1=pos(b,40),v2=pos(b,48),p=vec2(xy)+0.5;
+        vec3 w;
+        if(!triangleWeights(a,v1,v2,p,w))continue;
+        uint z=roundedDepth(D(b,34),D(b,42),D(b,50),w);
+        int test=K(b,8),zt=(test>>17)&3;
+        if(zt==0)continue;
+        if(zt==2||zt==3){
+            if(!depthLoaded&&!touchedDepth){
+                uint dv=mem[depthAddr>>5];
+                rawDepth=(zp==50||zp==58)?((dv>>(depthAddr&31u))&65535u):
+                         (zp==49?(dv&0x00ffffffu):dv);
+                depthLoaded=true;
+            }
+            if(zt==2&&z<rawDepth)continue;
+            if(zt==3&&z<=rawDepth)continue;
+        }
+        int flags=K(b,26);
+        ivec4 col;
+        if((flags&32)!=0){
+            col=clamp(ivec4(vec4(rgba(D(b,35)))*w.x+vec4(rgba(D(b,43)))*w.y+
+                            vec4(rgba(D(b,51)))*w.z),0,255);
+        }else col=rgba(D(b,51));
+        if((flags&1)!=0){
+            vec3 q=stq(b,32)*w.x+stq(b,40)*w.y+stq(b,48)*w.z;
+            float qq=abs(q.z)>1e-8?q.z:1.0;
+            col=combineTexture(col,sampleTexture(loadTexture(b),q.xy/qq),K(b,28)&3,(K(b,28)&4)!=0);
+        }
+        if((flags&64)!=0){
+            int fog=clamp(int(dot(w,vec3(D(b,39),D(b,47),D(b,55)))),0,255);
+            ivec3 fogColor=rgba(D(b,29)).rgb;
+            col.rgb=((col.rgb*fog)>>8)+(fogColor*(255-fog)>>8);
+        }
+        if((flags&16)!=0&&fp!=1)col.a|=128;
+        uint pixel=packColor(clamp(col,0,255));
+        if(fp==2||fp==10)
+            rawColor=((pixel>>3)&31u)|((pixel>>6)&992u)|((pixel>>9)&31744u)|((pixel>>16)&32768u);
+        else rawColor=pixel;
+        touchedColor=true;
+        if(D(b,11)==0u){
+            rawDepth=(zp==50||zp==58)?(z&65535u):(zp==49?(z&0x00ffffffu):z);
+            touchedDepth=true;depthLoaded=true;
+        }
+    }
+    if(touchedColor){
+        if(fp==2||fp==10)putHalf(colorAddr,rawColor);
+        else if(fp==1)mem[colorAddr>>5]=(mem[colorAddr>>5]&0xff000000u)|(rawColor&0x00ffffffu);
+        else mem[colorAddr>>5]=rawColor;
+    }
+    if(touchedDepth){
+        if(zp==50||zp==58)putHalf(depthAddr,rawDepth);
+        else if(zp==49)mem[depthAddr>>5]=(mem[depthAddr>>5]&0xff000000u)|(rawDepth&0x00ffffffu);
+        else mem[depthAddr>>5]=rawDepth;
+    }
+}
+)GLSL";
+inline constexpr char shaderTri[] = R"GLSL(#version 430 core
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,binding=0) buffer Memory {uint mem[];};
+layout(std430,binding=1) readonly buffer Commands {uint data[];};
+layout(std430,binding=2) readonly buffer Swizzle {uint tab[];};
+layout(std430,binding=3) readonly buffer TileTable {uint tiles[];};
+layout(std430,binding=4) readonly buffer TileIndices {uint indices[];};
+layout(location=0) uniform uint start;
+layout(location=1) uniform uint count;
+layout(location=2) uniform uint originPacked;
+layout(location=3) uniform uint tileInfo;
+layout(location=4) uniform uint tileTableBase;
+uint D(uint b,int i){return data[b+uint(i)];}
+int K(uint b,int i){return int(D(b,i));}
+float F(uint b,int i){return uintBitsToFloat(D(b,i));}
+ivec4 rgba(uint v){return ivec4((uvec4(v)>>uvec4(0,8,16,24))&255u);}
+uint packColor(ivec4 a){return uint(a.x)|(uint(a.y)<<8)|(uint(a.z)<<16)|(uint(a.w)<<24);}
+ivec4 expand16(uint v){return ivec4((v&31u)<<3,(v>>2)&248u,(v>>7)&248u,(v>>8)&128u);}
+bool narrow(int p){return (p&2)!=0 && (p<16||p>=48);}
+uint addr(int p,uint base,int bw,ivec2 xy){
+    int w=64,h=32,off=0;
+    if(p==19){w=128;h=64;off=10240;}
+    else if(p==20){w=128;h=128;off=18432;}
+    else if(narrow(p)){h=64;off=((p&8)!=0)?6144:2048;}
+    uint a=tab[off+(xy.y&(h-1))*w+(xy.x&(w-1))];
+    if(p>=48)a^=49152u;
+    return (base*2048u+uint((xy.y/h)*(bw*64/w)+xy.x/w)*65536u+a)&33554431u;
+}
+void putHalf(uint a,uint v){
+    uint index=a>>5,sh=a&16u,old=mem[index],desired;
+    do{
+        desired=(old&~(65535u<<sh))|((v&65535u)<<sh);
+        uint previous=atomicCompSwap(mem[index],old,desired);
+        if(previous==old)break;
+        old=previous;
+    }while(true);
+}
+int wrapCoord(int x,int n,int mode,int lo,int hi){
+    if(mode==0)return x&(n-1);
+    if(mode==1)return clamp(x,0,n-1);
+    if(mode==2)return clamp(x,lo,max(lo,hi));
+    return (x&lo)|hi;
+}
+void depthAdd(inout vec2 acc,float x){
+    float s=acc.x+x,v=s-acc.x,e=(acc.x-(s-v))+(x-v);
+    float t=acc.y+e,u=t-acc.y,f=(acc.y-(t-u))+(e-u);
+    float h=s+t,z=h-s,l=(s-(h-z))+(t-z)+f;
+    float n=h+l;
+    acc=vec2(n,l-(n-h));
+}
+void depthProduct(inout vec2 acc,uint d,float w){
+    float hi=float(d>>16u)*65536.0,lo=float(d&65535u);
+    float p=hi*w;
+    depthAdd(acc,p);depthAdd(acc,fma(hi,w,-p));
+    p=lo*w;
+    depthAdd(acc,p);depthAdd(acc,fma(lo,w,-p));
+}
+uint roundedDepth(uint d0,uint d1,uint d2,vec3 w){
+    vec2 acc=vec2(0.0);
+    depthProduct(acc,d0,w.x);depthProduct(acc,d1,w.y);depthProduct(acc,d2,w.z);
+    depthAdd(acc,0.5);
+    if(acc.x<0.0||(acc.x==0.0&&acc.y<0.0))return 0u;
+    const float depthMax=4294967040.0;
+    if(acc.x>depthMax||(acc.x==depthMax&&acc.y>0.0))return 4294967040u;
+    float high=floor(acc.x/65536.0)*65536.0;
+    float low=(acc.x-high)+acc.y;
+    if(low<0.0){high-=65536.0;low+=65536.0;}
+    else if(low>=65536.0){high+=65536.0;low-=65536.0;}
+    return uint(high)+uint(floor(low));
+}
+struct TextureConfig{
+    uint command;int psm;uint base;int bw,width,height,modeU,modeV,minU,maxU,minV,maxV;
+    int texa0,texa1,texa2;bool palette,narrowFormat,linear,alphaFix;
+    int addrW,addrH,addrOff,addrStride;uint addrBase,addrXor,readShift,readMask;
+};
+TextureConfig loadTexture(uint b){
+    TextureConfig c;
+    int textureFlags=K(b,17),p=K(b,14);
+    c.command=b;c.psm=p;c.base=D(b,12);c.bw=K(b,13);
+    c.width=K(b,15);c.height=K(b,16);
+    c.modeU=textureFlags&3;c.modeV=(textureFlags>>2)&3;
+    c.minU=K(b,18);c.maxU=K(b,19);c.minV=K(b,20);c.maxV=K(b,21);
+    c.texa0=K(b,24);c.texa1=K(b,23);c.texa2=K(b,22);
+    c.palette=p>=16&&p<48;
+    c.narrowFormat=narrow(p);c.linear=K(b,25)!=0;
+    c.alphaFix=p==1||p==2||p==10;
+    int w=64,h=32,off=0;
+    if(p==19){w=128;h=64;off=10240;}
+    else if(p==20){w=128;h=128;off=18432;}
+    else if(c.narrowFormat){h=64;off=((p&8)!=0)?6144:2048;}
+    c.addrW=w;c.addrH=h;c.addrOff=off;c.addrStride=c.bw*64/w;
+    c.addrBase=c.base*2048u;c.addrXor=p>=48?49152u:0u;
+    c.readShift=(p==27||p==36)?24u:(p==44?28u:0u);
+    if(p==19||p==27)c.readMask=255u;
+    else if(p==20||p==36||p==44)c.readMask=15u;
+    else if(c.narrowFormat)c.readMask=65535u;
+    else c.readMask=(p&1)!=0?16777215u:0xffffffffu;
+    return c;
+}
+uint configAddr(TextureConfig c,ivec2 t){
+    uint a=tab[c.addrOff+(t.y&(c.addrH-1))*c.addrW+(t.x&(c.addrW-1))]^c.addrXor;
+    return (c.addrBase+uint((t.y/c.addrH)*c.addrStride+t.x/c.addrW)*65536u+a)&33554431u;
+}
+ivec4 texelAt(TextureConfig c,ivec2 t){
+    uint a=configAddr(c,t);
+    uint word=mem[a>>5];
+    if(c.psm==0)return rgba(word);
+    if(c.psm==19)return rgba(D(c.command,64+int((word>>(a&31u))&255u)));
+    if(c.psm==20)return rgba(D(c.command,64+int((word>>(a&31u))&15u)));
+    uint v=c.psm==1?(word&0x00ffffffu):((word>>(a&31u)>>c.readShift)&c.readMask);
+    if(c.palette)return rgba(D(c.command,64+int(v&255u)));
+    ivec4 px=c.narrowFormat?expand16(v):rgba(v);
+    if(c.alphaFix)px.w=px.w!=0?c.texa1:(c.texa0!=0&&all(equal(px.xyz,ivec3(0)))?0:c.texa2);
+    return px;
+}
+int wrapU(TextureConfig c,int x){return wrapCoord(x,c.width,c.modeU,c.minU,c.maxU);}
+int wrapV(TextureConfig c,int y){return wrapCoord(y,c.height,c.modeV,c.minV,c.maxV);}
+ivec4 textureTexel(TextureConfig c,ivec2 t){return texelAt(c,ivec2(wrapU(c,t.x),wrapV(c,t.y)));}
+ivec4 sampleTexture(TextureConfig c,vec2 uv){
+    if(!c.linear)return textureTexel(c,ivec2(uv));
+    vec2 p=uv-0.5;
+    ivec2 i=ivec2(floor(p));
+    vec2 d=fract(p);
+    int x0=wrapU(c,i.x),y0=wrapV(c,i.y);
+    if(d.x==0.0&&d.y==0.0)return texelAt(c,ivec2(x0,y0));
+    int x1=wrapU(c,i.x+1),y1=wrapV(c,i.y+1);
+    if(d.x==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x0,y1))),d.y)+0.5);
+    if(d.y==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x)+0.5);
+    return ivec4(mix(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x),
+                     mix(vec4(texelAt(c,ivec2(x0,y1))),vec4(texelAt(c,ivec2(x1,y1))),d.x),d.y)+0.5);
 }
 bool passTest(int a,int b,int test){
     if(test<2)return test==1;
@@ -70,91 +740,423 @@ bool passTest(int a,int b,int test){
     if(test<6)return test==4?a==b:a>=b;
     return test==6?a>b:a!=b;
 }
-ivec3 operand(int id,ivec4 src,ivec4 dst){
-    return id==0?src.rgb:id==1?dst.rgb:ivec3(0);
+int pickRGB(int sel,int src,int dst){return sel==0?src:sel==1?dst:0;}
+ivec4 combineTexture(ivec4 col,ivec4 s,int mode,bool tcc){
+    ivec4 outc=s;
+    if(mode==0){
+        outc.rgb=clamp((s.rgb*col.rgb)>>7,0,255);
+        outc.a=tcc?clamp((s.a*col.a)>>7,0,255):col.a;
+    }else if(mode==1){
+        outc.a=tcc?s.a:col.a;
+    }else if(mode==2){
+        outc.rgb=clamp(((s.rgb*col.rgb)>>7)+col.a,0,255);
+        outc.a=tcc?clamp(s.a+col.a,0,255):col.a;
+    }else{
+        outc.rgb=clamp(((s.rgb*col.rgb)>>7)+col.a,0,255);
+        outc.a=tcc?s.a:col.a;
+    }
+    return outc;
 }
-void writePixel(ivec2 xy,ivec4 src,uint z){
-    int test=k(8),fail=0;
-    if((test&1)!=0&&!passTest(src.a,(test>>4)&255,(test>>1)&7)){
+uint framebufferRGBA(int fp,uint rawColor){
+    if(fp==2||fp==10)return packColor(expand16(rawColor));
+    if(fp==1)return (rawColor&0x00ffffffu)|0x80000000u;
+    return rawColor;
+}
+ivec3 blendRGB(ivec4 src,ivec4 dst,int alphaReg,int alphaFix,bool clampResult){
+    int asel=alphaReg&3,bsel=(alphaReg>>2)&3,csel=(alphaReg>>4)&3,dsel=(alphaReg>>6)&3;
+    int cAlpha=csel==0?src.a:csel==1?dst.a:alphaFix;
+    ivec3 blended;
+    if((alphaReg&255)==0x44)blended=(((src.rgb-dst.rgb)*src.a)>>7)+dst.rgb;
+    else{
+        ivec3 av=ivec3(pickRGB(asel,src.r,dst.r),pickRGB(asel,src.g,dst.g),pickRGB(asel,src.b,dst.b));
+        ivec3 bv=ivec3(pickRGB(bsel,src.r,dst.r),pickRGB(bsel,src.g,dst.g),pickRGB(bsel,src.b,dst.b));
+        ivec3 dv=ivec3(pickRGB(dsel,src.r,dst.r),pickRGB(dsel,src.g,dst.g),pickRGB(dsel,src.b,dst.b));
+        blended=((av-bv)*cAlpha>>7)+dv;
+    }
+    return clampResult?clamp(blended,0,255):(blended&255);
+}
+void localWritePixel(ivec4 src,uint z,int fog,int fp,int zp,uint colorAddr,uint depthAddr,
+                     int flags,int test,int alphaReg,int alphaFix,bool clampBlend,
+                     bool depthWrite,ivec3 fogColor,
+                     inout uint rawColor,inout uint rawDepth,
+                     inout bool colorLoaded,inout bool depthLoaded,
+                     inout bool touchedColor,inout bool touchedDepth){
+    int fail=0;
+    if((flags&64)!=0){
+        int f=clamp(fog,0,255),inverseFog=255-f;
+        src.rgb=((src.rgb*f)>>8)+((fogColor*inverseFog)>>8);
+    }
+    bool pass=(test&1)==0||passTest(src.a,(test>>4)&255,(test>>1)&7);
+    bool writeRgb=true,writeAlpha=true,writeDepth=true;
+    if(!pass){
         fail=(test>>12)&3;
         if(fail==0)return;
+        if(fail==1)writeDepth=false;
+        else if(fail==2){writeRgb=false;writeAlpha=false;}
+        else{writeDepth=false;if(fp==0)writeAlpha=false;}
     }
-    int fp=k(4),zp=k(7);
-    uint a=addr(fp,c(2),k(3),xy),b=addr(zp,c(6),k(3),xy);
-    uint old=readAt(fp,a);
-    ivec4 dst=narrow(fp)?expand16(old):rgba(old);
-    if((fp&1)!=0)dst.a=128;
-    else if((test&16384)!=0&&((test>>15)&1)!=(dst.a>>7))return;
-    int zt=(test>>17)&3;
-    if(zt==0||(zt==2&&z<readAt(zp,b))||(zt==3&&z<=readAt(zp,b)))return;
-    int flags=k(26);
-    if(fail!=2){
-        if((flags&2)!=0&&((flags&4)==0||src.a>=128)){
-            int r=k(9),m=(r>>4)&3;
-            int fac=m==0?src.a:m==1?dst.a:k(10);
-            ivec3 rgb=((operand(r&3,src,dst)-operand((r>>2)&3,src,dst))*fac>>7)+operand((r>>6)&3,src,dst);
-            src.rgb=(flags&8)!=0?clamp(rgb,0,255):(rgb&255);
+    bool preserveDestinationAlpha=writeRgb&&!writeAlpha&&fp==0;
+    if(writeRgb||writeAlpha){
+        if((flags&2)!=0){
+            if(!colorLoaded&&!touchedColor){
+                uint v=mem[colorAddr>>5];
+                rawColor=(fp==2||fp==10)?((v>>(colorAddr&31u))&65535u):v;
+                colorLoaded=true;
+            }
+            ivec4 dst=rgba(framebufferRGBA(fp,rawColor));
+            if(!((flags&4)!=0&&(src.a&128)==0))src.rgb=blendRGB(src,dst,alphaReg,alphaFix,clampBlend);
         }
-        if((flags&16)!=0)src.a|=128;
-        if(fail==3)src.a=dst.a;
-        uint outv=packColor(src);
-        outv=(outv&~c(5))|(packColor(dst)&c(5));
-        if(narrow(fp))outv=((outv>>3)&31u)|((outv>>6)&992u)|((outv>>9)&31744u)|((outv>>16)&32768u);
-        put(fp,a,outv);
+        if(writeAlpha&&(flags&16)!=0&&fp!=1)src.a|=128;
+        uint pixel=packColor(clamp(src,0,255));
+        if(preserveDestinationAlpha){
+            uint cur=(touchedColor||colorLoaded)?rawColor:mem[colorAddr>>5];
+            pixel=(pixel&0x00ffffffu)|(cur&0xff000000u);
+        }
+        if(fp==2||fp==10)
+            pixel=((pixel>>3)&31u)|((pixel>>6)&992u)|((pixel>>9)&31744u)|((pixel>>16)&32768u);
+        rawColor=(fp==2||fp==10)?(pixel&65535u):pixel;
+        touchedColor=true;colorLoaded=true;
     }
-    if(fail!=1&&fail!=3&&k(11)==0)put(zp,b,z);
+    if(writeDepth&&depthWrite){
+        rawDepth=(zp==50||zp==58)?(z&65535u):(zp==49?(z&0x00ffffffu):z);
+        touchedDepth=true;depthLoaded=true;
+    }
 }
-vec2 pos(int i){return vec2(f(i),f(i+1));}
-vec3 stq(int i){return vec3(f(i+4),f(i+5),f(i+6));}
-float edge(vec2 a,vec2 b){return a.x*b.y-a.y*b.x;}
+vec2 pos(uint b,int i){return vec2(F(b,i),F(b,i+1));}
+vec3 stq(uint b,int i){return vec3(F(b,i+4),F(b,i+5),F(b,i+6));}
+)GLSL"
+DRK_TRIANGLE_HELPERS
+R"GLSL(
 void main(){
-    ivec2 xy=ivec2(gl_GlobalInvocationID.xy)+ivec2(k(0),k(1));
-    if(xy.x>k(30)||xy.y>k(31))return;
-    vec2 p=vec2(xy)+0.5,a=pos(32),b=pos(40),d=pos(48);
-    int typ=k(27),flags=k(26);
-    vec3 w=vec3(1,0,0);
-    int last=32;
-    vec2 uv=vec2(0);
-    if(typ==6){
-        last=40;
-        vec2 t=(p-min(a,b))/max(abs(b-a),vec2(1));
-        uv=mix(stq(32).xy,stq(40).xy,t);
-        w=vec3(0,1,0);
-    }else if(typ>=3){
-        float den=edge(b-a,d-a);
-        if(den==0.0)return;
-        w=vec3(edge(b-p,d-p),edge(d-p,a-p),edge(a-p,b-p))/den;
-        if(any(lessThan(w,vec3(0))))return;
-        last=48;
-    }else if(typ!=0){
-        vec2 v=b-a;
-        float t=clamp(dot(p-a,v)/max(dot(v,v),0.00001),0.0,1.0);
-        if(length(a+t*v-p)>0.71)return;
-        w=vec3(1-t,t,0);last=40;
+    ivec2 origin=ivec2(int(originPacked&0xffffu),int(originPacked>>16u));
+    ivec2 xy=origin+ivec2(gl_GlobalInvocationID.xy);
+    int fp=K(start,4),zp=K(start,7);
+    uint fbBase=D(start,2),fbw=D(start,3),zBase=D(start,6);
+    uint colorAddr=addr(fp,fbBase,int(fbw),xy),depthAddr=addr(zp,zBase,int(fbw),xy);
+    uint rawColor=0,rawDepth=0;
+    bool colorLoaded=false,depthLoaded=false,touchedColor=false,touchedDepth=false;
+    uint drkListOff=0u,drkListCnt=count;
+    bool drkSequential=(tileInfo&0x80000000u)!=0u;
+    if(!drkSequential){
+        int drkTx=int(xy.x>>4)-int(tileInfo&0xFFu);
+        int drkTy=int(xy.y>>4)-int((tileInfo>>8u)&0xFFu);
+        uint drkCellsW=(tileInfo>>16u)&0xFFu;
+        uint drkEntry=(tileTableBase+uint(drkTy)*drkCellsW+uint(drkTx))*2u;
+        drkListOff=tiles[drkEntry];
+        drkListCnt=tiles[drkEntry+1u];
+        drkListCnt=min(drkListCnt,count);
     }
-    ivec4 col=rgba(c(last+3));
-    if((flags&32)!=0&&typ!=6)col=ivec4(vec4(rgba(c(35)))*w.x+vec4(rgba(c(43)))*w.y+vec4(rgba(c(51)))*w.z+0.5);
-    if((flags&1)!=0){
-        if(typ!=6){
-            vec3 q=stq(32)*w.x+stq(40)*w.y+stq(48)*w.z;
-            uv=q.xy/max(abs(q.z),0.0000001);
+    for(uint j=0;j<drkListCnt;j++){
+        uint drkIndex=drkSequential?j:indices[drkListOff+j];
+        uint b=start+drkIndex*320u;
+        if(xy.x<K(b,0)||xy.y<K(b,1)||xy.x>K(b,30)||xy.y>K(b,31))continue;
+        vec2 a=pos(b,32),v1=pos(b,40),v2=pos(b,48),p=vec2(xy)+0.5;
+        vec3 w;
+        if(!triangleWeights(a,v1,v2,p,w))continue;
+        int flags=K(b,26);
+        ivec4 col;
+        if((flags&32)!=0)
+            col=clamp(ivec4(vec4(rgba(D(b,35)))*w.x+vec4(rgba(D(b,43)))*w.y+
+                            vec4(rgba(D(b,51)))*w.z),0,255);
+        else col=rgba(D(b,51));
+        int fog=0;
+        if((flags&64)!=0)fog=clamp(int(dot(w,vec3(D(b,39),D(b,47),D(b,55)))),0,255);
+        vec2 uv=vec2(0.0);
+        if((flags&1)!=0){
+            vec3 q=stq(b,32)*w.x+stq(b,40)*w.y+stq(b,48)*w.z;
+            float qq=abs(q.z)>1e-8?q.z:1.0;
+            uv=q.xy/qq;
         }
-        ivec4 s=filtered(uv);
-        int mode=k(28)&3;
-        ivec4 r=s;
-        if(mode!=1)r.rgb=(s.rgb*col.rgb>>7)+(mode>=2?col.a:0);
-        if(mode==0)r.a=(s.a*col.a)>>7;
-        if(mode==2)r.a+=col.a;
-        if((k(28)&4)==0)r.a=col.a;
-        col=clamp(r,0,255);
+        uint z=roundedDepth(D(b,34),D(b,42),D(b,50),w);
+        int test=K(b,8),zt=(test>>17)&3;
+        if(zt==0)continue;
+        if(zt==2||zt==3){
+            if(!depthLoaded&&!touchedDepth){
+                uint dv=mem[depthAddr>>5];
+                rawDepth=(zp==50||zp==58)?((dv>>(depthAddr&31u))&65535u):
+                         (zp==49?(dv&0x00ffffffu):dv);
+                depthLoaded=true;
+            }
+            if((zt==2&&z<rawDepth)||(zt==3&&z<=rawDepth))continue;
+        }
+        TextureConfig texCfg;
+        int textureMode=0;bool textureTcc=false;
+        if((flags&1)!=0){
+            int textureReg=K(b,28);
+            texCfg=loadTexture(b);
+            textureMode=textureReg&3;textureTcc=(textureReg&4)!=0;
+        }
+        uint depthMask=D(b,11);
+        int alphaReg=(flags&2)!=0?K(b,9):0,alphaFix=(flags&2)!=0?K(b,10):0;
+        bool clampBlend=(flags&8)!=0,depthWrite=depthMask==0u;
+        ivec3 fogColor=(flags&64)!=0?rgba(D(b,29)).rgb:ivec3(0);
+        if((flags&1)!=0)col=combineTexture(col,sampleTexture(texCfg,uv),textureMode,textureTcc);
+        localWritePixel(col,z,fog,fp,zp,colorAddr,depthAddr,flags,test,alphaReg,alphaFix,clampBlend,
+                        depthWrite,fogColor,rawColor,rawDepth,
+                        colorLoaded,depthLoaded,touchedColor,touchedDepth);
     }
-    if((flags&64)!=0){
-        int fog=int(dot(w,vec3(k(39),k(47),k(55))));
-        col.rgb=(col.rgb*fog>>8)+(rgba(c(29)).rgb*(255-fog)>>8);
+    if(touchedColor){
+        if(fp==2||fp==10)putHalf(colorAddr,rawColor);
+        else if(fp==1)mem[colorAddr>>5]=(mem[colorAddr>>5]&0xff000000u)|(rawColor&0x00ffffffu);
+        else mem[colorAddr>>5]=rawColor;
     }
-    uint z=c(last+2);
-    if(typ!=6&&typ!=0)z=uint(clamp(dot(w,vec3(c(34),c(42),c(50))),0.0,4294967040.0));
-    writePixel(xy,col,z);
+    if(touchedDepth){
+        if(zp==50||zp==58)putHalf(depthAddr,rawDepth);
+        else if(zp==49)mem[depthAddr>>5]=(mem[depthAddr>>5]&0xff000000u)|(rawDepth&0x00ffffffu);
+        else mem[depthAddr>>5]=rawDepth;
+    }
+}
+)GLSL";
+inline constexpr char shaderSprite[] = R"GLSL(#version 430 core
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,binding=0) buffer Memory {uint mem[];};
+layout(std430,binding=1) readonly buffer Commands {uint data[];};
+layout(std430,binding=2) readonly buffer Swizzle {uint tab[];};
+layout(std430,binding=3) readonly buffer TileTable {uint tiles[];};
+layout(std430,binding=4) readonly buffer TileIndices {uint indices[];};
+layout(location=0) uniform uint start;
+layout(location=1) uniform uint count;
+layout(location=2) uniform uint originPacked;
+layout(location=3) uniform uint tileInfo;
+layout(location=4) uniform uint tileTableBase;
+uint D(uint b,int i){return data[b+uint(i)];}
+int K(uint b,int i){return int(D(b,i));}
+float F(uint b,int i){return uintBitsToFloat(D(b,i));}
+ivec4 rgba(uint v){return ivec4((uvec4(v)>>uvec4(0,8,16,24))&255u);}
+uint packColor(ivec4 a){return uint(a.x)|(uint(a.y)<<8)|(uint(a.z)<<16)|(uint(a.w)<<24);}
+ivec4 expand16(uint v){return ivec4((v&31u)<<3,(v>>2)&248u,(v>>7)&248u,(v>>8)&128u);}
+bool narrow(int p){return (p&2)!=0 && (p<16||p>=48);}
+uint addr(int p,uint base,int bw,ivec2 xy){
+    int w=64,h=32,off=0;
+    if(p==19){w=128;h=64;off=10240;}
+    else if(p==20){w=128;h=128;off=18432;}
+    else if(narrow(p)){h=64;off=((p&8)!=0)?6144:2048;}
+    uint a=tab[off+(xy.y&(h-1))*w+(xy.x&(w-1))];
+    if(p>=48)a^=49152u;
+    return (base*2048u+uint((xy.y/h)*(bw*64/w)+xy.x/w)*65536u+a)&33554431u;
+}
+void putHalf(uint a,uint v){
+    uint index=a>>5,sh=a&16u,old=mem[index],desired;
+    do{
+        desired=(old&~(65535u<<sh))|((v&65535u)<<sh);
+        uint previous=atomicCompSwap(mem[index],old,desired);
+        if(previous==old)break;
+        old=previous;
+    }while(true);
+}
+int wrapCoord(int x,int n,int mode,int lo,int hi){
+    if(mode==0)return x&(n-1);
+    if(mode==1)return clamp(x,0,n-1);
+    if(mode==2)return clamp(x,lo,max(lo,hi));
+    return (x&lo)|hi;
+}
+struct TextureConfig{
+    uint command;int psm;uint base;int bw,width,height,modeU,modeV,minU,maxU,minV,maxV;
+    int texa0,texa1,texa2;bool palette,narrowFormat,linear,alphaFix;
+    int addrW,addrH,addrOff,addrStride;uint addrBase,addrXor,readShift,readMask;
+};
+TextureConfig loadTexture(uint b){
+    TextureConfig c;
+    int textureFlags=K(b,17),p=K(b,14);
+    c.command=b;c.psm=p;c.base=D(b,12);c.bw=K(b,13);
+    c.width=K(b,15);c.height=K(b,16);
+    c.modeU=textureFlags&3;c.modeV=(textureFlags>>2)&3;
+    c.minU=K(b,18);c.maxU=K(b,19);c.minV=K(b,20);c.maxV=K(b,21);
+    c.texa0=K(b,24);c.texa1=K(b,23);c.texa2=K(b,22);
+    c.palette=p>=16&&p<48;
+    c.narrowFormat=narrow(p);c.linear=K(b,25)!=0;
+    c.alphaFix=p==1||p==2||p==10;
+    int w=64,h=32,off=0;
+    if(p==19){w=128;h=64;off=10240;}
+    else if(p==20){w=128;h=128;off=18432;}
+    else if(c.narrowFormat){h=64;off=((p&8)!=0)?6144:2048;}
+    c.addrW=w;c.addrH=h;c.addrOff=off;c.addrStride=c.bw*64/w;
+    c.addrBase=c.base*2048u;c.addrXor=p>=48?49152u:0u;
+    c.readShift=(p==27||p==36)?24u:(p==44?28u:0u);
+    if(p==19||p==27)c.readMask=255u;
+    else if(p==20||p==36||p==44)c.readMask=15u;
+    else if(c.narrowFormat)c.readMask=65535u;
+    else c.readMask=(p&1)!=0?16777215u:0xffffffffu;
+    return c;
+}
+uint configAddr(TextureConfig c,ivec2 t){
+    uint a=tab[c.addrOff+(t.y&(c.addrH-1))*c.addrW+(t.x&(c.addrW-1))]^c.addrXor;
+    return (c.addrBase+uint((t.y/c.addrH)*c.addrStride+t.x/c.addrW)*65536u+a)&33554431u;
+}
+ivec4 texelAt(TextureConfig c,ivec2 t){
+    uint a=configAddr(c,t);
+    uint word=mem[a>>5];
+    if(c.psm==0)return rgba(word);
+    if(c.psm==19)return rgba(D(c.command,64+int((word>>(a&31u))&255u)));
+    if(c.psm==20)return rgba(D(c.command,64+int((word>>(a&31u))&15u)));
+    uint v=c.psm==1?(word&0x00ffffffu):((word>>(a&31u)>>c.readShift)&c.readMask);
+    if(c.palette)return rgba(D(c.command,64+int(v&255u)));
+    ivec4 px=c.narrowFormat?expand16(v):rgba(v);
+    if(c.alphaFix)px.w=px.w!=0?c.texa1:(c.texa0!=0&&all(equal(px.xyz,ivec3(0)))?0:c.texa2);
+    return px;
+}
+int wrapU(TextureConfig c,int x){return wrapCoord(x,c.width,c.modeU,c.minU,c.maxU);}
+int wrapV(TextureConfig c,int y){return wrapCoord(y,c.height,c.modeV,c.minV,c.maxV);}
+ivec4 textureTexel(TextureConfig c,ivec2 t){return texelAt(c,ivec2(wrapU(c,t.x),wrapV(c,t.y)));}
+ivec4 sampleTexture(TextureConfig c,vec2 uv){
+    if(!c.linear)return textureTexel(c,ivec2(uv));
+    vec2 p=uv-0.5;
+    ivec2 i=ivec2(floor(p));
+    vec2 d=fract(p);
+    int x0=wrapU(c,i.x),y0=wrapV(c,i.y);
+    if(d.x==0.0&&d.y==0.0)return texelAt(c,ivec2(x0,y0));
+    int x1=wrapU(c,i.x+1),y1=wrapV(c,i.y+1);
+    if(d.x==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x0,y1))),d.y)+0.5);
+    if(d.y==0.0)return ivec4(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x)+0.5);
+    return ivec4(mix(mix(vec4(texelAt(c,ivec2(x0,y0))),vec4(texelAt(c,ivec2(x1,y0))),d.x),
+                     mix(vec4(texelAt(c,ivec2(x0,y1))),vec4(texelAt(c,ivec2(x1,y1))),d.x),d.y)+0.5);
+}
+bool passTest(int a,int b,int test){
+    if(test<2)return test==1;
+    if(test<4)return test==2?a<b:a<=b;
+    if(test<6)return test==4?a==b:a>=b;
+    return test==6?a>b:a!=b;
+}
+int pickRGB(int sel,int src,int dst){return sel==0?src:sel==1?dst:0;}
+ivec4 combineTexture(ivec4 col,ivec4 s,int mode,bool tcc){
+    ivec4 outc=s;
+    if(mode==0){
+        outc.rgb=clamp((s.rgb*col.rgb)>>7,0,255);
+        outc.a=tcc?clamp((s.a*col.a)>>7,0,255):col.a;
+    }else if(mode==1){
+        outc.a=tcc?s.a:col.a;
+    }else if(mode==2){
+        outc.rgb=clamp(((s.rgb*col.rgb)>>7)+col.a,0,255);
+        outc.a=tcc?clamp(s.a+col.a,0,255):col.a;
+    }else{
+        outc.rgb=clamp(((s.rgb*col.rgb)>>7)+col.a,0,255);
+        outc.a=tcc?s.a:col.a;
+    }
+    return outc;
+}
+uint framebufferRGBA(int fp,uint rawColor){
+    if(fp==2||fp==10)return packColor(expand16(rawColor));
+    if(fp==1)return (rawColor&0x00ffffffu)|0x80000000u;
+    return rawColor;
+}
+ivec3 blendRGB(uint b,ivec4 src,ivec4 dst){
+    int alphaReg=K(b,9);
+    int asel=alphaReg&3,bsel=(alphaReg>>2)&3,csel=(alphaReg>>4)&3,dsel=(alphaReg>>6)&3;
+    int cAlpha=csel==0?src.a:csel==1?dst.a:K(b,10);
+    ivec3 blended;
+    if((alphaReg&255)==0x44)blended=(((src.rgb-dst.rgb)*src.a)>>7)+dst.rgb;
+    else{
+        ivec3 av=ivec3(pickRGB(asel,src.r,dst.r),pickRGB(asel,src.g,dst.g),pickRGB(asel,src.b,dst.b));
+        ivec3 bv=ivec3(pickRGB(bsel,src.r,dst.r),pickRGB(bsel,src.g,dst.g),pickRGB(bsel,src.b,dst.b));
+        ivec3 dv=ivec3(pickRGB(dsel,src.r,dst.r),pickRGB(dsel,src.g,dst.g),pickRGB(dsel,src.b,dst.b));
+        blended=((av-bv)*cAlpha>>7)+dv;
+    }
+    return (K(b,26)&8)!=0?clamp(blended,0,255):(blended&255);
+}
+void localWritePixel(uint b,ivec4 src,uint z,int fp,int zp,uint colorAddr,uint depthAddr,
+                     inout uint rawColor,inout uint rawDepth,
+                     inout bool colorLoaded,inout bool depthLoaded,
+                     inout bool touchedColor,inout bool touchedDepth){
+    int test=K(b,8),fail=0;
+    bool pass=(test&1)==0||passTest(src.a,(test>>4)&255,(test>>1)&7);
+    bool writeRgb=true,writeAlpha=true,writeDepth=true;
+    if(!pass){
+        fail=(test>>12)&3;
+        if(fail==0)return;
+        if(fail==1)writeDepth=false;
+        else if(fail==2){writeRgb=false;writeAlpha=false;}
+        else{writeDepth=false;if(fp==0)writeAlpha=false;}
+    }
+    bool preserveDestinationAlpha=writeRgb&&!writeAlpha&&fp==0;
+    if(writeRgb||writeAlpha){
+        int flags=K(b,26);
+        if((flags&2)!=0){
+            if(!colorLoaded&&!touchedColor){
+                uint v=mem[colorAddr>>5];
+                rawColor=(fp==2||fp==10)?((v>>(colorAddr&31u))&65535u):v;
+                colorLoaded=true;
+            }
+            ivec4 dst=rgba(framebufferRGBA(fp,rawColor));
+            if(!((flags&4)!=0&&(src.a&128)==0))src.rgb=blendRGB(b,src,dst);
+        }
+        if(writeAlpha&&(flags&16)!=0&&fp!=1)src.a|=128;
+        uint pixel=packColor(clamp(src,0,255));
+        if(preserveDestinationAlpha){
+            uint cur=(touchedColor||colorLoaded)?rawColor:mem[colorAddr>>5];
+            pixel=(pixel&0x00ffffffu)|(cur&0xff000000u);
+        }
+        if(fp==2||fp==10)
+            pixel=((pixel>>3)&31u)|((pixel>>6)&992u)|((pixel>>9)&31744u)|((pixel>>16)&32768u);
+        rawColor=(fp==2||fp==10)?(pixel&65535u):pixel;
+        touchedColor=true;colorLoaded=true;
+    }
+    if(writeDepth&&D(b,11)==0u){
+        rawDepth=(zp==50||zp==58)?(z&65535u):(zp==49?(z&0x00ffffffu):z);
+        touchedDepth=true;depthLoaded=true;
+    }
+}
+vec2 pos(uint b,int i){return vec2(F(b,i),F(b,i+1));}
+vec3 stq(uint b,int i){return vec3(F(b,i+4),F(b,i+5),F(b,i+6));}
+void main(){
+    ivec2 origin=ivec2(int(originPacked&0xffffu),int(originPacked>>16u));
+    ivec2 xy=origin+ivec2(gl_GlobalInvocationID.xy);
+    int fp=K(start,4),zp=K(start,7);
+    uint fbBase=D(start,2),fbw=D(start,3),zBase=D(start,6);
+    uint colorAddr=addr(fp,fbBase,int(fbw),xy),depthAddr=addr(zp,zBase,int(fbw),xy);
+    uint rawColor=0,rawDepth=0;
+    bool colorLoaded=false,depthLoaded=false,touchedColor=false,touchedDepth=false;
+    uint drkListOff=0u,drkListCnt=count;
+    bool drkSequential=(tileInfo&0x80000000u)!=0u;
+    if(!drkSequential){
+        int drkTx=int(xy.x>>4)-int(tileInfo&0xFFu);
+        int drkTy=int(xy.y>>4)-int((tileInfo>>8u)&0xFFu);
+        uint drkCellsW=(tileInfo>>16u)&0xFFu;
+        uint drkEntry=(tileTableBase+uint(drkTy)*drkCellsW+uint(drkTx))*2u;
+        drkListOff=tiles[drkEntry];
+        drkListCnt=tiles[drkEntry+1u];
+        drkListCnt=min(drkListCnt,count);
+    }
+    for(uint j=0;j<drkListCnt;j++){
+        uint drkIndex=drkSequential?j:indices[drkListOff+j];
+        uint b=start+drkIndex*320u;
+        if(xy.x<K(b,0)||xy.y<K(b,1)||xy.x>K(b,30)||xy.y>K(b,31))continue;
+        vec2 a=pos(b,32),v1=pos(b,40),p=vec2(xy)+0.5;
+        vec2 t=(p-min(a,v1))/max(abs(v1-a),vec2(1));
+        vec2 uv=mix(stq(b,32).xy,stq(b,40).xy,t);
+        uint z=D(b,42);
+        int test=K(b,8),zt=(test>>17)&3;
+        if(zt==0)continue;
+        if(zt==2||zt==3){
+            if(!depthLoaded&&!touchedDepth){
+                uint dv=mem[depthAddr>>5];
+                rawDepth=(zp==50||zp==58)?((dv>>(depthAddr&31u))&65535u):
+                         (zp==49?(dv&0x00ffffffu):dv);
+                depthLoaded=true;
+            }
+            if((zt==2&&z<rawDepth)||(zt==3&&z<=rawDepth))continue;
+        }
+        int flags=K(b,26);
+        ivec4 col=rgba(D(b,43));
+        if((flags&1)!=0)col=combineTexture(col,sampleTexture(loadTexture(b),uv),K(b,28)&3,(K(b,28)&4)!=0);
+        if((flags&64)!=0){
+            int fog=clamp(int(D(b,47)),0,255);
+            ivec3 fogColor=rgba(D(b,29)).rgb;
+            col.rgb=((col.rgb*fog)>>8)+(fogColor*(255-fog)>>8);
+        }
+        localWritePixel(b,col,z,fp,zp,colorAddr,depthAddr,rawColor,rawDepth,
+                        colorLoaded,depthLoaded,touchedColor,touchedDepth);
+    }
+    if(touchedColor){
+        if(fp==2||fp==10)putHalf(colorAddr,rawColor);
+        else if(fp==1)mem[colorAddr>>5]=(mem[colorAddr>>5]&0xff000000u)|(rawColor&0x00ffffffu);
+        else mem[colorAddr>>5]=rawColor;
+    }
+    if(touchedDepth){
+        if(zp==50||zp==58)putHalf(depthAddr,rawDepth);
+        else if(zp==49)mem[depthAddr>>5]=(mem[depthAddr>>5]&0xff000000u)|(rawDepth&0x00ffffffu);
+        else mem[depthAddr>>5]=rawDepth;
+    }
 }
 )GLSL";
 }
+#undef DRK_TRIANGLE_HELPERS

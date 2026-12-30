@@ -75,7 +75,10 @@ public:
         if (!frame) return;
         finished = true;
         const auto& scanout = frame->scanout;
-        std::cerr << "[gs-replay] ticks=" << frame->startTick << ',' << frame->endTick
+        std::cerr << "[gs-replay] host latch interval ticks=" << frame->startTick << ',' << frame->endTick;
+        if (frame->endTick >= frame->startTick)
+            std::cerr << " span=" << frame->endTick - frame->startTick;
+        std::cerr
                   << " status=" << static_cast<int>(frame->status) << " scanout=" << static_cast<int>(scanout.kind)
                   << " source=" << scanout.source.fbp << " draws=" << frame->draws.size() << '\n';
         try {
@@ -96,7 +99,8 @@ public:
                 writeGsPpm(file, frame->cpuWidth, frame->cpuHeight, packed);
                 file.close();
                 if (!file) throw std::runtime_error("Could not export paired GS CPU frame");
-                std::cerr << "[gs-replay] paired CPU tick=" << frame->endTick << " size=" << frame->cpuWidth
+                std::cerr << "[gs-replay] closing host-latch CPU snapshot end tick metadata=" << frame->endTick
+                          << " (not an exact guest-frame claim) size=" << frame->cpuWidth
                           << 'x' << frame->cpuHeight << '\n';
             }
             if (frame->status != GsReplayFrame::Status::Complete) return;

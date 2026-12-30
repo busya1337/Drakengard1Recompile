@@ -168,12 +168,31 @@ void testZeroBlocksAndRgb16Refusal() {
     }
     throw std::runtime_error("unsupported RGB16 CSC manufactured success");
 }
+void testMovieFrameDiagnostics() {
+    EeIpu ipu(true);
+    check(ipu.diagnosticCurrentMovieFrameId()==0);
+    ipu.write(EeIpu::Command,0x70000001);
+    check(ipu.diagnosticCurrentMovieFrameId()==1);
+    feed(ipu,flat(81,90,240));
+    const auto rgba=drain(ipu);
+    check(rgba.size()==1024);
+    drakengard::IpuMovieStats stats;
+    check(ipu.takeMovieStats(stats) && !ipu.takeMovieStats(stats));
+    check(stats.frameId==1 && stats.command==0x70000001 && stats.pictureType==0 &&
+          stats.macroblocks==1 && stats.decodedMacroblocks==0);
+    check(stats.cscInput.samples==384 && stats.cscInput.minimum==std::array<uint8_t,3>{81,90,240} &&
+          stats.cscInput.maximum==std::array<uint8_t,3>{81,90,240});
+    uint64_t hash=14695981039346656037ull;
+    for (const auto byte:rgba) hash=(hash^byte)*1099511628211ull;
+    check(stats.rgbaFnv1a==hash && stats.nonBlackPixels==256);
+}
 }
 int main() {
     try {
         testColorGoldensAndThresholds(); testPlanarLayout();
         testCompletionBeforeFinalFifoDrain(); testBitOffsetAndReset();
         testDmaBackpressureAndMacroblockCount(); testZeroBlocksAndRgb16Refusal();
+        testMovieFrameDiagnostics();
         std::cout << "RGB32 CSC behavior passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

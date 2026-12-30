@@ -1,0 +1,103 @@
+name: Canary kit
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  kit:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730
+        with:
+          version: '6.8.3'
+          host: windows
+          arch: win64_msvc2022_64
+      - name: Configure launcher
+        run: cmake -S native/launcher -B build/launcher -DCMAKE_BUILD_TYPE=Release -DDRAKENGARD_CANARY=ON
+      - name: Build launcher
+        run: cmake --build build/launcher --config Release -j 4
+      - name: Test launcher
+        shell: bash
+        run: |
+          set +e
+          ctest --test-dir build/launcher -C Release --output-on-failure
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            for f in build/launcher/verification_test.txt build/launcher/ui_smoke_test.txt; do
+              if [ -f "$f" ]; then echo "--- $f ---"; cat "$f"; fi
+            done
+          fi
+          exit $rc
+      - name: Stage launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p prepare/canary/launcher
+          if [ -f build/launcher/bin/Release/DrakengardLauncher.exe ]; then
+            cp build/launcher/bin/Release/DrakengardLauncher.exe prepare/canary/launcher/
+          else
+            candidate="$(find build/launcher -type f -name DrakengardLauncher.exe -print -quit)"
+            test -n "$candidate"
+            cp "$candidate" prepare/canary/launcher/
+          fi
+          windeployqt --release --no-translations --qmldir native/launcher/qml --dir prepare/canary/launcher prepare/canary/launcher/DrakengardLauncher.exe
+          test -f prepare/canary/launcher/Qt6QuickControls2.dll
+          test -f prepare/canary/launcher/Qt6Quick.dll
+          test -f prepare/canary/launcher/platforms/qwindows.dll
+          for dll in d3dcompiler_47.dll opengl32sw.dll; do
+            if [ -f "$QT_ROOT_DIR/bin/$dll" ] && [ ! -f "prepare/canary/launcher/$dll" ]; then
+              cp "$QT_ROOT_DIR/bin/$dll" prepare/canary/launcher/
+            fi
+          done
+          rm -rf prepare/canary/launcher/config prepare/canary/launcher/ui_smoke_test.txt prepare/canary/launcher/verification_test.txt
+          find prepare/canary/launcher -maxdepth 1 -name '*.log' -delete
+      - name: Clone pinned PS2Recomp
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone https://github.com/ran-j/PS2Recomp.git tools/ps2recomp
+          git -C tools/ps2recomp checkout --detach eb8688b2fd191129f103a39543002c005b33409c
+      - name: Clone raylib 5.5
+        shell: bash
+        run: git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git prepare/raylib
+      - name: Build pinned PS2Recomp tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S tools/ps2recomp -B build/ps2recomp-tools -DCMAKE_BUILD_TYPE=Release \
+            -DPS2X_BUILD_TEST=OFF -DPS2X_BUILD_STUDIO=OFF -DPS2X_BUILD_ANALYZER=OFF -DPS2X_BUILD_RUNTIME=OFF
+          cmake --build build/ps2recomp-tools --config Release --target ps2_recomp -j 4
+      - name: Stage ps2_recomp
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f build/ps2recomp-tools/ps2xRecomp/ps2_recomp.exe ]; then
+            cp build/ps2recomp-tools/ps2xRecomp/ps2_recomp.exe prepare/canary/ps2_recomp.exe
+          elif [ -f build/ps2recomp-tools/ps2xRecomp/Release/ps2_recomp.exe ]; then
+            cp build/ps2recomp-tools/ps2xRecomp/Release/ps2_recomp.exe prepare/canary/ps2_recomp.exe
+          else
+            candidate="$(find build/ps2recomp-tools -type f -name ps2_recomp.exe -print -quit)"
+            test -n "$candidate"
+            cp "$candidate" prepare/canary/ps2_recomp.exe
+          fi
+      - name: Assemble Windows canary kit
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/make_release_kit.py \
+            --out dist/kit --work prepare/work --cache prepare/cache \
+            --source-root . --target windows-x64 --ps2recomp tools/ps2recomp \
+            --raylib prepare/raylib --launcher prepare/canary/launcher \
+            --recompiler prepare/canary/ps2_recomp.exe \
+            --version "canary-${GITHUB_SHA}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: canary-kit-windows-x64
+          path: dist/kit/*
+          if-no-files-found: error

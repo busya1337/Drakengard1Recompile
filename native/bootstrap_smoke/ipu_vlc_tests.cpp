@@ -135,7 +135,7 @@ void testIntraMacroblockType() {
         ipu.write(EeIpu::Control,0x01000000u); // PCT=I
         push(ipu,stream(vector.bits,0x11223344u));
         ipu.write(EeIpu::Command,0x34000000u);
-        check(ipu.read(EeIpu::Command)==vector.value,"I-MBT modes result differs");
+        check(ipu.read(EeIpu::Command)==((uint32_t(vector.bits.size())<<16)|vector.value),"I-MBT modes/length result differs");
         check((ipu.read(EeIpu::Position)&0x7f)==vector.bits.size(),"I-MBT consumed bits differ");
         check(ipu.read(EeIpu::Top)==0x11223344u,"I-MBT TOP differs");
     }
@@ -156,7 +156,7 @@ void testPredictiveMacroblockType() {
         ipu.write(EeIpu::Control,0x02620000u);
         push(ipu,stream(vector.bits,0x91abcdefu));
         ipu.write(EeIpu::Command,0x34000000u);
-        check(ipu.read(EeIpu::Command)==vector.value,"P-MBT modes mismatch");
+        check(ipu.read(EeIpu::Command)==((uint32_t(vector.bits.size())<<16)|vector.value),"P-MBT modes/length mismatch");
         check((ipu.read(EeIpu::Position)&0x7fu)==vector.bits.size(),"P-MBT consumed extra motion bits");
         check(ipu.read(EeIpu::Top)==0x91abcdefu,"P-MBT TOP mismatch");
         check(!(ipu.read(EeIpu::Control)&0x80004000u),"P-MBT BUSY/ECD remained set");
@@ -178,14 +178,14 @@ void testPredictiveMacroblockType() {
     check(partial.read(EeIpu::Command+4)==0x80000000u,"P-MBT failed to wait for input");
     Quadword first{}; first[12]=0x20; // two FB bits, then 001 at BP=96
     push(partial,first);
-    check(partial.read(EeIpu::Command)==0x88,"P-MBT starved DATA mismatch");
+    check(partial.read(EeIpu::Command)==0x30088,"P-MBT starved DATA/length mismatch");
     check((partial.read(EeIpu::Position)&0x7fu)==99,"P-MBT repeated FB/code on starvation");
     check(partial.read(EeIpu::Command+4)==0x80000000u && !partial.takeInterrupt(),
           "P-MBT completed before TOP refill");
     Quadword second{}; second[0]=0x80;
     push(partial,second);
     check(partial.read(EeIpu::Top)==4u,"P-MBT partial TOP mismatch");
-    check(partial.read(EeIpu::Command)==0x88 && (partial.read(EeIpu::Position)&0x7fu)==99,
+    check(partial.read(EeIpu::Command)==0x30088 && (partial.read(EeIpu::Position)&0x7fu)==99,
           "P-MBT decoded twice after TOP refill");
     check(partial.read(EeIpu::Command+4)==0 && partial.takeInterrupt(),
           "P-MBT failed to complete on TOP refill");

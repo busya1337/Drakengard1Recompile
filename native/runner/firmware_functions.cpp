@@ -1,7 +1,9 @@
 #include "firmware_functions.h"
+#include "../iop_probe/trace_sampling.h"
 #include "sparse_dispatch.h"
 #include "iop_bridge.h"
 #include "verify_input.h"
+#include "reference_trace.h"
 #if __has_include("../../work/fingerprints.h")
 #include "../../work/fingerprints.h"
 #else
@@ -40,6 +42,7 @@ void verifyFirmwareInstructions(const uint8_t* ram, uint32_t address) {
             throw std::runtime_error("Firmware instruction bytes changed");
 }
 void runFirmwareInitialization(PS2Runtime& runtime, const char* path) {
+    drakengard::trace::emit(drakengard::trace::Kind::FirmwareInitEnter, 0x80006240u);
     if (!verifyFileSha256(path, LocalBiosSha256))
         throw std::runtime_error("EE firmware requires the exact reviewed BIOS SHA-256");
     std::ifstream input(path, std::ios::binary);
@@ -47,6 +50,7 @@ void runFirmwareInitialization(PS2Runtime& runtime, const char* path) {
     auto* ram = runtime.memory().getRDRAM();
     input.read(reinterpret_cast<char*>(ram), FirmwareSize);
     if (!input || input.gcount() != FirmwareSize) throw std::runtime_error("EE firmware read failed");
+    drakengard::trace::noteEeRangeWrite(0, FirmwareSize);
     verifyFirmwareInstructions(ram, 0x80006240);
     const auto initialControl = runtime.memory().read32(0x1000e000u);
     if (initialControl != 0 && initialControl != FirmwareInitialDmaControl)
@@ -80,6 +84,7 @@ void runFirmwareInitialization(PS2Runtime& runtime, const char* path) {
     }
     std::cerr << "[ee-firmware-init] actual guest return; not a complete boot/menu acceptance\n";
     drakengard::finishFirmwareExperiment();
+    drakengard::trace::emit(drakengard::trace::Kind::FirmwareInitReturn, calls, context.pc);
 }
 bool invokeFirmwareSifSyscall(uint8_t* ram, R5900Context* ctx, PS2Runtime* runtime, uint32_t number) {
     if (!drakengard::strictIopActive()) return false;
@@ -89,17 +94,23 @@ bool invokeFirmwareSifSyscall(uint8_t* ram, R5900Context* ctx, PS2Runtime* runti
         throw drakengard::StrictDeviceError("Unsupported strict firmware SIF syscall context");
     // Verified BIOS table base 0x80014e80; adjacent slots are independently
     // checked against the source ROM during preparation. No guessed aliases.
+    const uint32_t callerPc = ctx->pc;
+    drakengard::trace::emit(drakengard::trace::Kind::EeSifSyscallEnter, number,
+        getRegU32(ctx, 4), getRegU32(ctx, 5), callerPc, callerPc);
     const uint32_t address = number == 0x6b ? 0x80006380 : number == 0x78 ? 0x80006348 :
         number == 0x77 ? 0x800067a0 : 0x80006958;
     uint32_t actual;
     std::memcpy(&actual, ram + 0x14e80 + number * 4, sizeof(actual));
+    drakengard::trace::noteEeRead(0x80014e80u + number * 4, 4, callerPc);
     if (actual != address) throw drakengard::StrictDeviceError("Firmware SIF syscall table changed");
     R5900Context call = *ctx;
     call.pc = address;
     // Component-call harness, not a complete EE syscall exception/stack model.
     call.r[29] = _mm_set_epi64x(0, 0x8007f000u);
     call.r[31] = _mm_set_epi64x(0, 0xfffffffcu);
-    std::cerr << "[firmware-sif-syscall] number=0x" << std::hex << number
+    static std::atomic<uint64_t> syscallTraces{};
+    const bool logCall = traceSample(syscallTraces, fullDmaTrace());
+    if (logCall) std::cerr << "[firmware-sif-syscall] number=0x" << std::hex << number
               << " entry=0x" << address << " a0=0x" << getRegU32(ctx, 4)
               << " a1=0x" << getRegU32(ctx, 5) << std::dec << '\n';
     for (unsigned calls = 0; call.pc != 0xfffffffcu; ++calls) {
@@ -112,8 +123,10 @@ bool invokeFirmwareSifSyscall(uint8_t* ram, R5900Context* ctx, PS2Runtime* runti
     }
     // Stop/SetDChain are void; DMA ID/status calls take the original guest return.
     if (number == 0x76 || number == 0x77) ctx->r[2] = call.r[2];
-    std::cerr << "[firmware-sif-return] number=0x" << std::hex << number
+    if (logCall) std::cerr << "[firmware-sif-return] number=0x" << std::hex << number
               << " value=0x" << getRegU32(ctx, 2) << std::dec << '\n';
+    drakengard::trace::emit(drakengard::trace::Kind::EeSifSyscallReturn, number,
+        getRegU32(&call, 2), getRegU32(ctx, 2), address, callerPc);
     drakengard::advanceFirmwareIop();
     return true;
 }

@@ -463,6 +463,80 @@ void cpuBackedAuxiliaryZ24() {
     throw std::runtime_error("Unowned auxiliary Z24 was admitted to the GL rasterizer");
 }
 
+void hostIntervals() {
+    int backend{}, foreign{};
+    std::vector<uint8_t> vram(GSMem::MEMORY_SIZE, 0x5a);
+    Capture capture;
+    require(capture.arm(2 * sizeof(Snapshot) + sizeof(Frame::ColorUpload) + 4), "Cannot arm host capture");
+    require(!capture.boundary(&backend, 5180, vram, true), "First host latch closed an interval");
+    draw(capture, &backend, 11, vram);
+    GSTransferCommand upload{};
+    upload.bitbltbuf.dpsm = GS_PSM_CT32;
+    upload.trxreg = {1, 1};
+    const std::array<uint8_t, 4> pixels{1, 2, 3, 4};
+    capture.imageUpload(&backend, upload, 0, pixels);
+    draw(capture, &backend, 22, vram);
+    require(!capture.boundary(&backend, 5180, vram, true) &&
+            !capture.boundary(&foreign, 5184, vram, true), "Duplicate or foreign host latch closed interval");
+    auto frame = capture.boundary(&backend, 5184, vram, true);
+    require(frame && frame->status == Frame::Status::Complete && frame->startTick == 5180 &&
+            frame->endTick == 5184 && std::ranges::equal(frame->initialVramBytes(), vram) &&
+            frame->draws.size() == 2 && frame->draws[0].batch.vertices[0].r == 11 &&
+            frame->draws[1].batch.vertices[0].r == 22 && frame->colorUploads.size() == 1 &&
+            frame->colorUploads[0].beforeDraw == 1 &&
+            std::ranges::equal(frame->colorUploads[0].pixels, pixels) && frame->pairCpuPixels,
+            "Host interval lost its seed, commands, order or pairing flag");
+    std::ostringstream archive(std::ios::binary);
+    drakengard::writeGsReplayArchive(archive, *frame);
+    const auto data = archive.str();
+    uint64_t start{}, end{};
+    std::memcpy(&start, data.data() + sizeof(drakengard::gsReplayArchiveHeader), sizeof(start));
+    std::memcpy(&end, data.data() + sizeof(drakengard::gsReplayArchiveHeader) + sizeof(start), sizeof(end));
+    require(start == 5180 && end == 5184, "Archive lost host interval bounds");
+    frame->cpuPixels = {9, 8, 7, 6};
+    frame->cpuWidth = frame->cpuHeight = frame->cpuStride = 1;
+    capture.publish(std::move(*frame));
+    auto paired = capture.take();
+    require(paired && paired->cpuPixels == std::vector<uint8_t>({9, 8, 7, 6}) &&
+            paired->cpuWidth == 1 && paired->cpuHeight == 1 && paired->cpuStride == 1 &&
+            !capture.take() && !capture.active(), "Published host pixels were not retained exactly once");
+
+    for (bool rolling : {false, true}) {
+        Capture invalid;
+        require(invalid.arm(sizeof(Snapshot), rolling), "Cannot arm invalid host interval test");
+        invalid.boundary(&backend, 20, vram, true);
+        draw(invalid, &backend, 1, vram);
+        auto result = invalid.boundary(&backend, rolling ? 24 : 19, vram, true);
+        require(result && result->status == Frame::Status::Discontinuous && result->draws.empty(),
+                "Backward host interval or rolling gap was accepted");
+    }
+    Capture overBudget;
+    require(overBudget.arm(sizeof(Snapshot)), "Cannot arm host budget test");
+    overBudget.boundary(&backend, 20, vram, true);
+    draw(overBudget, &backend, 1, vram);
+    draw(overBudget, &backend, 2, vram);
+    auto rejected = overBudget.boundary(&backend, 24, vram, true);
+    require(rejected && rejected->status == Frame::Status::BudgetExceeded && rejected->draws.empty(),
+            "Host gap bypassed budget rejection");
+    Capture unsupported;
+    require(unsupported.arm(sizeof(Snapshot)), "Cannot arm host write test");
+    unsupported.boundary(&backend, 20, vram, true);
+    draw(unsupported, &backend, 1, vram);
+    unsupported.vramWrite(&backend);
+    rejected = unsupported.boundary(&backend, 24, vram, true);
+    require(rejected && rejected->status == Frame::Status::VramWrite && rejected->draws.empty(),
+            "Host gap bypassed unsupported write rejection");
+    Capture producer;
+    require(producer.armVBlank(sizeof(Snapshot)), "Cannot arm backward producer test");
+    producer.closeVBlank(&backend, request(20, 0), vram, true);
+    draw(producer, &backend, 1, vram);
+    producer.closeVBlank(&backend, request(19, 0), vram, true);
+    auto backwards = producer.takeVBlank(&backend);
+    require(backwards && backwards->frame.status == Frame::Status::Discontinuous &&
+            backwards->frame.startTick == 20 && backwards->frame.endTick == 19,
+            "Backward producer interval was accepted");
+}
+
 void producerFailures() {
     int backend = 0;
     std::vector<uint8_t> vram(GSMem::MEMORY_SIZE);
@@ -559,6 +633,7 @@ int main() {
         leadingWritesAndEmptyIntervals();
         cpuBackedAuxiliaryZ24();
         producerFailures();
+        hostIntervals();
         scaleIndependentClip();
         separatedAntialiasedLine();
         compactIndexedSnapshots();

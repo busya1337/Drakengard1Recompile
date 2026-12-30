@@ -2,6 +2,8 @@
 
 #include "ps2_runtime.h"
 #include "ee_write_watch.h"
+#include "ee_spawn_diagnostic.h"
+#include "ee_spawn_groups.h"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -17,11 +19,18 @@ inline bool eeDiagnosticInvalidPc(uint32_t pc) { return pc!=0 && (pc<0x100u || (
 // Observed post-New-Game consumer and its list producer; observation only.
 // The runner verifies the Europe ELF before any guest dispatch.
 inline void diagnoseEeListEntry(uint32_t entry,uint8_t* rdram,const R5900Context& context) {
+    if (entry==0x149bd8u || entry==0x149d58u || entry==0x14b3f0u ||
+        entry==0x12b15cu || entry==0x142950u || entry==0x173904u)
+        diagnoseEeLocation(rdram,entry,getRegU32(&context,31),getRegU32(&context,4),
+            getRegU32(&context,5),getRegU32(&context,5),getRegU32(&context,6),
+            getRegU32(&context,7),getRegU32(&context,18));
     if (entry!=0x137d30u && entry!=0x13764cu) return;
     static std::array<uint64_t,2> counts{};
     static unsigned emptyReports{};
     const bool consumer=entry==0x13764cu;
     const auto number=++counts[consumer];
+    if (!consumer && diagnoseEeSpawn(rdram,getRegU32(&context,5),getRegU32(&context,6),getRegU32(&context,7),number))
+        logEeSpawnGroups(rdram,PS2_RAM_SIZE,number);
     const bool empty=consumer && !getRegU32(&context,5);
     if (number>8 && (number&(number-1)) && !(empty && emptyReports++<16)) return;
     std::cerr << "[ee-list-entry] entry=0x" << std::hex << entry;

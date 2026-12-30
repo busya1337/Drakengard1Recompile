@@ -1,12 +1,19 @@
 # Inject original host glue and locally generated guest code without changing upstream.
+option(DRAKENGARD_ENABLE_EE_TRACE_PROBES
+    "Inject opt-in EE actor and body trace probes (requires the verified local PAL inputs)" OFF)
+
 function(drakengard_configure_runner)
     if(NOT TARGET ps2EntryRunner OR NOT TARGET ps2_runtime)
         message(FATAL_ERROR "Enable pinned PS2Recomp runtime targets first")
     endif()
     get_filename_component(REPO_ROOT "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../.." ABSOLUTE)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${REPO_ROOT}/config/Drakengard.ini")
+    file(READ "${REPO_ROOT}/config/Drakengard.ini" DRAKENGARD_DEFAULT_CONFIG)
+    configure_file("${REPO_ROOT}/native/config/DefaultConfigText.h.in"
+        "${CMAKE_BINARY_DIR}/DrakengardDefaultConfig.h" @ONLY)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        "${REPO_ROOT}/work/fingerprints.json"
+        "${REPO_ROOT}/config/profile.json"
         "${REPO_ROOT}/scripts/local_fingerprints.py")
     execute_process(COMMAND "${Python3_EXECUTABLE}"
         "${REPO_ROOT}/scripts/local_fingerprints.py" header RESULT_VARIABLE fingerprint_result)
@@ -24,12 +31,26 @@ function(drakengard_configure_runner)
         "${REPO_ROOT}/native/runner/verify_input.cpp")
     set_property(TARGET ps2EntryRunner PROPERTY SOURCES "${runner_sources}")
     include("${REPO_ROOT}/native/runner/cmake/signed_branches.cmake")
+    include("${REPO_ROOT}/native/runner/cmake/mmi_isa.cmake")
     include("${REPO_ROOT}/native/runner/cmake/vu0_registers.cmake")
     file(GLOB guest_sources CONFIGURE_DEPENDS "${GENERATED_DIR}/*.cpp")
     drakengard_prepare_vu0_registers(guest_sources "${GENERATED_DIR}" "${CMAKE_BINARY_DIR}/guest_vu0")
-    include("${REPO_ROOT}/native/runner/cmake/player_probe.cmake")
-    # Optional trace probes require the upstream Ghidra boundaries.
-    include("${REPO_ROOT}/native/runner/cmake/body_probe.cmake")
+    drakengard_prepare_mmi_isa(guest_sources "${CMAKE_BINARY_DIR}/guest_mmi" 8 3 6 1 12)
+    if(DRAKENGARD_ENABLE_EE_TRACE_PROBES)
+        include("${REPO_ROOT}/native/runner/cmake/player_probe.cmake")
+        drakengard_prepare_player_probe(guest_sources)
+    endif()
+    include("${REPO_ROOT}/native/runner/cmake/test_menu.cmake")
+    drakengard_prepare_test_menu(guest_sources "${REPO_ROOT}")
+    include("${REPO_ROOT}/native/runner/cmake/direct_input.cmake")
+    drakengard_prepare_direct_input(guest_sources)
+    include("${REPO_ROOT}/native/runner/cmake/mouse_camera.cmake")
+    drakengard_prepare_mouse_camera(guest_sources)
+    if(DRAKENGARD_ENABLE_EE_TRACE_PROBES)
+        # Optional trace probes require the upstream Ghidra boundaries.
+        include("${REPO_ROOT}/native/runner/cmake/body_probe.cmake")
+        drakengard_prepare_body_probe(guest_sources)
+    endif()
 
     drakengard_correct_signed_branches(guest_sources "${CMAKE_BINARY_DIR}/guest_branches")
     if(MSVC)
@@ -46,8 +67,18 @@ function(drakengard_configure_runner)
     endif()
     target_sources(ps2EntryRunner PRIVATE
         "${REPO_ROOT}/native/runner/main.cpp"
+        "${REPO_ROOT}/native/runner/sampling_profiler.cpp"
         "${REPO_ROOT}/native/runner/host_pad_input.cpp"
+        "${REPO_ROOT}/native/config/IniFile.cpp"
+        "${REPO_ROOT}/native/config/DrakengardConfig.cpp"
+        "${REPO_ROOT}/native/config/ConfigManager.cpp"
+        "${REPO_ROOT}/native/config/ActionBindings.cpp"
+        "${REPO_ROOT}/native/controls/ControlSettings.cpp"
+        "${REPO_ROOT}/native/controls/ControlMapper.cpp"
         "${REPO_ROOT}/native/runner/host_audio_output.cpp"
+        "${REPO_ROOT}/native/runner/test_menu.cpp"
+        "${REPO_ROOT}/native/runner/direct_input.cpp"
+        "${REPO_ROOT}/native/runner/game_input.cpp"
         "${REPO_ROOT}/native/runner/pad_control_file.cpp"
         "${REPO_ROOT}/native/runner/host_arrow_input.cpp" ${guest_sources})
     # Keep raylib declarations out of the WinAPI input/control unity units.
@@ -55,11 +86,14 @@ function(drakengard_configure_runner)
         "${REPO_ROOT}/native/runner/host_audio_output.cpp"
         "${REPO_ROOT}/native/runner/host_arrow_input.cpp"
         "${REPO_ROOT}/native/runner/pad_control_file.cpp"
+        "${REPO_ROOT}/native/runner/test_menu.cpp"
+        "${REPO_ROOT}/native/runner/direct_input.cpp"
+        "${REPO_ROOT}/native/runner/sampling_profiler.cpp"
+        "${REPO_ROOT}/native/runner/game_input.cpp"
         TARGET_DIRECTORY ps2EntryRunner PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${REPO_ROOT}/scripts/prepare_kernel.py"
-        "${REPO_ROOT}/scripts/prepare_firmware.py"
         "${REPO_ROOT}/scripts/reference_state.py")
     set(kernel_units "${CMAKE_BINARY_DIR}/kernel_translation_ru")
     execute_process(COMMAND "${Python3_EXECUTABLE}" "${REPO_ROOT}/scripts/prepare_kernel.py"
@@ -68,6 +102,7 @@ function(drakengard_configure_runner)
         message(FATAL_ERROR "Prepare verified kernel image and lift first")
     endif()
     file(GLOB kernel_sources CONFIGURE_DEPENDS "${kernel_units}/*.cpp")
+    drakengard_prepare_mmi_isa(kernel_sources "${CMAKE_BINARY_DIR}/kernel_mmi" 0 0 0 0 0)
     drakengard_correct_signed_branches(kernel_sources "${CMAKE_BINARY_DIR}/kernel_branches")
     target_sources(ps2EntryRunner PRIVATE ${kernel_sources}
         "${REPO_ROOT}/native/runner/kernel_functions.cpp"
@@ -76,42 +111,27 @@ function(drakengard_configure_runner)
         "${REPO_ROOT}/native/runner/iso_media.cpp"
         "${REPO_ROOT}/native/runner/cdvd_rpc.cpp"
         "${REPO_ROOT}/native/runner/sif_transport.cpp")
-    set(IOP_ROOT "${CMAKE_SOURCE_DIR}/ps2xIOP")
-    include("${REPO_ROOT}/native/iop_probe/primitives.cmake")
-    drakengard_add_iop_primitives(drakengard_strict_iop)
-    # Separate namespace prevents strict CPU/cache semantics from replacing the
-    # upstream pre-reset HLE subsystem through duplicate linker symbols.
-    target_compile_definitions(drakengard_strict_iop PRIVATE ps2x=drakengard_strict_iop)
-    add_library(drakengard_iop_engine STATIC "${REPO_ROOT}/native/runner/iop_boot.cpp")
-    target_compile_definitions(drakengard_iop_engine PRIVATE ps2x=drakengard_strict_iop)
-    target_include_directories(drakengard_iop_engine PRIVATE "${REPO_ROOT}/native/iop_probe")
-    target_link_libraries(drakengard_iop_engine PRIVATE drakengard_strict_iop)
     target_sources(ps2EntryRunner PRIVATE "${REPO_ROOT}/native/runner/iop_bridge.cpp")
-    target_link_libraries(ps2EntryRunner PRIVATE drakengard_iop_engine)
-    set(firmware_host "${REPO_ROOT}/native/runner/firmware_functions.cpp")
-    target_sources(ps2EntryRunner PRIVATE "${firmware_host}")
-    if(EXISTS "${REPO_ROOT}/generated/firmware-005/register_functions.cpp")
-        set(firmware_units "${CMAKE_BINARY_DIR}/firmware_translation")
-        execute_process(COMMAND "${Python3_EXECUTABLE}" "${REPO_ROOT}/scripts/prepare_firmware.py"
-            --input-complete "${firmware_units}" RESULT_VARIABLE firmware_result)
-        if(NOT firmware_result EQUAL 0)
-            message(FATAL_ERROR "Verified firmware preparation failed")
-        endif()
-        file(GLOB firmware_sources CONFIGURE_DEPENDS "${firmware_units}/*.cpp")
-        drakengard_correct_signed_branches(firmware_sources "${CMAKE_BINARY_DIR}/firmware_branches")
-        target_sources(ps2EntryRunner PRIVATE ${firmware_sources})
-        set_source_files_properties(${firmware_sources} "${firmware_host}"
-            TARGET_DIRECTORY ps2EntryRunner PROPERTIES INCLUDE_DIRECTORIES "${firmware_units}")
-        set_source_files_properties("${firmware_host}" TARGET_DIRECTORY ps2EntryRunner PROPERTIES
-            COMPILE_DEFINITIONS DRAKENGARD_HAVE_FIRMWARE SKIP_UNITY_BUILD_INCLUSION ON)
-    endif()
+    include("${REPO_ROOT}/native/runner/cmake/iop_subsystem.cmake")
+    drakengard_configure_hle_iop_subsystem("${REPO_ROOT}")
+    include("${REPO_ROOT}/native/runner/cmake/trace_hooks.cmake")
+    drakengard_enable_reference_trace("${REPO_ROOT}")
     set_source_files_properties("${REPO_ROOT}/native/runner/sif_transport.cpp"
         TARGET_DIRECTORY ps2EntryRunner PROPERTIES
         INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib")
     target_include_directories(ps2EntryRunner PRIVATE "${kernel_units}")
     target_include_directories(ps2EntryRunner PRIVATE "${GENERATED_DIR}")
+    target_include_directories(ps2EntryRunner PRIVATE "${REPO_ROOT}/native/controls")
+    target_include_directories(ps2EntryRunner PRIVATE "${REPO_ROOT}/native/runner")
+    target_include_directories(ps2EntryRunner PRIVATE "${REPO_ROOT}/native/config" "${CMAKE_BINARY_DIR}")
+    target_compile_features(ps2EntryRunner PRIVATE cxx_std_20)
     set_target_properties(ps2EntryRunner PROPERTIES
         UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 16 INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF)
+    if(NOT WIN32)
+        # Clang ThinLTO archives need a matching LTO linker; the runner itself is
+        # not linked with LTO, so keep the Linux runtime archive regular objects.
+        set_property(TARGET ps2_runtime PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF)
+    endif()
     if(MSVC)
         get_target_property(runner_link_options ps2EntryRunner LINK_OPTIONS)
         list(FILTER runner_link_options EXCLUDE REGEX "^/FORCE(:.*)?$")
@@ -122,6 +142,12 @@ function(drakengard_configure_runner)
     endif()
     if(WIN32)
         target_link_libraries(ps2EntryRunner PRIVATE bcrypt)
+    else()
+        find_package(OpenSSL 3 REQUIRED)
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(DRAKENGARD_GL REQUIRED IMPORTED_TARGET gl x11)
+        target_link_libraries(ps2_runtime PUBLIC PkgConfig::DRAKENGARD_GL)
+        target_link_libraries(ps2EntryRunner PRIVATE OpenSSL::Crypto PkgConfig::DRAKENGARD_GL ${CMAKE_DL_LIBS})
     endif()
 
     # Reviewed upstream adaptations, grouped by the runtime contract they change.
@@ -132,36 +158,52 @@ function(drakengard_configure_runner)
     include("${REPO_ROOT}/native/runner/cmake/scheduler.cmake")
     include("${REPO_ROOT}/native/runner/cmake/graphics.cmake")
     include("${REPO_ROOT}/native/runner/cmake/vu_micro.cmake")
+    include("${REPO_ROOT}/native/runner/cmake/vu_upper.cmake")
+    include("${REPO_ROOT}/native/runner/cmake/vu_lower.cmake")
     set(vu_core "${CMAKE_BINARY_DIR}/private_vf0_VuCore.cpp")
     set(vu_upper "${CMAKE_BINARY_DIR}/private_VuUpper.cpp")
+    set(vu_lower "${CMAKE_BINARY_DIR}/private_VuLower.cpp")
     set(vu_headers "${CMAKE_BINARY_DIR}/private_headers")
     set(vu_header "${vu_headers}/runtime/ps2_vu1.h")
     drakengard_prepare_micro_vf0("${CMAKE_SOURCE_DIR}" "${vu_core}" "${vu_headers}")
     drakengard_prepare_vu_upper("${CMAKE_SOURCE_DIR}" "${vu_upper}")
-    # PS2Runtime embeds the VU instances. Load the same declaration even
-    # when upstream headers include their neighboring original by quoted path.
-    if(MSVC)
-        target_compile_options(ps2_runtime PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:/FI${vu_header}>")
-    else()
-        target_compile_options(ps2_runtime PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include \"${vu_header}\">")
-    endif()
-    get_target_property(vu_runner_pch ps2EntryRunner PRECOMPILE_HEADERS)
-    if(vu_runner_pch)
-        list(PREPEND vu_runner_pch "${vu_header}")
-        set_property(TARGET ps2EntryRunner PROPERTY PRECOMPILE_HEADERS "${vu_runner_pch}")
+    drakengard_prepare_vu_lower("${CMAKE_SOURCE_DIR}" "${vu_lower}")
+    # PS2Runtime embeds the VU instances and GS frontend. Load the same
+    # declarations even when upstream headers include their neighboring
+    # originals by quoted path.
+    set(embedded_headers "${vu_header}" "${gs_frontend_header}")
+    foreach(embedded_header IN LISTS embedded_headers)
+        if(MSVC)
+            target_compile_options(ps2_runtime PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:/FI${embedded_header}>")
+        else()
+            target_compile_options(ps2_runtime PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include \"${embedded_header}\">")
+        endif()
+    endforeach()
+    get_target_property(embedded_runner_pch ps2EntryRunner PRECOMPILE_HEADERS)
+    if(embedded_runner_pch)
+        list(PREPEND embedded_runner_pch ${embedded_headers})
+        set_property(TARGET ps2EntryRunner PROPERTY PRECOMPILE_HEADERS "${embedded_runner_pch}")
     endif()
     get_target_property(vu_sources ps2_runtime SOURCES)
-    list(FILTER vu_sources EXCLUDE REGEX "/ps2_vu1_(core|upper)[.]cpp$")
+    list(FILTER vu_sources EXCLUDE REGEX "/ps2_vu1_(core|upper|lower)[.]cpp$")
     set_property(TARGET ps2_runtime PROPERTY SOURCES "${vu_sources}")
-    target_sources(ps2_runtime PRIVATE "${vu_core}" "${vu_upper}")
-    set_source_files_properties("${vu_core}" "${vu_upper}" TARGET_DIRECTORY ps2_runtime PROPERTIES
+    target_sources(ps2_runtime PRIVATE "${vu_core}" "${vu_upper}" "${vu_lower}")
+    set_source_files_properties("${vu_core}" "${vu_upper}" "${vu_lower}" TARGET_DIRECTORY ps2_runtime PROPERTIES
         INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/vu")
     include("${REPO_ROOT}/native/runner/cmake/write_watch.cmake")
     if(MINGW AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        target_compile_options(drakengard_iop_engine PRIVATE "$<$<CONFIG:Release>:-O3>")
-        foreach(hot IN ITEMS private_scanout_GsCpuBackend.cpp private_sampled_GsFrontend.cpp
-                             private_extended_Runtime.cpp private_traced_Memory.cpp)
-            set_property(SOURCE "${CMAKE_BINARY_DIR}/${hot}" TARGET_DIRECTORY ps2_runtime
+        foreach(hot IN ITEMS
+                "${CMAKE_BINARY_DIR}/private_scanout_GsCpuBackend.cpp"
+                "${CMAKE_BINARY_DIR}/private_sampled_GsFrontend.cpp"
+                "${CMAKE_BINARY_DIR}/private_extended_Runtime.cpp"
+                "${CMAKE_BINARY_DIR}/private_traced_Memory.cpp"
+                "${CMAKE_BINARY_DIR}/private_vf0_VuCore.cpp"
+                "${CMAKE_BINARY_DIR}/private_VuUpper.cpp"
+                "${vu_lower}"
+                "${CMAKE_BINARY_DIR}/private_observed_Vif1.cpp"
+                "${CMAKE_BINARY_DIR}/private_cooperative_Scheduler.cpp"
+                "${CMAKE_BINARY_DIR}/private_observed_GifArbiter.cpp")
+            set_property(SOURCE "${hot}" TARGET_DIRECTORY ps2_runtime
                          APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-O3>")
         endforeach()
     endif()

@@ -3,6 +3,8 @@
 struct AudioStream {void* buffer;unsigned sampleRate,sampleSize,channels;};
 using AudioCallback=void(*)(void*,unsigned);
 bool IsAudioDeviceReady();
+void InitAudioDevice();
+void SetAudioStreamVolume(AudioStream,float);
 AudioStream LoadAudioStream(unsigned,unsigned,unsigned);
 bool IsAudioStreamValid(AudioStream);
 void UnloadAudioStream(AudioStream);

@@ -22,6 +22,8 @@ struct EeProgressDiagnostic {
                 std::cerr << "[ee-ram-diagnostic] cycle=" << cycle << " path=" << path << '\n';
             }
         }
+        static const bool verbose=std::getenv("DRAKENGARD_VERBOSE_LOG")!=nullptr;
+        if (!verbose) return; // giant per-interval line; only with DRAKENGARD_VERBOSE_LOG
         std::cerr << "[ee-graphics-progress] cycle=" << cycle << " csr=0x" << std::hex
                   << runtime.memory().gs().csr.load() << " imr=0x" << runtime.memory().gs().imr;
         const auto& display=runtime.memory().gs();

@@ -1,10 +1,12 @@
 #pragma once
 #include <array>
+#include <cstdlib>
 #include <cstdint>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include "ipu_diagnostic.h"
 #include "ipu_vlc.h"
 #include "ipu_bdec.h"
 #include "ipu_csc.h"
@@ -27,13 +29,41 @@ class EeIpu {
     std::array<uint8_t,384> cscInput{};
     unsigned cscRemaining{};
     bool cscConverted{};
+    bool bdecRecorded{};
     std::array<int16_t,64> coefficients{};
     std::array<int,3> predictors{};
+    struct TraceEvent { char kind{}; unsigned position{}; uint32_t command{},bits{},value{},detail{}; };
+    bool traceEnabled{eeIpuTraceEnabled()};
+    std::array<TraceEvent,16> trace{};
+    unsigned traceHead{},traceCount{};
+    uint64_t nextMovieFrame{};
+    IpuYuvSummary decodedSinceCsc{};
+    uint32_t decodedMacroblocks{},decodedPictureTypes{};
+    IpuMovieStats movieStats{},completedMovieStats{};
+    bool movieStatsPending{};
     enum class BlockStage { Pattern, Dc, Ac, Output, Drain, Check, Prefix, Top };
     BlockStage blockStage{BlockStage::Dc};
     bool startCode{};
     unsigned codedPattern{};
     bool dataCommand() const { return (command>>28)==3 || (command>>28)==4; }
+    void traceEvent(char kind,uint32_t bits,unsigned value,unsigned detail=0) {
+        if (!traceEnabled) return;
+        trace[traceHead]={kind,bitPosition,command,bits,value,detail};
+        traceHead=(traceHead+1)%trace.size();
+        traceCount=std::min<unsigned>(traceCount+1,trace.size());
+    }
+    std::string traceText() const {
+        std::string text=" trace=";
+        const unsigned first=(traceHead+trace.size()-traceCount)%trace.size();
+        for (unsigned i=0;i<traceCount;++i) {
+            const auto& e=trace[(first+i)%trace.size()];
+            text+=e.kind;
+            text+="@"+std::to_string(e.position)+":cmd="+std::to_string(e.command)+
+                ",bits="+std::to_string(e.bits)+",value="+std::to_string(e.value)+
+                ",detail="+std::to_string(e.detail)+";";
+        }
+        return text;
+    }
     bool pull() {
         if (!fifoCount || buffered==2) return false;
         window[(windowHead+buffered)&1u]=fifo[fifoHead];
@@ -71,6 +101,26 @@ class EeIpu {
         }
     }
     void complete() { busy=false; interrupt=true; }
+    static void summarizeYuv(IpuYuvSummary& summary,std::span<const uint8_t> yuv) {
+        const std::array<unsigned,3> starts{0,256,320},lengths{256,64,64};
+        for (unsigned plane=0;plane<3;++plane)
+            for (unsigned i=starts[plane];i<starts[plane]+lengths[plane];++i) {
+                const auto sample=yuv[i];
+                summary.fnv1a=(summary.fnv1a^sample)*1099511628211ull;
+                summary.minimum[plane]=std::min(summary.minimum[plane],sample);
+                summary.maximum[plane]=std::max(summary.maximum[plane],sample);
+                ++summary.samples;
+            }
+    }
+    void recordBdecMacroblock() {
+        if (!traceEnabled || bdecRecorded) return;
+        std::array<uint8_t,384> yuv{};
+        for (unsigned i=0;i<yuv.size();++i) yuv[i]=macroblock[i*2];
+        summarizeYuv(decodedSinceCsc,yuv);
+        ++decodedMacroblocks;
+        decodedPictureTypes|=1u<<((configuration>>24)&7u);
+        bdecRecorded=true;
+    }
     void processBlock() {
         while (true) {
             uint32_t bits{};
@@ -79,6 +129,7 @@ class EeIpu {
                 if(!peekWord(bits)) return;
                 const auto cbp=ipuBlockPattern(bits);
                 if(!cbp.length) throw std::runtime_error("Invalid BDEC coded block pattern");
+                traceEvent('P',bits,cbp.value,cbp.length);
                 advance(cbp.length);
                 codedPattern=cbp.value;
                 blockStage=BlockStage::Dc;
@@ -93,6 +144,7 @@ class EeIpu {
                 if (!peekWord(bits)) return;
                 const auto dc=decodeIpuDcSize(bits,blockNumber>=4);
                 if (!dc.length) throw std::runtime_error("Malformed BDEC DC prefix");
+                traceEvent('D',bits,dc.value,dc.length);
                 unsigned size=dc.value;
                 const unsigned raw=size?((bits<<(dc.length))>>(32-size)):0;
                 const int difference=size && !(raw&(1u<<(size-1)))?int(raw)-int((1u<<size)-1):int(raw);
@@ -108,9 +160,13 @@ class EeIpu {
             if (blockStage==BlockStage::Ac) {
                 if (!peekWord(bits)) return;
                 const auto ac=intra ? decodeIpuIntraAc(bits) : ipuResidualCode(bits,coefficientIndex==64);
+                // Unlike PCSX2, invalid AC prefixes and in-range escape levels 0/-2048 are rejected.
                 if (!ac.length) throw std::runtime_error("Malformed BDEC AC prefix");
-                if (ac.end) {
-                    advance(ac.length);
+                traceEvent('A',bits,ac.run,(ac.length<<16)|(ac.level&0xffffu));
+                const unsigned run=ac.escape?(bits>>20)&63:ac.run;
+                const unsigned next=coefficientIndex==64?run:coefficientIndex+run+1;
+                if (ac.end || next>=64) {
+                    advance(ac.length+(ac.escape?6:0));
                     std::array<int16_t,64> pixels{};
                     if(intra) {
                         auto lumaPixels=ipuInverseDct(coefficients);
@@ -127,26 +183,26 @@ class EeIpu {
                     if (++blockNumber<6) { blockStage=BlockStage::Dc; continue; }
                     if(intra) codedPattern=63; blockStage=BlockStage::Output; continue;
                 }
-                unsigned run=ac.run, consumed=ac.length+1;
+                unsigned consumed=ac.length+1;
                 int level=static_cast<int>(ac.level);
                 if (ac.escape) {
                     // Prefix6 + run6 + signed level12 are one atomic read.
-                    run=(bits>>20)&63; const unsigned raw=(bits>>8)&4095;
+                    const unsigned raw=(bits>>8)&4095;
                     level=raw&2048?int(raw)-4096:int(raw); consumed=24;
                     if (!level || level==-2048) throw std::runtime_error("Forbidden MPEG2 BDEC escape level");
                 } else if ((bits>>(31-ac.length))&1) level=-level;
-                const unsigned next=coefficientIndex==64?run:coefficientIndex+run+1;
-                if (next>=64) throw std::runtime_error("BDEC coefficient run exceeds block");
                 const unsigned scale=ipuQuantizerScale((command>>16)&31,(configuration&0x00400000u)!=0);
                 const int product=level*int(scale)*int(matrices[0][next]);
                 // Normal VLC sign is applied after magnitude truncation. Escape
                 // levels use the IPU signed arithmetic shift, including negatives.
                 const int residual=(2*level+(level<0?-1:1))*int(scale)*int(matrices[1][next]);
                 const int quantized=!intra ? residual/32 : ac.escape?(product>=0?product/16:-((-product+15)/16)):product/16;
-                coefficients[ipuZigzag(next)]=static_cast<int16_t>(std::clamp(quantized,-2048,2047));
+                coefficients[ipuCoefficientScan(next,(configuration&0x00100000u)!=0)]=
+                    static_cast<int16_t>(std::clamp(quantized,-2048,2047));
                 coefficientIndex=next; advance(consumed); continue;
             }
             if (blockStage==BlockStage::Output) {
+                recordBdecMacroblock();
                 while (outputPosition<48 && outputSize<8) {
                     auto& destination=outputFifo[(outputHead+outputSize)&7u];
                     for (unsigned i=0;i<16;++i) destination[i]=macroblock[outputPosition*16+i];
@@ -184,6 +240,15 @@ class EeIpu {
                     advance(64); tablePosition+=8;
                 }
                 convertIpuCscRgb32(cscInput,macroblock,thresholds);
+                if (traceEnabled) {
+                    summarizeYuv(movieStats.cscInput,cscInput);
+                    for (const auto pixel:macroblock) {
+                        movieStats.rgbaFnv1a=(movieStats.rgbaFnv1a^pixel)*1099511628211ull;
+                    }
+                    for (unsigned pixel=0;pixel<256;++pixel)
+                        if (macroblock[pixel*4] || macroblock[pixel*4+1] || macroblock[pixel*4+2])
+                            ++movieStats.nonBlackPixels;
+                }
                 cscConverted=true; outputPosition=0;
             }
             while (outputPosition<64 && outputSize<8) {
@@ -196,6 +261,10 @@ class EeIpu {
         }
         // CSC completes once the final QW is accepted by the output FIFO.
         // Those final QWs may still be pending CPU/DMA reads.
+        if (traceEnabled) {
+            completedMovieStats=movieStats;
+            movieStatsPending=true;
+        }
         complete();
     }
     void process() {
@@ -223,10 +292,10 @@ class EeIpu {
                         decoded=decodeIpuPredictiveMacroblockType(bits);
                     else if (bits&0x80000000u) decoded={1,1};
                     else if (bits&0x40000000u) decoded={17,2};
-                    result=decoded.value;
-                    if (picture==3) result|=decoded.length<<16;
+                    result=decoded.value|(decoded.length<<16);
                 }
                 errorCode=!decoded.length;
+                traceEvent('V',bits,result,decoded.length);
                 advance(decoded.length);
                 vlcDecoded=true;
             }
@@ -251,9 +320,20 @@ class EeIpu {
 public:
     static constexpr uint32_t Command=0x10002000u,Control=0x10002010u;
     static constexpr uint32_t Position=0x10002020u,Top=0x10002030u,Input=0x10007010u,Output=0x10007000u;
+    EeIpu()=default;
+    explicit EeIpu(bool enableTrace):traceEnabled(enableTrace) {}
     static bool ownsRegisters(uint32_t address) { return address>=Command && address<Top+8; }
     bool canAcceptInput() const { return fifoCount<8; }
     unsigned outputCount() const { return outputSize; }
+    uint64_t diagnosticCurrentMovieFrameId() const {
+        return (command>>28)==7 ? movieStats.frameId : 0;
+    }
+    bool takeMovieStats(IpuMovieStats& stats) {
+        if (!movieStatsPending) return false;
+        stats=completedMovieStats;
+        movieStatsPending=false;
+        return true;
+    }
     bool pop(std::span<uint8_t,16> bytes) {
         if (!outputSize) return false;
         for (unsigned i=0;i<16;++i) bytes[i]=outputFifo[outputHead][i];
@@ -282,6 +362,8 @@ public:
                 outputHead=outputSize=outputPosition=blockNumber=coefficientIndex=codedPattern=0;
                 predictors={}; startCode=false; blockStage=BlockStage::Dc;
                 cscRemaining=0; cscConverted=false;
+                bdecRecorded=false; decodedSinceCsc={}; decodedMacroblocks=decodedPictureTypes=0;
+                movieStats={}; completedMovieStats={}; movieStatsPending=false;
             }
             return;
         }
@@ -295,10 +377,12 @@ public:
             throw std::runtime_error("Unsupported IPU VDEC table: value="+std::to_string(value)+
                                      " CTRL="+std::to_string(read(Control))+
                                      " PCT="+std::to_string((configuration>>24)&7u));
-        if (opcode==2 && ((configuration&0x00900000u) || ((value&0x08000000u) && !(configuration&0x00200000u))))
-            throw std::runtime_error("Unsupported BDEC mode (requires MPEG2 intra, IVF1, normal scan): value="+
+        if (opcode==2 && ((configuration&0x00800000u) ||
+                          ((value&0x08000000u) && !(configuration&0x00200000u))))
+            throw std::runtime_error("Unsupported BDEC mode (MP1 or MPEG1-compatible intra VLC): value="+
                                      std::to_string(value)+" CTRL="+std::to_string(read(Control))+
-                                     " PCT="+std::to_string((configuration>>24)&7u));
+                                     " MP1="+std::to_string((configuration>>23)&1u)+
+                                     " IVF="+std::to_string((configuration>>21)&1u));
         if (opcode==7 && (value&0x08000000u))
             throw std::runtime_error("Unsupported CSC RGB16 output: value="+std::to_string(value));
         const uint32_t options=opcode==0?0x7fu:opcode==2?0x0e1f003fu:opcode==3?0x0c00003fu:opcode==4?0x3fu:opcode==5?0x0800003fu:opcode==7?0x040007ffu:opcode==9?0x01ff01ffu:0u;
@@ -308,6 +392,7 @@ public:
         if (opcode==2) {
             if (outputSize) throw std::runtime_error("BDEC replaced undrained output");
             blockNumber=coefficientIndex=outputPosition=0;
+            bdecRecorded=false;
             blockStage=(value&0x08000000u)?BlockStage::Dc:BlockStage::Pattern;
             macroblock.fill(0);
             if (value&0x04000000u) predictors.fill(128<<((configuration>>16)&3));
@@ -316,6 +401,18 @@ public:
         if (opcode==7) {
             if (outputSize) throw std::runtime_error("CSC replaced undrained output");
             cscRemaining=value&0x7ffu; cscConverted=false; outputPosition=0;
+            if (traceEnabled) {
+                movieStats={};
+                movieStats.frameId=++nextMovieFrame;
+                movieStats.command=value;
+                movieStats.pictureType=(configuration>>24)&7u;
+                movieStats.macroblocks=cscRemaining;
+                movieStats.decoded=decodedSinceCsc;
+                movieStats.decodedMacroblocks=decodedMacroblocks;
+                movieStats.decodedPictureTypes=decodedPictureTypes;
+                decodedSinceCsc={}; decodedMacroblocks=decodedPictureTypes=0;
+                movieStatsPending=false;
+            }
         }
         if (opcode==0) {
             fifoHead=fifoCount=windowHead=buffered=0; bitPosition=value&0x7f;

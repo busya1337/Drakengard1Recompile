@@ -1,8 +1,8 @@
 """Synthetic validation for the exact-input lift guard, without installed toolchain."""
 import contextlib
 import io
-from pathlib import Path
 import sys
+from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -57,6 +57,55 @@ class LiftTests(unittest.TestCase):
             ):
                 with contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(run_native.main(["--input-complete"]), 2)
+
+    def test_lift_config_uses_relative_paths_and_relative_config_argument(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "Рабочий стол/kit"
+            elf = root / "work/local_input/boot.elf"
+            elf.parent.mkdir(parents=True)
+            elf.write_bytes(b"elf")
+            map_file = root / "work/map.csv"
+            map_file.write_text("Name,Start,End,Size\nfn,0x1000,0x1004,4\n", encoding="utf-8")
+            exe = root / "build/ps2_recomp"
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(b"tool")
+            root_alias = Path(directory) / "kit-alias"
+            try:
+                root_alias.symlink_to(root, target_is_directory=True)
+            except OSError:
+                root_alias = root
+            digest = "a" * 64
+            with patch.object(lift, "ROOT", root_alias), \
+                    patch.object(lift, "expected", return_value=digest), \
+                    patch.object(lift, "inspect_elf", return_value={
+                        "sha256": digest,
+                        "load_segments": [{"flags": 1, "vaddr": 0x1000, "filesz": 4}],
+                    }), \
+                    patch.object(lift, "fingerprint", return_value={"sha256": digest}), \
+                    patch.object(lift, "recompiler_executable", return_value=exe), \
+                    patch.object(lift.subprocess, "check_output", side_effect=[lift.TOOL_COMMIT, ""]), \
+                    patch.object(lift.subprocess, "run") as run, \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                run.return_value.returncode = 0
+                result = lift.main([
+                    "--input-complete",
+                    "--input", str(elf),
+                    "--map", str(map_file),
+                    "--run-id", "lift-011",
+                ])
+            self.assertEqual(result, 0)
+            cfg = root / "work/lift-011/config.toml"
+            text = cfg.read_text(encoding="utf-8")
+            self.assertIn('input = "work/local_input/boot.elf"', text)
+            self.assertIn('ghidra_output = "work/map.csv"', text)
+            self.assertIn('output = "generated/lift-011"', text)
+            self.assertNotIn(str(root), text)
+            self.assertNotIn("Рабочий", text)
+            command = run.call_args.args[0]
+            self.assertEqual(command[-1], "work/lift-011/config.toml")
+            self.assertFalse(Path(command[-1]).is_absolute())
+            self.assertEqual(Path(run.call_args.kwargs["cwd"]).resolve(), root.resolve())
 
     def test_map_rejects_bounding_interval_with_hole(self):
         with tempfile.TemporaryDirectory() as directory:

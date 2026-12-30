@@ -29,8 +29,10 @@ public:
     // Called only after an actual EE -> IOP DMA copy has completed.
     void receive(uint32_t destination, uint32_t size, SifBackend& backend);
     void reset();
+    void setCommandAddress(uint32_t address) { m_commandAddress = address; }
     void stopReceive(SifBackend& backend);
     void startReceive() { m_receiveEnabled = true; }
+    void setReceiveEnabled(bool enabled) { m_receiveEnabled = enabled; }
     bool ready() const { return m_ready; }
     uint32_t receiveAddress() const { return m_receive; }
 
@@ -38,6 +40,7 @@ private:
     void emit(const std::array<uint8_t, 128>& packet, uint32_t size,
               uint32_t destination, bool commandBuffer, SifBackend& backend);
     uint32_t m_receive{};
+    uint32_t m_commandAddress{0x1e340};
     bool m_ready{};
     bool m_receiveEnabled{true};
     std::array<uint32_t, 32> m_sregs{};

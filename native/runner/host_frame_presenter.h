@@ -35,7 +35,8 @@ public:
         if (candidate.id != 0 && candidate.id != rlGetShaderIdDefault()) {
             shader = candidate;
             activeSizeLocation = GetShaderLocation(shader, "activeSize");
-            if (activeSizeLocation < 0) release();
+            sampleOffsetLocation = GetShaderLocation(shader, "sampleOffset");
+            if (activeSizeLocation < 0 || sampleOffsetLocation < 0) release();
         }
     }
 
@@ -51,7 +52,7 @@ public:
         shader = {};
     }
 
-    void draw(unsigned activeWidth, unsigned activeHeight, float width, float height) const {
+    void draw(unsigned activeWidth, unsigned activeHeight, float width, float height, float sampleOffset) const {
         if (!frame.id || !activeWidth || !activeHeight || width <= 0 || height <= 0) return;
         const float sourceWidth = static_cast<float>(std::min(activeWidth, static_cast<unsigned>(frame.width)));
         const float sourceHeight = static_cast<float>(std::min(activeHeight, static_cast<unsigned>(frame.height)));
@@ -62,6 +63,7 @@ public:
             const float activeSize[] = {sourceWidth, sourceHeight};
             BeginShaderMode(shader);
             SetShaderValue(shader, activeSizeLocation, activeSize, SHADER_UNIFORM_VEC2);
+            SetShaderValue(shader, sampleOffsetLocation, &sampleOffset, SHADER_UNIFORM_FLOAT);
         }
         DrawTexturePro(frame, source, destination, {}, 0, WHITE);
         if (useCubic) EndShaderMode();
@@ -76,6 +78,7 @@ in vec4 fragColor;
 out vec4 finalColor;
 uniform sampler2D texture0;
 uniform vec2 activeSize;
+uniform float sampleOffset;
 
 vec4 sampleFrame(vec2 position, vec2 imageSize) {
     return texture(texture0, clamp(position, vec2(0.5), activeSize - 0.5) / imageSize);
@@ -83,7 +86,7 @@ vec4 sampleFrame(vec2 position, vec2 imageSize) {
 
 void main() {
     vec2 imageSize = vec2(textureSize(texture0, 0));
-    vec2 position = fragTexCoord * imageSize;
+    vec2 position = fragTexCoord * imageSize + vec2(0.0, sampleOffset);
     vec2 center = floor(position - 0.5) + 0.5;
     vec2 f = position - center;
     vec2 f2 = f * f;
@@ -113,6 +116,7 @@ void main() {
     Texture2D frame;
     Shader shader{};
     int activeSizeLocation = -1;
+    int sampleOffsetLocation = -1;
 };
 
 }

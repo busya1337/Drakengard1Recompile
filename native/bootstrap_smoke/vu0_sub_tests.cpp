@@ -55,6 +55,23 @@ void signedZeroAndAliasing() {
     check(lanes(r.vu0_vf[3])==std::array<float,4>{0,2,4,6});
     check(r.vu0_mac_flags==8);
 }
+void resultFlagsUseRawResultBitsWithoutRegisterWrites() {
+    Rig r; r.vu0_status=0x930;
+    std::array<std::array<float,4>,32> before;
+    for (unsigned i=0;i<32;++i) before[i]=lanes(r.vu0_vf[i]);
+    // X is negative denormal (signed zero), Y/Z are PS2 exponent-255 finite
+    // values, and W is negative zero.
+    const __m128 result=_mm_castsi128_ps(_mm_set_epi32(
+        std::bit_cast<int32_t>(0x80000000u),std::bit_cast<int32_t>(0xff812345u),
+        std::bit_cast<int32_t>(0x7f800001u),std::bit_cast<int32_t>(0x80000001u)));
+    check(drakengard::eeVu0ResultFlags(&r,15,result)==0xb9);
+    check(r.vu0_mac_flags==0xb9 && r.vu0_status==0x9f3);
+    check(drakengard::eeVu0ResultFlags(&r,10,result)==0xa8);
+    check(r.vu0_mac_flags==0xa8 && r.vu0_status==0x9f3);
+    check(drakengard::eeVu0ResultFlags(&r,0,result)==0);
+    check(r.vu0_mac_flags==0 && r.vu0_status==0x9f0);
+    for (unsigned i=0;i<32;++i) check(lanes(r.vu0_vf[i])==before[i]);
+}
 void refusedCasesAreAtomic() {
     {
         Rig r; r.vu0_vf[1]=_mm_set1_ps(9); r.vu0_status=0x321; r.vu0_mac_flags=0x456;
@@ -95,7 +112,8 @@ void discardedAssignmentsEvaluateInput() {
 int main() {
     try {
         discardedDestinationStillSetsFlags(); masksInactiveLanesAndStickyStatus();
-        signedZeroAndAliasing(); refusedCasesAreAtomic(); discardedAssignmentsEvaluateInput();
+        signedZeroAndAliasing(); resultFlagsUseRawResultBitsWithoutRegisterWrites();
+        refusedCasesAreAtomic(); discardedAssignmentsEvaluateInput();
         std::cout<<"Macro-VU SUB finite flag/constant checks passed\n"; return 0;
     } catch (const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }
 }

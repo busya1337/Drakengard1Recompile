@@ -1,5 +1,6 @@
 #pragma once
 #include "core/iop_memory.h"
+#include "trace_sampling.h"
 #include <cstdint>
 #include <iostream>
 #include <span>
@@ -33,7 +34,8 @@ public:
             destination = target; remaining = count;
             terminal = (tag & 0xc0000000u) != 0;
             memory.write32(0x1f801530, destination);
-            std::cerr << "[strict-sif1-tag] destination=0x" << std::hex << destination
+            static std::atomic<uint64_t> tagTraces{};
+            if (traceSample(tagTraces, fullDmaTrace())) std::cerr << "[strict-sif1-tag] destination=0x" << std::hex << destination
                       << " words=0x" << count << " flags=0x" << (tag & 0xc0000000u) << std::dec << '\n';
         } else {
             if (!memory.writeRam(destination, quantum.data(), quantum.size()))
@@ -50,7 +52,8 @@ public:
             memory.write32(0x1f801574, icr);
             memory.setInterruptStatus(memory.interruptStatus() | 8u);
             terminal = false; ++completions;
-            std::cerr << "[strict-sif1-complete] bytes=" << bytes << " chains=" << completions
+            static std::atomic<uint64_t> completionTraces{};
+            if (traceSample(completionTraces, fullDmaTrace())) std::cerr << "[strict-sif1-complete] bytes=" << bytes << " chains=" << completions
                       << " madr=0x" << std::hex << destination << " icr2=0x" << icr << std::dec << '\n';
         }
     }

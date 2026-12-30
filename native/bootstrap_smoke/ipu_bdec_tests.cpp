@@ -2,6 +2,7 @@
 #include "ee_ipu_dma.h"
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <iostream>
 #include <source_location>
 #include <string>
@@ -14,11 +15,23 @@ using Qw=std::array<uint8_t,16>;
 void check(bool value,const std::source_location where=std::source_location::current()) {
     if (!value) throw std::runtime_error("BDEC regression line "+std::to_string(where.line()));
 }
+// H.262 Table B.9 coded_block_pattern codes, indexed by pattern value (bit 5 = block 0).
+constexpr const char* cbpCodes[64]{
+        "000000001", "01011", "01001", "001101", "1101", "0010111", "0010011", "00011111",
+        "1100", "0010110", "0010010", "00011110", "10011", "00011011", "00010111", "00010011",
+        "1011", "0010101", "0010001", "00011101", "10001", "00011001", "00010101", "00010001",
+        "001111", "00001111", "00001101", "000000011", "01111", "00001011", "00000111", "000000111",
+        "1010", "0010100", "0010000", "00011100", "001110", "00001110", "00001100", "000000010",
+        "10000", "00011000", "00010100", "00010000", "01110", "00001010", "00000110", "000000110",
+        "10010", "00011010", "00010110", "00010010", "01101", "00001001", "00000101", "000000101",
+        "01100", "00001000", "00000100", "000000100", "111", "01010", "01000", "001100"
+};
 struct Stream {
     std::string bits;
     void put(unsigned value,unsigned size) {
         for (unsigned i=size;i;--i) bits+=((value>>(i-1))&1)?'1':'0';
     }
+    void raw(const char* code) { bits+=code; }
     void dc(int difference,bool chroma=false) {
         unsigned size=0; for (unsigned magnitude=unsigned(std::abs(difference));magnitude;magnitude>>=1) ++size;
         constexpr unsigned codes[]{4,0,1,5,6,14,30,62,126,254,510,511};
@@ -96,6 +109,28 @@ void testLayoutAndPredictors() {
     bytes=drain(ipu);
     for (unsigned i=0;i<384;++i) check(bytes[i*2]==(i>=320?144:i>=256?120:144));
 }
+void testMovieDiagnosticsCaptureDecodedPlanes() {
+    EeIpu ipu(true); setup(ipu);
+    Stream stream;
+    stream.macro({32,32,-64,64,-32,64}); stream.put(0xabcdef01,32); feed(ipu,stream);
+    ipu.write(EeIpu::Command,0x2c010000);
+    check(drain(ipu).size()==768 && ipu.takeInterrupt());
+    ipu.write(EeIpu::Command,0); ipu.takeInterrupt();
+
+    std::array<uint8_t,384> yuv{};
+    std::fill_n(yuv.begin(),256,uint8_t(81));
+    std::fill_n(yuv.begin()+256,64,uint8_t(90));
+    std::fill_n(yuv.begin()+320,64,uint8_t(240));
+    ipu.write(EeIpu::Command,0x70000001);
+    for (unsigned at=0;at<yuv.size();at+=16)
+        check(ipu.push(std::span<const uint8_t,16>(yuv.data()+at,16)));
+    check(drain(ipu).size()==1024);
+    drakengard::IpuMovieStats stats;
+    check(ipu.takeMovieStats(stats) && stats.decodedMacroblocks==1 &&
+          stats.decoded.samples==384);
+    check(stats.decoded.minimum==std::array<uint8_t,3>{128,120,144} &&
+          stats.decoded.maximum==std::array<uint8_t,3>{144,120,144});
+}
 void testStarvationAndStartCode() {
     EeIpu ipu; setup(ipu);
     Stream s;
@@ -170,6 +205,170 @@ void testAcPixelsAndPartialDma() {
     for (unsigned y=0;y<8;++y) for (unsigned x=0;x<8;++x) check(ram[(y*16+x)*2]==expected[x]);
     check(ram[16]==128 && ram[512]==128 && ram[640]==128);
 }
+void testEscapeRunBoundary() {
+    for (unsigned run: {62u}) {
+        EeIpu ipu; setup(ipu);
+        Stream s;
+        s.dc(0);
+        s.put(1,6); s.put(run,6); s.put(1,12);
+        s.eob();
+        for (unsigned b=1;b<6;++b) s.block(0,b>=4);
+        s.put(0xabcdef01,32);
+        feed(ipu,s);
+        ipu.write(EeIpu::Command,0x2c010000);
+        check(drain(ipu).size()==768 && ipu.takeInterrupt());
+    }
+}
+void setupNonIntra(EeIpu& ipu);
+void setupNonIntra(EeIpu& ipu) {
+    ipu.write(EeIpu::Command,0x58000000);
+    Qw matrix{}; matrix.fill(16);
+    for (unsigned i=0;i<4;i++) check(ipu.push(matrix));
+    check(ipu.takeInterrupt());
+    ipu.write(EeIpu::Control,0x01620000);
+}
+void testNonIntraBoundaries() {
+    // Each case is one complete block; every block of a cbp=63 macroblock uses it.
+    const char* cases[]{
+        "000001" "111111" "000000000001" "10",                    // escape run 63 at first => index 63, then EOB
+        "000001" "111110" "111111111111" "111" "10",              // escape run 62 (-1) => index 62, (0,+-1) at 63, EOB
+        "10" "00000000011111" "0" "10",                           // first (0,+1), (0,16) at 1, EOB
+        "1110",                                                   // first (0,-1), EOB
+        "10" "0111" "10",                                         // first (0,+1), (1,-1) at 2, EOB
+        "000001" "000000" "011111111111" "000001" "111110" "100000000001" "10", // escapes +2047 then -2047 at 63
+    };
+    for (const char* block:cases) {
+        EeIpu ipu; setupNonIntra(ipu);
+        Stream s; s.raw(cbpCodes[63]);
+        for (unsigned b=0;b<6;++b) s.raw(block);
+        s.put(0xabcdef01,32); feed(ipu,s);
+        ipu.write(EeIpu::Command,0x24010000);
+        check(drain(ipu).size()==768 && ipu.takeInterrupt());
+        check(ipu.read(EeIpu::Top)==0xabcdef01);
+    }
+}
+void testOverflowContinuation() {
+    for (bool intra:{false,true}) for (bool escape:{false,true}) for (unsigned run:{0u,63u}) {
+        if (!escape && run) continue;
+        std::vector<uint8_t> expected;
+        for (bool overflow:{false,true}) {
+            EeIpu ipu; if (intra) setup(ipu); else setupNonIntra(ipu);
+            Stream s;
+            if (!intra) s.raw(cbpCodes[48]); // first two blocks
+            if (intra) s.dc(0);
+            s.put(1,6); s.put(intra?62:63,6); s.put(1,12); // coefficient 63
+            if (overflow) {
+                if (escape) { s.put(1,6); s.put(run,6); }
+                else s.raw(intra?"10":"11");
+            } else if (intra) s.eob(); else s.raw("10");
+            if (intra) {
+                for (unsigned b=1;b<6;++b) s.block(b==1?32:0,b>=4);
+            } else s.raw("1010"); // next block first coefficient and EOB
+            const unsigned consumed=static_cast<unsigned>(s.bits.size());
+            s.put(0xabcdef01,32); feed(ipu,s);
+            ipu.write(EeIpu::Command,intra?0x2c010000:0x24080000);
+            EeIpuDma dma;
+            std::vector<uint8_t> ram(768,0xa5),scratch(0x4000,0xcc);
+            constexpr uint32_t from=0x1000b000;
+            dma.write(from+0x20,8); dma.write(from,0x100); dma.pump(ipu,ram,scratch,true);
+            check(dma.takeCompletions()==8 && !ipu.takeInterrupt());
+            dma.write(from+0x20,40); dma.write(from,0x100); dma.pump(ipu,ram,scratch,true);
+            check(dma.takeCompletions()==8 && ipu.takeInterrupt());
+            check(dma.read(from+0x20)==0 && !(dma.read(from)&0x100));
+            check((ipu.read(EeIpu::Position)&127)==consumed%128);
+            check(ipu.read(EeIpu::Top)==0xabcdef01);
+            check(ram[16]==(intra?136:1) && ram[17]==0);
+            if (!overflow) expected=ram; else check(ram==expected);
+        }
+    }
+}
+void testOverflowSplitInput() {
+    for (bool intra:{false,true}) for (bool escape:{false,true}) for (unsigned start:{118u,127u}) {
+        if (!escape && start==118) continue;
+        Stream body;
+        if (intra) body.dc(0);
+        else { body.raw(cbpCodes[48]); body.raw("10"); }
+        for (unsigned i=0;i<13;++i) body.raw(intra?"100":"110");
+        body.put(1,6); body.put(49,6); body.put(1,12); // coefficient 63
+        const unsigned skip=start-static_cast<unsigned>(body.bits.size());
+        check(skip<=63);
+        Stream s; s.bits=std::string(skip,'0')+body.bits;
+        check(s.bits.size()==start);
+        if (escape) { s.put(1,6); s.put(63,6); }
+        else s.raw(intra?"10":"11");
+        if (intra) for (unsigned b=1;b<6;++b) s.block(b==1?32:0,b>=4);
+        else s.raw("1010");
+        const unsigned consumed=static_cast<unsigned>(s.bits.size());
+        s.put(0xabcdef01,32);
+        const auto quads=s.quads();
+        std::vector<uint8_t> expected;
+        for (bool split:{false,true}) {
+            EeIpu ipu; if (intra) setup(ipu); else setupNonIntra(ipu);
+            if (split) check(ipu.push(quads[0]));
+            else for (const auto& q:quads) check(ipu.push(q));
+            ipu.write(EeIpu::Command,(intra?0x2c010000:0x24080000)|skip);
+            if (split) {
+                check((ipu.read(EeIpu::Control)&0x80000000u) && !ipu.takeInterrupt());
+                check(ipu.outputCount()==0);
+                for (unsigned i=1;i<quads.size();++i) check(ipu.push(quads[i]));
+            }
+            const auto output=drain(ipu);
+            check(output.size()==768 && ipu.takeInterrupt() && !ipu.takeInterrupt());
+            check(!(ipu.read(EeIpu::Control)&0x80000000u));
+            check((ipu.read(EeIpu::Position)&127)==consumed%128);
+            check(ipu.read(EeIpu::Top)==0xabcdef01);
+            check(output[16]==(intra?136:1) && output[17]==0);
+            if (!split) expected=output; else check(output==expected);
+        }
+    }
+}
+void testImmediateIntraEscapeOverflow() {
+    std::vector<uint8_t> expected;
+    for (bool overflow:{false,true}) {
+        EeIpu ipu; setup(ipu);
+        Stream s; s.dc(0);
+        if (overflow) { s.put(1,6); s.put(63,6); }
+        else s.eob();
+        for (unsigned b=1;b<6;++b) s.block(b==1?32:0,b>=4);
+        const unsigned consumed=static_cast<unsigned>(s.bits.size());
+        s.put(0xabcdef01,32); feed(ipu,s);
+        ipu.write(EeIpu::Command,0x2c010000);
+        const auto output=drain(ipu);
+        check(output.size()==768 && ipu.takeInterrupt());
+        check((ipu.read(EeIpu::Position)&127)==consumed%128 && ipu.read(EeIpu::Top)==0xabcdef01);
+        check(output[0]==128 && output[16]==136);
+        if (!overflow) expected=output; else check(output==expected);
+    }
+}
+void testInvalidAcStillRejected() {
+    // Unlike PCSX2, this implementation rejects invalid AC prefixes and in-range
+    // MPEG-2 escape levels 0/-2048; overflow exits before validating the level.
+    for (bool intra:{false,true}) for (unsigned kind:{0u,1u,2u}) {
+        EeIpu ipu; if (intra) setup(ipu); else setupNonIntra(ipu);
+        Stream s;
+        if (intra) s.dc(0); else s.raw(cbpCodes[32]);
+        if (kind) { s.put(1,6); s.put(0,6); s.put(kind==1?0:2048,12); }
+        else s.put(0,32);
+        feed(ipu,s);
+        bool rejected=false;
+        try { ipu.write(EeIpu::Command,intra?0x2c010000:0x24010000); }
+        catch (const std::runtime_error& error) {
+            rejected=std::string(error.what()).find(kind?"Forbidden MPEG2 BDEC escape level":"Malformed BDEC AC prefix")==0;
+        }
+        check(rejected);
+    }
+}
+void testCbpPatternMatrix() {
+    for (unsigned pattern=0;pattern<64;++pattern) {
+        EeIpu ipu; setupNonIntra(ipu);
+        Stream s; s.raw(cbpCodes[pattern]);
+        for (unsigned b=0;b<6;++b) if (pattern&(32u>>b)) s.raw("1010"); // first (0,+1), EOB
+        s.put(0xabcdef01,32); feed(ipu,s);
+        ipu.write(EeIpu::Command,0x24010000);
+        check(drain(ipu).size()==768 && ipu.takeInterrupt());
+        check(ipu.read(EeIpu::Top)==0xabcdef01);
+    }
+}
 void testSkipAndFieldDct() {
     EeIpu ipu; setup(ipu);
     Stream s; s.put(0xa5,8); s.macro({32,32,-64,64,0,0}); s.put(0xabcdef01,32);
@@ -186,6 +385,6 @@ void testSkipAndFieldDct() {
 }
 }
 int main() {
-    try { testResidualPattern(); testLayoutAndPredictors(); testStarvationAndStartCode(); testScratchDma(); testAcPixelsAndPartialDma(); testSkipAndFieldDct(); std::cout<<"BDEC state/output regressions passed\n"; }
+    try { testResidualPattern(); testLayoutAndPredictors(); testMovieDiagnosticsCaptureDecodedPlanes(); testStarvationAndStartCode(); testScratchDma(); testAcPixelsAndPartialDma(); testEscapeRunBoundary(); testNonIntraBoundaries(); testOverflowContinuation(); testOverflowSplitInput(); testImmediateIntraEscapeOverflow(); testInvalidAcStillRejected(); testCbpPatternMatrix(); testSkipAndFieldDct(); std::cout<<"BDEC state/output regressions passed\n"; }
     catch (const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }
 }

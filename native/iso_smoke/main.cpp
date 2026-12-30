@@ -15,7 +15,6 @@ namespace {
 using Bytes = std::vector<uint8_t>;
 constexpr size_t Sector = 2048;
 void check(bool value) { if (!value) throw std::runtime_error("ISO synthetic assertion failed"); }
-#ifdef _WIN32
 void checkVirtualCardAuth(drakengard::IsoMedia& media) {
     drakengard::VirtualCardAuth auth;
     drakengard::CdvdDevice cdvd(media);
@@ -97,7 +96,6 @@ void checkVirtualCardAuth(drakengard::IsoMedia& media) {
         check(scmd(0x88) == Bytes{0x80});
     }
 }
-#endif
 void both(Bytes& bytes, size_t offset, uint32_t value) {
     for (unsigned n = 0; n < 4; ++n) {
         bytes[offset + n] = uint8_t(value >> (8 * n));
@@ -215,7 +213,13 @@ int main() {
         auto address = words({0x2000}); std::copy(address.begin(), address.end(), search.begin() + 288);
         check(drive.call(0x80000597, 0, search, response, host) && response[0] == 1);
         check(host.ram[0x2000] == 24 && host.ram[0x2004] == 6 && std::memcmp(host.ram.data() + 0x2008, "TEST.BIN;1", 10) == 0);
-        check(!drive.call(0x80000593, 1, {}, response, host)); // No invented RTC or TOC.
+        check(drive.call(0x80000593, 1, {}, response, host));
+        check(response[0] == 1 && response[7] == 0x12 && response[9] == 0x01 &&
+              response[10] == 0x01 && response[11] == 0x04);
+        check(response[1] == 0 && response[2] == 0 && response[3] == 0 &&
+              response[4] == 0 && response[5] == 0 && response[6] == 0 &&
+              response[8] == 0 && response[12] == 0 && response[13] == 0 &&
+              response[14] == 0 && response[15] == 0);
         check(!drive.call(0x80000595, 4, {}, response, host));
         drakengard::CdvdDevice device(media, std::array<uint8_t, 4>{1, 2, 3, 4});
         for (unsigned i = 0; i < 32; ++i) check(device.readRegister(0x18) == 0);
@@ -275,9 +279,7 @@ int main() {
         bool missingAuthParameter = false;
         try { device.writeRegister(0x16, 0x80); } catch (const std::runtime_error&) { missingAuthParameter = true; }
         check(missingAuthParameter && device.readRegister(0x17) == 0x40);
-#ifdef _WIN32
         checkVirtualCardAuth(media);
-#endif
         unsigned clockReads = 0;
         device.setClockSource([&] { ++clockReads; return drakengard::CdvdCalendar{2000, 2, 29, 23, 59, 58}; });
         device.writeRegister(0x16, 8);

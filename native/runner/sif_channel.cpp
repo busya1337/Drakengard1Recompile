@@ -30,6 +30,7 @@ Packet completion(const Packet& request, uint32_t command) {
 
 void SifChannel::reset() {
     m_receive = 0; m_ready = false; m_receiveEnabled = true;
+    m_commandAddress = 0x1e340;
     m_sregs.fill(0); m_servers.clear();
 }
 
@@ -55,9 +56,9 @@ void SifChannel::emit(const Packet& packet, uint32_t size, uint32_t destination,
 }
 
 void SifChannel::receive(uint32_t destination, uint32_t size, SifBackend& backend) {
-    // The pinned HLE bootstrap advertises IOP command receive address zero.
-    // Other DMA destinations carry ordinary data and are not interpreted as commands.
-    if ((destination & 0x1fffffffu) != 0) return;
+    // RPC payload destinations are not command buffers.
+    const uint32_t physical = destination & 0x1fffffffu;
+    if (physical != 0 && physical != (m_commandAddress & 0x1fffffffu)) return;
     require(size >= 16 && size <= 128, "Unsupported SIF command DMA size");
     Packet packet{};
     require(backend.readIop(destination, packet.data(), size), "Cannot read copied IOP SIF packet");

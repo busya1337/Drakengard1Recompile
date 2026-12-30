@@ -22,8 +22,8 @@ int main() {
     std::vector<uint8_t> ram(PS2_RAM_SIZE);
     R5900Context context{0x80001000u, 0};
     PS2Runtime runtime;
-    // Exact sparse hits, holes, unaligned PCs and both inclusive bounds must
-    // retain their meaning when common out-of-range misses are rejected early.
+    // Exact hits, holes, unaligned PCs, both inclusive bounds, and widest-gap
+    // endpoints must retain their meaning when common misses are rejected early.
     for (uint32_t pc = 0x80000ff0u; pc <= 0x80002010u; ++pc) {
         const bool expected = pc == 0x80001000u || pc == 0x80001020u || pc == 0x80002000u;
         if ((lookupKernelFunction(pc) != nullptr) != expected) return 9;

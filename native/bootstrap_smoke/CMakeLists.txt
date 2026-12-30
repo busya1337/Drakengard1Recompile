@@ -6,8 +6,35 @@ add_executable(bootstrap_interfaces main.cpp sif0_tests.cpp pio_tests.cpp sio2_t
 target_include_directories(bootstrap_interfaces PRIVATE ../iop_probe)
 if(WIN32)
     target_link_libraries(bootstrap_interfaces PRIVATE bcrypt)
+else()
+    find_package(OpenSSL 3 REQUIRED)
+    target_link_libraries(bootstrap_interfaces PRIVATE OpenSSL::Crypto)
 endif()
 enable_testing()
+add_executable(gs_field_diagnostic gs_field_diagnostic_tests.cpp)
+target_include_directories(gs_field_diagnostic PRIVATE ../runner)
+add_test(NAME gs_field_diagnostic COMMAND gs_field_diagnostic "${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME gs_field_diagnostic_hotkey COMMAND gs_field_diagnostic "${CMAKE_CURRENT_BINARY_DIR}" --hotkey)
+add_executable(gs_scanout gs_scanout_tests.cpp)
+target_include_directories(gs_scanout PRIVATE ../runner)
+add_test(NAME gs_scanout_heights COMMAND gs_scanout)
+add_executable(gs_readback_policy gs_readback_policy_tests.cpp)
+target_include_directories(gs_readback_policy PRIVATE ../runner)
+add_test(NAME gs_readback_policy_pages COMMAND gs_readback_policy)
+add_executable(gs_geometry_capture gs_geometry_capture_tests.cpp)
+target_include_directories(gs_geometry_capture PRIVATE ../runner)
+target_compile_features(gs_geometry_capture PRIVATE cxx_std_20)
+add_test(NAME gs_geometry_capture COMMAND gs_geometry_capture)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+find_package(Threads REQUIRED)
+add_executable(mtvu_worker mtvu_worker_tests.cpp)
+target_include_directories(mtvu_worker PRIVATE ../runner)
+target_link_libraries(mtvu_worker PRIVATE Threads::Threads)
+add_test(NAME mtvu_worker COMMAND mtvu_worker)
+set_tests_properties(mtvu_worker PROPERTIES TIMEOUT 30)
+add_executable(reference_trace reference_trace_tests.cpp reference_trace_peer.cpp)
+target_link_libraries(reference_trace PRIVATE Threads::Threads)
+add_test(NAME reference_trace_disabled_default COMMAND reference_trace)
 add_executable(spu_core_mix spu_core_mix_tests.cpp)
 add_test(NAME spu_core_mix_routing_and_gain COMMAND spu_core_mix)
 add_executable(ee_body_probe ee_body_probe_tests.cpp)
@@ -16,6 +43,14 @@ add_test(NAME ee_body_probe_read_only_bounds COMMAND ee_body_probe)
 add_executable(vif1_phase_time vif1_phase_time_tests.cpp)
 target_include_directories(vif1_phase_time PRIVATE ../runner)
 add_test(NAME vif1_phase_wait_and_capture_boundaries COMMAND vif1_phase_time)
+add_executable(perf_state perf_state_tests.cpp)
+target_include_directories(perf_state PRIVATE ../runner ../config)
+add_test(NAME perf_state COMMAND perf_state)
+set_tests_properties(perf_state PROPERTIES ENVIRONMENT
+    "DRAKENGARD_GS_CPU_PROFILE=0;DRAKENGARD_GS_GPU_TIME=0;DRAKENGARD_GS_FE_PROFILE=0;DRAKENGARD_PROFILE=0")
+add_executable(perf_overlay perf_overlay_tests.cpp)
+target_include_directories(perf_overlay PRIVATE ../runner ../config)
+add_test(NAME perf_overlay COMMAND perf_overlay)
 add_test(NAME bootstrap_interfaces COMMAND bootstrap_interfaces)
 include(../runner/cmake/signed_branches.cmake)
 set(branch_sources "${CMAKE_CURRENT_SOURCE_DIR}/signed_branch_fixture.cpp")
@@ -64,7 +99,6 @@ add_test(NAME gs_bilinear_exact COMMAND gs_bilinear)
 add_executable(gs_metrics gs_metrics_tests.cpp)
 target_include_directories(gs_metrics PRIVATE ../runner)
 add_test(NAME gs_production_metrics COMMAND gs_metrics)
-find_package(Threads REQUIRED)
 add_executable(gs_cpu_rows_lifetime gs_cpu_rows_lifetime_tests.cpp)
 target_include_directories(gs_cpu_rows_lifetime PRIVATE ../runner)
 target_link_libraries(gs_cpu_rows_lifetime PRIVATE Threads::Threads)
@@ -98,12 +132,117 @@ else()
     target_compile_options(vu0_sub PRIVATE -O2 -ffp-contract=off)
 endif()
 add_test(NAME vu0_sub_flags_and_constant COMMAND vu0_sub)
+add_executable(vu0_minmax vu0_minmax_tests.cpp)
+target_include_directories(vu0_minmax PRIVATE ../runner)
+add_test(NAME vu0_minmax_raw_order COMMAND vu0_minmax)
+add_executable(vu0_macro_ops vu0_macro_ops_tests.cpp)
+target_include_directories(vu0_macro_ops PRIVATE ../runner)
+if(MSVC)
+    target_compile_options(vu0_macro_ops PRIVATE /O2 /fp:precise /arch:AVX2)
+else()
+    target_compile_options(vu0_macro_ops PRIVATE -O2 -ffp-contract=off -msse4.1)
+endif()
+add_test(NAME vu0_macro_ops_upstream_semantics COMMAND vu0_macro_ops)
 add_executable(gs_path1_capture gs_path1_capture_tests.cpp)
+add_executable(gs_present_rate gs_present_rate_tests.cpp)
+add_executable(gs_dispatch_check gs_dispatch_check_tests.cpp)
+target_include_directories(gs_dispatch_check PRIVATE ../runner)
+add_test(NAME gs_dispatch_check_policy COMMAND gs_dispatch_check)
+add_executable(gs_upload_diagnostics gs_upload_diagnostics_tests.cpp)
+target_include_directories(gs_upload_diagnostics PRIVATE ../runner)
+add_test(NAME gs_upload_diagnostics_pages COMMAND gs_upload_diagnostics)
+target_include_directories(gs_present_rate PRIVATE ../runner)
+add_test(NAME gs_present_rate_ticks COMMAND gs_present_rate)
 target_include_directories(gs_path1_capture PRIVATE ../runner)
 add_test(NAME gs_path1_capture_bounds COMMAND gs_path1_capture)
 include(../runner/cmake/vu_micro.cmake)
+include(../runner/cmake/vu_upper.cmake)
+include(../runner/cmake/vu_lower.cmake)
 get_filename_component(vu_root "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/ps2recomp" ABSOLUTE)
+if(EXISTS "${vu_root}/ps2xRuntime/include/ps2_runtime_macros.h")
+    get_filename_component(repo_root "${CMAKE_CURRENT_SOURCE_DIR}/../.." REALPATH)
+    include(../runner/cmake/write_watch.cmake)
+    set(trace_macro_header "${CMAKE_CURRENT_BINARY_DIR}/combined_macros/ps2_runtime_macros.h")
+    drakengard_generate_write_watch_header("${vu_root}/ps2xRuntime/include/ps2_runtime_macros.h"
+        "${trace_macro_header}" "${repo_root}")
+    add_executable(trace_macro trace_macro_tests.cpp)
+    target_include_directories(trace_macro BEFORE PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/combined_macros"
+        ../runner "${vu_root}/ps2xRuntime/include" "${vu_root}/ps2xRuntime/src/lib"
+        "${vu_root}/ps2xIOP/include")
+    if(MSVC)
+        target_compile_options(trace_macro PRIVATE /arch:AVX2)
+    else()
+        target_compile_options(trace_macro PRIVATE -msse4.1)
+    endif()
+    add_executable(ee_fpu_compare_binding fpu_compare_binding_tests.cpp)
+    target_include_directories(ee_fpu_compare_binding BEFORE PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/combined_macros"
+        ../runner "${vu_root}/ps2xRuntime/include" "${vu_root}/ps2xRuntime/src/lib"
+        "${vu_root}/ps2xIOP/include")
+    if(MSVC)
+        target_compile_options(ee_fpu_compare_binding PRIVATE /arch:AVX2)
+    else()
+        target_compile_options(ee_fpu_compare_binding PRIVATE -msse4.1)
+    endif()
+    add_test(NAME ee_fpu_compare_generated_binding COMMAND ee_fpu_compare_binding)
+endif()
+if(TARGET trace_macro)
+    add_test(NAME reference_trace_macro COMMAND "${CMAKE_COMMAND}" -E env
+        "DRAKENGARD_BIOS_TRACE=${CMAKE_CURRENT_BINARY_DIR}/trace_macro_trace.bin"
+        "DRAKENGARD_EE_WRITE_WATCH=0x140" $<TARGET_FILE:trace_macro>)
+    add_test(NAME reference_trace_macro_disabled COMMAND "${CMAKE_COMMAND}" -E env
+        --unset=DRAKENGARD_BIOS_TRACE "DRAKENGARD_EE_WRITE_WATCH=0x140" $<TARGET_FILE:trace_macro> --no-trace-check)
+    add_test(NAME reference_trace_cross_language COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/reference_trace_cpp_fixture.py"
+        $<TARGET_FILE:reference_trace> $<TARGET_FILE:trace_macro>)
+else()
+    add_test(NAME reference_trace_cross_language COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/reference_trace_cpp_fixture.py"
+        $<TARGET_FILE:reference_trace>)
+endif()
 if(EXISTS "${vu_root}/ps2xRuntime/include/runtime/gs/gs_types.h")
+    if(WIN32)
+        add_executable(gs_cross_alias_gpu gs_cross_alias_gpu_tests.cpp)
+        target_include_directories(gs_cross_alias_gpu PRIVATE ../runner
+            "${vu_root}/ps2xRuntime/include")
+        target_link_libraries(gs_cross_alias_gpu PRIVATE opengl32 gdi32 user32)
+        add_test(NAME gs_cross_alias_gpu_ordering COMMAND gs_cross_alias_gpu)
+        set_tests_properties(gs_cross_alias_gpu_ordering PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    endif()
+    include(../runner/cmake/gs_progressive_types.cmake)
+    include(../runner/cmake/gif_image2.cmake)
+    set(gs_progressive_private "${CMAKE_CURRENT_BINARY_DIR}/private_headers")
+    drakengard_generate_progressive_gs_types(
+        "${vu_root}/ps2xRuntime/include/runtime/gs/gs_types.h" "${gs_progressive_private}")
+    set(gif_image_frontend "${CMAKE_CURRENT_BINARY_DIR}/private_gif_image2_GsFrontend.cpp")
+    file(READ "${vu_root}/ps2xRuntime/src/lib/gs/gs_frontend.cpp" gif_image_frontend_source)
+    drakengard_enable_gif_image2_frontend(gif_image_frontend_source)
+    file(CONFIGURE OUTPUT "${gif_image_frontend}" CONTENT "${gif_image_frontend_source}" @ONLY)
+    set(gif_image_arbiter "${CMAKE_CURRENT_BINARY_DIR}/private_gif_image2_GifArbiter.cpp")
+    file(READ "${vu_root}/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp" gif_image_arbiter_source)
+    drakengard_enable_gif_image2_arbiter(gif_image_arbiter_source)
+    file(CONFIGURE OUTPUT "${gif_image_arbiter}" CONTENT "${gif_image_arbiter_source}" @ONLY)
+    set(gif_image_memory "${CMAKE_CURRENT_BINARY_DIR}/private_gif_image2_Memory.cpp")
+    file(READ "${vu_root}/ps2xRuntime/src/lib/ps2_memory.cpp" gif_image_memory_source)
+    drakengard_enable_gif_image2_memory(gif_image_memory_source)
+    file(CONFIGURE OUTPUT "${gif_image_memory}" CONTENT "${gif_image_memory_source}" @ONLY)
+    add_executable(gs_gif_image2 gs_gif_image2_tests.cpp "${gif_image_frontend}"
+        "${gif_image_arbiter}" "${vu_root}/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp"
+        "${vu_root}/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp" "${gif_image_memory}"
+        "${vu_root}/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp")
+    target_include_directories(gs_gif_image2 BEFORE PRIVATE "${gs_progressive_private}"
+        ../runner "${vu_root}/ps2xRuntime/include" "${vu_root}/ps2xRuntime/src/lib"
+        "${vu_root}/ps2xRuntime/src/lib/gs" "${vu_root}/ps2xRuntime/src/lib/Kernel")
+    target_link_libraries(gs_gif_image2 PRIVATE Threads::Threads)
+    add_test(NAME gs_gif_image2_upload COMMAND gs_gif_image2)
+    add_executable(gs_progressive_source gs_progressive_source_tests.cpp)
+    target_include_directories(gs_progressive_source BEFORE PRIVATE
+        "${gs_progressive_private}" ../runner "${vu_root}/ps2xRuntime/include")
+    add_test(NAME gs_progressive_source_tracker COMMAND gs_progressive_source)
+    include("${CMAKE_CURRENT_LIST_DIR}/progressive_gpu.cmake")
+    add_executable(gs_gif_tick gs_gif_tick_tests.cpp)
+    target_include_directories(gs_gif_tick PRIVATE ../runner)
+    target_link_libraries(gs_gif_tick PRIVATE Threads::Threads)
+    add_test(NAME gs_gif_submission_tick COMMAND gs_gif_tick)
     add_executable(gs_colclamp gs_colclamp_tests.cpp)
     target_include_directories(gs_colclamp PRIVATE ../runner "${vu_root}/ps2xRuntime/include")
     add_test(NAME gs_color_clamp_and_wrap COMMAND gs_colclamp)
@@ -151,12 +290,16 @@ if(EXISTS "${vu_root}/ps2xRuntime/include/runtime/gs/gs_types.h")
 endif()
 set(vu_core "${CMAKE_CURRENT_BINARY_DIR}/private_vf0_VuCore.cpp")
 if(EXISTS "${vu_root}/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp")
+    add_executable(gs_upload_fragment gs_upload_fragment_tests.cpp)
+    target_include_directories(gs_upload_fragment PRIVATE ../runner "${vu_root}/ps2xRuntime/include")
+    add_test(NAME gs_upload_fragment_addresses COMMAND gs_upload_fragment)
     set(vu_headers "${CMAKE_CURRENT_BINARY_DIR}/private_headers")
     set(vu_upper "${CMAKE_CURRENT_BINARY_DIR}/private_VuUpper.cpp")
+    set(vu_lower "${CMAKE_CURRENT_BINARY_DIR}/private_VuLower.cpp")
     drakengard_prepare_micro_vf0("${vu_root}" "${vu_core}" "${vu_headers}")
     drakengard_prepare_vu_upper("${vu_root}" "${vu_upper}")
-    add_executable(vu_micro_vf0 vu_micro_vf0_tests.cpp "${vu_core}" "${vu_upper}"
-        "${vu_root}/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp")
+    drakengard_prepare_vu_lower("${vu_root}" "${vu_lower}")
+    add_executable(vu_micro_vf0 vu_micro_vf0_tests.cpp "${vu_core}" "${vu_upper}" "${vu_lower}")
     target_include_directories(vu_micro_vf0 PRIVATE "${vu_headers}" ../runner "${vu_root}/ps2xRuntime/include"
         "${vu_root}/ps2xRuntime/src/lib/vu")
     target_link_libraries(vu_micro_vf0 PRIVATE Threads::Threads)
@@ -166,6 +309,48 @@ if(EXISTS "${vu_root}/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp")
         target_compile_options(vu_micro_vf0 PRIVATE -O2 -ffp-contract=off)
     endif()
     add_test(NAME vu_micro_vf0_pair_and_flags COMMAND vu_micro_vf0)
+    add_executable(vu_mtvu vu_mtvu_tests.cpp "${vu_core}" "${vu_upper}" "${vu_lower}")
+    target_include_directories(vu_mtvu PRIVATE "${vu_headers}" ../runner "${vu_root}/ps2xRuntime/include"
+        "${vu_root}/ps2xRuntime/src/lib/vu")
+    target_link_libraries(vu_mtvu PRIVATE Threads::Threads)
+    if(MSVC)
+        target_compile_options(vu_mtvu PRIVATE /O2 /fp:precise)
+    else()
+        target_compile_options(vu_mtvu PRIVATE -O2 -ffp-contract=off)
+    endif()
+    add_test(NAME vu_mtvu COMMAND "${CMAKE_COMMAND}" -E env
+        --unset=DRAKENGARD_MICRO_VF0_TRACE
+        --unset=DRAKENGARD_CAIM_VIF_TRACE
+        --unset=DRAKENGARD_VIF1_PHASES
+        --unset=DRAKENGARD_VIF1_PROFILE
+        --unset=DRAKENGARD_VU_DECODE_PROFILE
+        --unset=DRAKENGARD_PROFILE
+        --unset=DRAKENGARD_VU_OPCODE_PROFILE
+        DRAKENGARD_MTVU=1 DRAKENGARD_VU_FAST_BLOCK=1
+        DRAKENGARD_PATH1_CAPTURE_OUTPUT=synthetic $<TARGET_FILE:vu_mtvu>)
+    set_tests_properties(vu_mtvu PROPERTIES TIMEOUT 30)
+    add_executable(vu_state_snapshot vu_state_snapshot_tests.cpp "${vu_core}" "${vu_upper}" "${vu_lower}")
+    target_include_directories(vu_state_snapshot PRIVATE "${vu_headers}" ../runner "${vu_root}/ps2xRuntime/include"
+        "${vu_root}/ps2xRuntime/src/lib/vu")
+    target_link_libraries(vu_state_snapshot PRIVATE Threads::Threads)
+    if(MSVC)
+        target_compile_options(vu_state_snapshot PRIVATE /O2 /fp:precise)
+    else()
+        target_compile_options(vu_state_snapshot PRIVATE -O2 -ffp-contract=off)
+    endif()
+    add_test(NAME vu_state_snapshot COMMAND vu_state_snapshot "${CMAKE_CURRENT_BINARY_DIR}/vu_state_snapshot.bin")
+    set_tests_properties(vu_state_snapshot PROPERTIES TIMEOUT 30)
+    add_executable(vu_fast_block vu_fast_block_tests.cpp "${vu_core}" "${vu_upper}" "${vu_lower}")
+    target_include_directories(vu_fast_block PRIVATE "${vu_headers}" ../runner "${vu_root}/ps2xRuntime/include"
+        "${vu_root}/ps2xRuntime/src/lib/vu")
+    target_compile_definitions(vu_fast_block PRIVATE DRAKENGARD_VU_FAST_BLOCK_TEST)
+    target_link_libraries(vu_fast_block PRIVATE Threads::Threads)
+    if(MSVC)
+        target_compile_options(vu_fast_block PRIVATE /O2 /fp:precise)
+    else()
+        target_compile_options(vu_fast_block PRIVATE -O2 -ffp-contract=off)
+    endif()
+    add_test(NAME vu_fast_block_differential COMMAND vu_fast_block)
 else()
     message(STATUS "Micro VU integration test skipped: local pinned upstream checkout is absent")
 endif()
@@ -213,3 +398,156 @@ target_include_directories(host_audio_lifecycle PRIVATE audio_backend_fixture ..
 target_link_libraries(host_audio_lifecycle PRIVATE Threads::Threads)
 add_test(NAME host_audio_callback_lifecycle COMMAND host_audio_lifecycle)
 set_tests_properties(host_audio_callback_lifecycle PROPERTIES TIMEOUT 10)
+add_executable(ee_mmi_isa_helpers ee_mmi_isa_helper_tests.cpp)
+target_include_directories(ee_mmi_isa_helpers BEFORE PRIVATE mmi_isa_fixture ../runner)
+target_compile_definitions(ee_mmi_isa_helpers PRIVATE NDEBUG)
+add_test(NAME ee_mmi_isa_helper_vectors COMMAND ee_mmi_isa_helpers)
+add_executable(ee_mmi_isa_reference ee_mmi_isa_reference_tests.cpp)
+add_test(NAME ee_mmi_isa_reference_vectors COMMAND ee_mmi_isa_reference)
+add_test(NAME ee_mmi_isa_prepare_strict COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/test_ee_mmi_isa_prepare.py"
+    "${CMAKE_COMMAND}" "${CMAKE_CURRENT_BINARY_DIR}"
+    "${CMAKE_BUILD_TYPE}" "${CMAKE_CONFIGURATION_TYPES}")
+set(mmi_prepare_compile_dir "${CMAKE_CURRENT_BINARY_DIR}/mmi_isa_prepare_compile")
+file(MAKE_DIRECTORY "${mmi_prepare_compile_dir}")
+set(mmi_prepare_regeneration_trigger "${mmi_prepare_compile_dir}/regenerate.txt")
+if(NOT EXISTS "${mmi_prepare_regeneration_trigger}")
+    file(WRITE "${mmi_prepare_regeneration_trigger}" "initial\n")
+endif()
+file(READ "${mmi_prepare_regeneration_trigger}" mmi_prepare_trigger_value)
+file(WRITE "${mmi_prepare_compile_dir}/configured-trigger.txt" "${mmi_prepare_trigger_value}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${mmi_prepare_regeneration_trigger}")
+set(mmi_prepare_compile_sources)
+foreach(mmi_case missing-header existing-header duplicate-headers disabled-header
+        conditional-header literal-directives rd-zero mixed-raw-prepared)
+    set(mmi_source "${mmi_prepare_compile_dir}/${mmi_case}.cpp")
+    if(NOT EXISTS "${mmi_source}")
+        file(WRITE "${mmi_source}" "void mmi_prepare_compile_placeholder() {}\n")
+    endif()
+    list(APPEND mmi_prepare_compile_sources "${mmi_source}")
+endforeach()
+set(mmi_source "${mmi_prepare_compile_dir}/no-replacement.cpp")
+if(NOT EXISTS "${mmi_source}")
+    file(WRITE "${mmi_source}" "void mmi_prepare_compile_placeholder() {}\n")
+endif()
+list(APPEND mmi_prepare_compile_sources "${mmi_source}")
+add_library(ee_mmi_isa_prepared_compile OBJECT EXCLUDE_FROM_ALL ${mmi_prepare_compile_sources})
+target_include_directories(ee_mmi_isa_prepared_compile BEFORE PRIVATE mmi_isa_fixture ../runner)
+target_compile_definitions(ee_mmi_isa_prepared_compile PRIVATE MMI_HEADER_ORDER_PROBE)
+set(mmi_prepare_pch "${mmi_prepare_compile_dir}/mmi_prepare_pch.h")
+if(NOT EXISTS "${mmi_prepare_pch}")
+    file(WRITE "${mmi_prepare_pch}" "#pragma once\nstruct MmiPreparePchProbe {};\n")
+endif()
+target_precompile_headers(ee_mmi_isa_prepared_compile PRIVATE "${mmi_prepare_pch}")
+add_test(NAME ee_mmi_isa_overlay_source_lists COMMAND "${CMAKE_COMMAND}"
+    "-DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/../.."
+    "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/ee_mmi_isa_cmake_fixture"
+    "-DTEST_GENERATOR=${CMAKE_GENERATOR}"
+    "-DTEST_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/ee_mmi_isa_cmake_tests.cmake")
+add_test(NAME ee_mmi_isa_configure_dependencies COMMAND "${CMAKE_COMMAND}"
+    "-DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/../.."
+    "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/ee_mmi_isa_configure_dependency_fixture"
+    "-DTEST_GENERATOR=${CMAKE_GENERATOR}"
+    "-DTEST_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/ee_mmi_isa_configure_dependency_tests.cmake")
+add_test(NAME ee_mmi_isa_private_header_path COMMAND "${CMAKE_COMMAND}" -E env
+    "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/test_ee_mmi_isa_private_header_path.py"
+    "${CMAKE_COMMAND}" "${CMAKE_GENERATOR}" "${CMAKE_MAKE_PROGRAM}" "${CMAKE_CXX_COMPILER}"
+    "${CMAKE_CXX_COMPILER_ID}" "$<CONFIG>"
+    "${CMAKE_GENERATOR_PLATFORM}" "${CMAKE_GENERATOR_TOOLSET}")
+set_tests_properties(ee_mmi_isa_private_header_path PROPERTIES TIMEOUT 60)
+file(GLOB mmi_lift_candidates LIST_DIRECTORIES true
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../generated/lift-*")
+set(mmi_production_available FALSE)
+set(mmi_private_header_dir
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../build/native/private_headers")
+if(DEFINED DRAKENGARD_MMI_PRIVATE_HEADER_DIR AND
+   NOT DRAKENGARD_MMI_PRIVATE_HEADER_DIR STREQUAL "")
+    set(mmi_private_header_dir "${DRAKENGARD_MMI_PRIVATE_HEADER_DIR}")
+    if(NOT IS_DIRECTORY "${mmi_private_header_dir}")
+        message(FATAL_ERROR
+            "DRAKENGARD_MMI_PRIVATE_HEADER_DIR does not exist: ${mmi_private_header_dir}")
+    endif()
+    if(NOT EXISTS "${mmi_private_header_dir}/runtime/ps2_vu1.h")
+        message(FATAL_ERROR
+            "DRAKENGARD_MMI_PRIVATE_HEADER_DIR is missing runtime/ps2_vu1.h: ${mmi_private_header_dir}")
+    endif()
+endif()
+list(LENGTH mmi_lift_candidates mmi_lift_count)
+if(mmi_lift_count EQUAL 1)
+    list(GET mmi_lift_candidates 0 mmi_generated_dir)
+    file(GLOB mmi_generated_sources LIST_DIRECTORIES false "${mmi_generated_dir}/*.cpp")
+    set(mmi_production_prerequisites
+        "${mmi_generated_dir}/register_functions.cpp"
+        "${mmi_private_header_dir}/runtime/ps2_vu1.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/ps2recomp/ps2xRuntime/include/ps2_runtime.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/ps2recomp/ps2xRuntime/include/ps2_runtime_macros.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/ps2recomp/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/ps2recomp/ps2xIOP/include/ps2x/iop/iop_types.h")
+    set(mmi_production_available TRUE)
+    if(NOT mmi_generated_sources)
+        set(mmi_production_available FALSE)
+    endif()
+    foreach(required_file IN LISTS mmi_production_prerequisites)
+        if(NOT EXISTS "${required_file}")
+            set(mmi_production_available FALSE)
+        endif()
+    endforeach()
+else()
+    message(STATUS "Private EE MMI production-binding test skipped (no unique local lift directory)")
+endif()
+find_program(MMI_TEST_CLANGXX NAMES clang++)
+if(mmi_production_available AND MMI_TEST_CLANGXX)
+    add_test(NAME ee_mmi_isa_production_bindings COMMAND "${CMAKE_COMMAND}" -E env
+        "CXX=${MMI_TEST_CLANGXX}" "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/run_ee_mmi_isa_test.py"
+        "${mmi_generated_dir}" "${mmi_private_header_dir}")
+    set_tests_properties(ee_mmi_isa_production_bindings PROPERTIES TIMEOUT 150)
+else()
+    message(STATUS "Private EE MMI production-binding test skipped (local generated inputs, headers, or clang++ unavailable)")
+endif()
+add_executable(sampling_profiler_smoke sampling_profiler_tests.cpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/../runner/sampling_profiler.cpp")
+target_include_directories(sampling_profiler_smoke PRIVATE ../runner)
+target_link_libraries(sampling_profiler_smoke PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+if(MSVC)
+    target_compile_options(sampling_profiler_smoke PRIVATE /O2)
+else()
+    target_compile_options(sampling_profiler_smoke PRIVATE -O2)
+endif()
+add_test(NAME sampling_profiler_smoke COMMAND "${CMAKE_COMMAND}" -E env
+    --unset=DRAKENGARD_PROFILE_SAMPLES_GATED
+    DRAKENGARD_PROFILE_SAMPLES=0.4
+    DRAKENGARD_PROFILE_SAMPLES_DELAY=0.05
+    "DRAKENGARD_PROFILE_SAMPLES_OUT=${CMAKE_CURRENT_BINARY_DIR}/sampling_profiler_smoke.txt"
+    $<TARGET_FILE:sampling_profiler_smoke>
+    "${CMAKE_CURRENT_BINARY_DIR}/sampling_profiler_smoke.txt")
+set_tests_properties(sampling_profiler_smoke PROPERTIES TIMEOUT 20)
+add_test(NAME sampling_profiler_gated COMMAND "${CMAKE_COMMAND}" -E env
+    DRAKENGARD_PROFILE_SAMPLES=0.4
+    DRAKENGARD_PROFILE_SAMPLES_DELAY=0.05
+    DRAKENGARD_PROFILE_SAMPLES_GATED=1
+    "DRAKENGARD_PROFILE_SAMPLES_OUT=${CMAKE_CURRENT_BINARY_DIR}/sampling_profiler_gated.txt"
+    $<TARGET_FILE:sampling_profiler_smoke>
+    "${CMAKE_CURRENT_BINARY_DIR}/sampling_profiler_gated.txt")
+set_tests_properties(sampling_profiler_gated PROPERTIES TIMEOUT 20)
+add_test(NAME sampling_profiler_disabled COMMAND "${CMAKE_COMMAND}" -E env
+    --unset=DRAKENGARD_PROFILE_SAMPLES
+    --unset=DRAKENGARD_PROFILE_SAMPLES_DELAY
+    --unset=DRAKENGARD_PROFILE_SAMPLES_OUT
+    --unset=DRAKENGARD_PROFILE_SAMPLES_GATED
+    $<TARGET_FILE:sampling_profiler_smoke>
+    "${CMAKE_CURRENT_BINARY_DIR}/sampling_profiler_disabled.txt")
+set_tests_properties(sampling_profiler_disabled PROPERTIES TIMEOUT 20)
+add_executable(gs_gif_wait_profile_smoke gs_gif_wait_profile_tests.cpp)
+target_include_directories(gs_gif_wait_profile_smoke PRIVATE ../runner)
+target_link_libraries(gs_gif_wait_profile_smoke PRIVATE Threads::Threads)
+add_test(NAME gs_gif_wait_profile_ungated COMMAND "${CMAKE_COMMAND}" -E env
+    --unset=DRAKENGARD_PROFILE_SAMPLES_GATED
+    $<TARGET_FILE:gs_gif_wait_profile_smoke> ungated)
+add_test(NAME gs_gif_wait_profile_gated COMMAND "${CMAKE_COMMAND}" -E env
+    DRAKENGARD_PROFILE_SAMPLES_GATED=1
+    $<TARGET_FILE:gs_gif_wait_profile_smoke> gated)
+set_tests_properties(gs_gif_wait_profile_ungated gs_gif_wait_profile_gated PROPERTIES TIMEOUT 5)

@@ -1,106 +1,479 @@
 #include "gs_gpu_context.h"
+#include "perf_state.h"
 #include "ps2_runtime.h"
 #include "verify_input.h"
 #include "iop_bridge.h"
-#include "firmware_functions.h"
 #include "capture/guest_frame_capture.h"
 #include "gs_production_metrics.h"
 #include "host_pad_input.h"
 #include "host_audio_output.h"
+#include "DrakengardConfig.h"
+#include "ConfigManager.h"
+#include "ActionBindings.h"
+#include "test_menu.h"
+#include "direct_input.h"
 #include "runtime/ee_scheduler.h"
 #include "ee_write_watch.h"
+#include "native_save_dir.h"
+#include "reference_trace.h"
 #include <exception>
 #include <iostream>
 #include <memory>
-
 #include <filesystem>
 #include <fstream>
+#include <ios>
+#include <optional>
 #include <array>
+#include <algorithm>
 #include <cstdlib>
+#include <string>
+#include <chrono>
+#include <cctype>
+#include <vector>
+#include <charconv>
+#include <cstdint>
+
+namespace {
+struct SilentAudioProbe {
+    uint64_t producedFrames{}, nonzeroFrames{}, firstNonzeroFrame{};
+    bool active{};
+    void push(std::array<int32_t,2> pcm) noexcept {
+        const auto frame=++producedFrames;
+        if (pcm[0] || pcm[1]) {
+            ++nonzeroFrames;
+            if (!firstNonzeroFrame) firstNonzeroFrame=frame;
+        }
+    }
+    void report() const {
+        const auto stats=drakengard::getEzSoundAudioStats();
+        std::cerr << "[ezsound-audio-probe] produced_frames=" << producedFrames
+                  << " nonzero_frames=" << nonzeroFrames
+                  << " decoded_frames=" << stats.decodedFrames
+                  << " decoded_samples=" << stats.decodedSamples
+                  << " dropped=" << stats.droppedSamples
+                  << " underruns=" << stats.underruns
+                  << " first_nonzero_frame=" << firstNonzeroFrame << '\n';
+    }
+    ~SilentAudioProbe() {
+        if (!active) return;
+        drakengard::setCooperativeAudioSink({});
+        report();
+    }
+};
+
+bool samePath(std::filesystem::path left, std::filesystem::path right) {
+    left = left.lexically_normal();
+    right = right.lexically_normal();
+#ifdef _WIN32
+    auto a = left.generic_string();
+    auto b = right.generic_string();
+    std::transform(a.begin(), a.end(), a.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::transform(b.begin(), b.end(), b.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return a == b;
+#else
+    return left == right;
+#endif
+}
+
+bool aliasesPath(const std::filesystem::path& left, const std::filesystem::path& right) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const auto leftAbsolute = fs::absolute(left, ec).lexically_normal();
+    if (ec) return true;
+    const auto rightAbsolute = fs::absolute(right, ec).lexically_normal();
+    if (ec) return true;
+    if (samePath(leftAbsolute, rightAbsolute)) return true;
+    const auto leftCanonical = fs::weakly_canonical(leftAbsolute, ec);
+    if (ec) return true;
+    const auto rightCanonical = fs::weakly_canonical(rightAbsolute, ec);
+    if (ec) return true;
+    if (samePath(leftCanonical, rightCanonical)) return true;
+    ec.clear();
+    const bool equivalent = fs::equivalent(leftAbsolute, rightAbsolute, ec);
+    return !ec && equivalent;
+}
+
+bool extractBootElf(const std::filesystem::path& base, const std::filesystem::path& destinationArg,
+                    const std::filesystem::path& isoArg) {
+    namespace fs = std::filesystem;
+    constexpr std::streamoff offset = 287 * 2048;
+    constexpr std::streamsize size = 4873284;
+    const fs::path dataDir = base / "data";
+    const fs::path destination = dataDir / "boot.elf";
+    fs::path temp;
+    try {
+        std::error_code ec;
+        if (!aliasesPath(destinationArg, destination) || aliasesPath(destinationArg, isoArg)) return false;
+        const auto dataStatus = fs::symlink_status(dataDir, ec);
+        if (ec && ec != std::errc::no_such_file_or_directory) return false;
+        if (!ec && fs::is_symlink(dataStatus)) return false;
+        ec.clear();
+        if (!fs::exists(dataStatus)) {
+            if (!fs::create_directory(dataDir, ec) || ec) return false;
+        } else if (!fs::is_directory(dataStatus)) return false;
+
+        const auto destinationStatus = fs::symlink_status(destination, ec);
+        if (ec && ec != std::errc::no_such_file_or_directory) return false;
+        if (!ec && fs::is_symlink(destinationStatus)) return false;
+        if (!ec && fs::exists(destinationStatus) && !fs::is_regular_file(destinationStatus)) return false;
+        if (!ec && fs::exists(destinationStatus) && fs::hard_link_count(destination, ec) > 1) return false;
+        if (ec && ec != std::errc::no_such_file_or_directory) return false;
+        ec.clear();
+        if (fs::exists(destination) && aliasesPath(destination, isoArg)) return false;
+
+        std::ifstream input(isoArg, std::ios::binary);
+        if (!input) return false;
+        input.seekg(offset);
+        std::vector<char> bytes(static_cast<std::size_t>(size));
+        input.read(bytes.data(), size);
+        if (input.gcount() != size || bytes[0] != '\x7f' || bytes[1] != 'E' ||
+            bytes[2] != 'L' || bytes[3] != 'F' || bytes[4] != '\x01' ||
+            bytes[5] != '\x01' || bytes[6] != '\x01') return false;
+
+        temp = dataDir / ("boot.elf.tmp." +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        if (fs::exists(temp)) return false;
+        const auto fail = [&]() {
+            std::error_code cleanupError;
+            fs::remove(temp, cleanupError);
+            return false;
+        };
+        {
+            std::ofstream output(temp, std::ios::binary | std::ios::trunc);
+            if (!output) return fail();
+            output.write(bytes.data(), size);
+            if (!output) {
+                output.close();
+                return fail();
+            }
+        }
+        if (!verifyEuropeElf(temp.string().c_str())) return fail();
+        fs::rename(temp, destination, ec);
+        if (ec) return fail();
+        temp.clear();
+        return true;
+    } catch (...) {
+        std::error_code ec;
+        if (!temp.empty()) fs::remove(temp, ec);
+        return false;
+    }
+}
+
+bool looksLikeRawCard(const std::filesystem::path& path) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const auto status = fs::symlink_status(path, ec);
+    if (!ec && fs::is_regular_file(status)) return true;
+    std::string extension = path.extension().string();
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return extension == ".ps2" || extension == ".mcd";
+}
+
+std::optional<std::filesystem::path> environmentPath(const char* name) {
+    const char* value = std::getenv(name);
+    if (!value || !*value) return std::nullopt;
+    return std::filesystem::path(value);
+}
+
+int slotFromFileName(const std::filesystem::path& path) {
+    std::string name = path.filename().string();
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (name.rfind("slot", 0) != 0 || name.size() < 8 || name.substr(name.size() - 4) != ".dat")
+        return 0;
+    const std::string digits = name.substr(4, name.size() - 8);
+    int value = 0;
+    const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), value);
+    return !digits.empty() && error == std::errc{} && end == digits.data() + digits.size() &&
+        value > 0 ? value : 0;
+}
+
+void setDefaultEnvironment(bool iniMode) {
+#ifdef _WIN32
+    if (iniMode) {
+        _putenv_s("DRAKENGARD_VIRTUAL_PAD", "1");
+        _putenv_s("DRAKENGARD_IOP_VIDEO_EVENTS", "1");
+        std::cerr.unsetf(std::ios_base::unitbuf);
+    }
+    if (!std::getenv("DRAKENGARD_INTERNAL_SCALE")) _putenv_s("DRAKENGARD_INTERNAL_SCALE", "1");
+    if (!std::getenv("DRAKENGARD_CPU_GS_WORKER")) _putenv_s("DRAKENGARD_CPU_GS_WORKER", "1");
+    if (!std::getenv("DRAKENGARD_GS_DIRECT_TINY")) _putenv_s("DRAKENGARD_GS_DIRECT_TINY", "1");
+    if (!std::getenv("DRAKENGARD_VU_FAST_BLOCK")) _putenv_s("DRAKENGARD_VU_FAST_BLOCK", "1");
+#else
+    if (iniMode) {
+        setenv("DRAKENGARD_VIRTUAL_PAD", "1", 1);
+        setenv("DRAKENGARD_IOP_VIDEO_EVENTS", "1", 1);
+        std::cerr.unsetf(std::ios_base::unitbuf);
+    }
+    if (!std::getenv("DRAKENGARD_INTERNAL_SCALE")) setenv("DRAKENGARD_INTERNAL_SCALE", "1", 1);
+    if (!std::getenv("DRAKENGARD_CPU_GS_WORKER")) setenv("DRAKENGARD_CPU_GS_WORKER", "1", 1);
+    if (!std::getenv("DRAKENGARD_GS_DIRECT_TINY")) setenv("DRAKENGARD_GS_DIRECT_TINY", "1", 1);
+    if (!std::getenv("DRAKENGARD_VU_FAST_BLOCK")) setenv("DRAKENGARD_VU_FAST_BLOCK", "1", 1);
+#endif
+}
+
+struct ActionBindingRuntime {
+    std::string profile;
+    std::string device{"keyboard"};
+    drakengard::ActionBindings bindings;
+    bool applied{};
+    bool attempted{};
+};
+
+void refreshActionBindings(ActionBindingRuntime& state, const std::filesystem::path& configDir,
+                           const std::string& activeProfile, const std::string& activeDevice) {
+    if (state.attempted && state.profile == activeProfile && state.device == activeDevice) return;
+    state = ActionBindingRuntime{};
+    state.profile = activeProfile;
+    state.device = activeDevice;
+    state.attempted = true;
+    if (!drakengard::validControlProfileName(activeProfile)) return;
+    const auto path = drakengard::actionBindingsPath(configDir, activeProfile);
+    if (path.empty()) return;
+    std::error_code ec;
+    const auto status = std::filesystem::symlink_status(path, ec);
+    if (ec == std::errc::no_such_file_or_directory) {
+        std::cerr << "[action-bindings] warning: missing bindings file " << path
+                  << "; using legacy controls\n";
+        return;
+    }
+    if (ec) {
+        std::cerr << "[action-bindings] warning: cannot inspect " << path << ": " << ec.message()
+                  << "; using legacy controls\n";
+        return;
+    }
+    if (!std::filesystem::exists(status)) {
+        std::cerr << "[action-bindings] warning: missing bindings file " << path
+                  << "; using legacy controls\n";
+        return;
+    }
+    if (std::filesystem::is_symlink(status) || !std::filesystem::is_regular_file(status)) {
+        std::cerr << "[action-bindings] warning: refusing non-regular bindings file " << path
+                  << "; using legacy controls\n";
+        return;
+    }
+    std::string error;
+    if (!state.bindings.loadFile(path, activeProfile, activeDevice, &error)) {
+        std::cerr << "[action-bindings] warning: "
+                  << (error.empty() ? "invalid bindings file" : error) << " (" << path
+                  << "); using legacy controls\n";
+        state.bindings = {};
+        return;
+    }
+    state.applied = true;
+    std::cerr << "[action-bindings] loaded profile=" << activeProfile
+              << " device=" << activeDevice
+              << " file=" << path.string() << '\n';
+}
+
+drakengard::ControlSettings effectiveControls(const drakengard::config::DrakengardConfig& cfg,
+                                              const ActionBindingRuntime& state) {
+    auto controls = cfg.controls;
+    if (state.applied && state.profile == controls.active &&
+        state.device == controls.activeProfile().device) {
+        if (const auto it = controls.profiles.find(controls.active); it != controls.profiles.end())
+            it->second = drakengard::applyActionBindings(it->second, state.bindings);
+    }
+    return controls;
+}
+}
+
+void drakengard::syncActiveNativeSaveFiles() {
+    std::lock_guard lock(activeNativeSaveFilesMutex);
+    if (activeNativeSaveFiles) activeNativeSaveFiles->syncNow();
+}
 
 int main(int argc, char** argv) {
-    std::array<std::string,12> params;
-    std::array<char*,13> args{};
+    drakengard::trace::enableFromEnv();
+    const auto base = std::filesystem::absolute(argv[0]).parent_path();
+    const auto configPath = base / "config" / "Drakengard.ini";
+    drakengard::config::setActiveConfigPath(configPath);
+    const bool iniMode = argc == 1;
+    drakengard::config::ConfigManager configManager;
+    drakengard::config::DrakengardConfig config;
     int volume = 0;
-    if (argc == 1) {
-        const auto base = std::filesystem::absolute(argv[0]).parent_path();
-        std::ifstream config(base / "Drakengard.ini");
-        params[0] = argv[0];
-        std::ifstream settings(base / "volume.txt");
-        int percent = 5;
-        if (!settings) volume = 5;
-        else if (settings >> percent && percent >= 0 && percent <= 100) volume = percent;
-        for (int i=1;i<=10;i++) {
-            if (!std::getline(config, params[i]) || params[i].empty()) {
-                std::cerr << "Missing or incomplete Drakengard.ini beside executable\n";
-                return 2;
-            }
-            if (i <= 2 || i%2 == 1)
-                params[i] = (base / params[i]).string();
+    std::filesystem::path elfPath;
+    std::filesystem::path isoPath;
+    std::optional<std::filesystem::path> nativeSaveDir;
+    int nativeSlot = 1;
+    bool nativeSlotExplicit = false;
+    for (const char* key : {"DRAKENGARD_MEMORY_CARD", "DRAKENGARD_READ_ONLY_MEMORY_CARD"}) {
+        if (auto card = environmentPath(key); card && looksLikeRawCard(*card)) {
+            std::cerr << "Raw PS2 memory-card images are not supported by the native HLE runner; "
+                         "use native saves/slotNN.dat files\n";
+            return 2;
         }
-        params[11] = "--ee-firmware-entry";
-        for (int i=0;i<12;i++) args[i] = params[i].data();
-        argc=12;
-        argv=args.data();
-#ifdef _WIN32
-        auto card = base / "saves" / "Slot1.ps2";
-        if (!std::getenv("DRAKENGARD_READ_ONLY_MEMORY_CARD") &&
-            !std::getenv("DRAKENGARD_MEMORY_CARD") && std::filesystem::is_regular_file(card))
-            _wputenv_s(L"DRAKENGARD_MEMORY_CARD", card.c_str());
-        _putenv_s("DRAKENGARD_VIRTUAL_PAD","1");
-        _putenv_s("DRAKENGARD_IOP_VIDEO_EVENTS","1");
-        _putenv_s("DRAKENGARD_IOP_RUNTIME_BUDGET","1000000");
-        if (!std::getenv("DRAKENGARD_INTERNAL_SCALE"))
-            _putenv_s("DRAKENGARD_INTERNAL_SCALE","1");
-        if (!std::getenv("DRAKENGARD_CPU_GS_WORKER"))
-            _putenv_s("DRAKENGARD_CPU_GS_WORKER","1");
-        if (!std::getenv("DRAKENGARD_GS_DIRECT_TINY"))
-            _putenv_s("DRAKENGARD_GS_DIRECT_TINY","1");
-        std::cerr.unsetf(std::ios_base::unitbuf);
-#endif
     }
-    if ((argc != 2 && argc != 3 && argc != 11 && argc != 12) ||
-        (argc == 12 && std::string(argv[11]) != "--ee-firmware-init" &&
-                       std::string(argv[11]) != "--ee-firmware-entry")) {
-        std::cerr << "Pass the locally verified boot ELF; use scripts/run_native.py\n";
+    for (const char* key : {"DRAKENGARD_NATIVE_SAVE_DIR", "DRAKENGARD_SAVE_DIR",
+                            "DRAKENGARD_SAVES_DIR"}) {
+        if (auto value = environmentPath(key)) {
+            nativeSaveDir = std::move(value);
+            break;
+        }
+    }
+    for (const char* key : {"DRAKENGARD_SAVE_FILE", "DRAKENGARD_SLOT_FILE"}) {
+        if (auto value = environmentPath(key)) {
+            const int slot = slotFromFileName(*value);
+            if (slot != 0) {
+                if (!nativeSaveDir) nativeSaveDir = value->parent_path();
+                nativeSlot = slot;
+                nativeSlotExplicit = true;
+                break;
+            }
+        }
+    }
+    for (const char* key : {"DRAKENGARD_SAVE_SLOT", "DRAKENGARD_NATIVE_SLOT"}) {
+        if (auto value = environmentPath(key)) {
+            const std::string text = value->string();
+            int slot = 0;
+            const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), slot);
+            if (!text.empty() && error == std::errc{} && end == text.data() + text.size() && slot > 0) {
+                nativeSlot = slot;
+                nativeSlotExplicit = true;
+                break;
+            }
+        }
+    }
+    if (!nativeSaveDir) {
+        if (auto card = environmentPath("DRAKENGARD_MEMORY_CARD"))
+            nativeSaveDir = std::move(card);
+    }
+
+    if (iniMode) {
+        std::string error;
+        if (!configManager.load(base, true, &error)) {
+            std::cerr << "Could not load config/Drakengard.ini: " << error << '\n';
+            return 2;
+        }
+        config = configManager.snapshot();
+        if (!drakengard::config::hasValidFirmwareShape(config)) {
+            std::cerr << "Invalid or incomplete firmware entries in config/Drakengard.ini\n";
+            return 2;
+        }
+        elfPath = base / config.firmware.bootElf;
+        isoPath = base / config.firmware.iso;
+        volume = config.volume;
+        if (const auto card = drakengard::config::resolveSafeActiveCard(base, config.activeCard)) {
+            if (slotFromFileName(*card)) {
+                if (!nativeSaveDir) nativeSaveDir = card->parent_path();
+            } else if (!nativeSaveDir && !looksLikeRawCard(*card)) {
+                nativeSaveDir = *card;
+            }
+        }
+    } else if (argc == 2 || argc == 3) {
+        configManager.load(base, false);
+        config = configManager.snapshot();
+        elfPath = argv[1];
+        isoPath = argc == 3 ? std::filesystem::path(argv[2]) : PS2Runtime::getIoPaths().cdImage;
+        if (isoPath.empty()) {
+            std::cerr << "Native HLE runner requires an ISO path or configured disc image\n";
+            return 2;
+        }
+    } else {
+        std::cerr << "Native HLE runner takes ELF and optional ISO (no firmware/BIOS arguments)\n";
         return 2;
     }
+    if (!nativeSlotExplicit)
+        nativeSlot = config.activeSlot > 0 ? config.activeSlot : 1;
+    ActionBindingRuntime actionBindings;
+    const auto configDir = base / "config";
+    refreshActionBindings(actionBindings, configDir, config.controls.active, config.controls.activeProfile().device);
+    drakengard::configurePerfOverlay(config.perfOverlay);
+    configManager.addListener([&](const drakengard::config::DrakengardConfig& cfg) {
+        const auto previousDevice = actionBindings.device;
+        drakengard::configurePerfOverlay(cfg.perfOverlay);
+        drakengard::configureDirectInput({cfg.mouse.sensitivity, cfg.mouse.invertX,
+                                          cfg.mouse.invertY, cfg.mouse.centerRate});
+        refreshActionBindings(actionBindings, configDir, cfg.controls.active, cfg.controls.activeProfile().device);
+        if (previousDevice != cfg.controls.activeProfile().device)
+            drakengard::directInputResetMouseLook();
+        applyHostPadControls(effectiveControls(cfg, actionBindings));
+    });
+    drakengard::configureDirectInput({config.mouse.sensitivity, config.mouse.invertX,
+                                      config.mouse.invertY, config.mouse.centerRate});
+    applyHostPadControls(effectiveControls(config, actionBindings));
+    drakengard::configureTestMenu(config.debug.testMenu, &configManager);
+    drakengard::configureTestMenuControls(configDir,
+        [&](const drakengard::ActionBindings& candidate, std::string* error) {
+            const auto snapshot = configManager.snapshot();
+            if (candidate.profile != snapshot.controls.active ||
+                candidate.device != snapshot.controls.activeProfile().device) {
+                if (error) *error = "Active profile or device changed";
+                return false;
+            }
+            const auto validation = candidate.validate();
+            const auto conflicts = candidate.findConflicts();
+            if (!validation.empty() || !conflicts.empty()) {
+                if (error) *error = !validation.empty() ? validation.front() : conflicts.front();
+                return false;
+            }
+            actionBindings.profile = candidate.profile;
+            actionBindings.device = candidate.device;
+            actionBindings.bindings = candidate;
+            actionBindings.applied = true;
+            actionBindings.attempted = true;
+            applyHostPadControls(effectiveControls(snapshot, actionBindings));
+            if (error) error->clear();
+            return true;
+        });
+    setDefaultEnvironment(iniMode);
+    if (!nativeSaveDir)
+        nativeSaveDir = iniMode ? (base / "saves") : (std::filesystem::current_path() / "saves");
+
     try {
-        if (!verifyEuropeElf(argv[1])) {
+        if (!verifyEuropeIso(isoPath.string().c_str())) {
+            std::cerr << "Native input refused: cannot hash file or wrong Europe ISO SHA-256\n";
+            return 2;
+        }
+        std::cout << "Verified Europe ISO SHA-256" << std::endl;
+        const auto trustedElf = base / "data" / "boot.elf";
+        if (!verifyEuropeElf(elfPath.string().c_str())) {
+            if (!extractBootElf(base, elfPath, isoPath)) {
+                std::cerr << "Boot ELF extraction refused or failed; destination was not replaced\n";
+                std::cerr << "Native input refused: cannot hash file or wrong Europe ELF SHA-256\n";
+                return 2;
+            }
+        } else if (!aliasesPath(elfPath, trustedElf) && !std::filesystem::is_regular_file(elfPath)) {
+            std::cerr << "Native input refused: ELF path is not a regular file\n";
+            return 2;
+        }
+        if (!verifyEuropeElf(elfPath.string().c_str())) {
             std::cerr << "Native input refused: cannot hash file or wrong Europe ELF SHA-256\n";
             return 2;
         }
         std::cout << "Verified Europe ELF SHA-256" << std::endl;
-        if (argc >= 3) {
-            if (!verifyEuropeIso(argv[2])) {
-                std::cerr << "Native input refused: cannot hash file or wrong Europe ISO SHA-256\n";
-                return 2;
-            }
-            std::cout << "Verified Europe ISO SHA-256" << std::endl;
-            PS2Runtime::IoPaths paths;
-            paths.cdImage = argv[2];
-            PS2Runtime::setIoPaths(paths);
-        }
-        if (argc >= 11) {
-            drakengard::prepareCooperativeIop({argv[3], argv[4], argv[5], argv[6],
-                argv[7], argv[8], argv[9], argv[10], argv[2]});
-        }
+
+        PS2Runtime::IoPaths paths = PS2Runtime::getIoPaths();
+        paths.cdImage = isoPath;
+        auto nativeSaves = std::make_unique<drakengard::NativeSaveFiles>(*nativeSaveDir, nativeSlot);
+        paths.mcRoot = nativeSaves->stagingRoot();
+        std::cerr << "[native-saves] saves=" << nativeSaves->savesDirectory()
+                  << " slot=" << nativeSaves->slotNumber()
+                  << " files=system.dat," << drakengard::NativeSaveFiles::slotFileName(nativeSlot)
+                  << " staging=" << paths.mcRoot << '\n';
+        PS2Runtime::setIoPaths(paths);
         auto runtime = std::make_unique<PS2Runtime>();
         struct Diagnostics {
             unsigned frames{};
             GuestFrameCapture capture;
             std::unique_ptr<drakengard::HostAudioOutput> audio;
+            SilentAudioProbe audioProbe;
         } diagnostics;
         runtime->setDebugUiCallbacks(
             [](PS2Runtime&, void*) {},
             [](PS2Runtime& rt, void* data) {
                 auto& state = *static_cast<Diagnostics*>(data);
+                drakengard::testMenuDrawOverlay();
                 pollVirtualPadInput();
+                pollDirectMouseCapture();
                 state.capture.observe(rt.gs());
                 drakengard::pollGsProductionMetrics();
                 auto& ticks = state.frames;
                 if (++ticks % 120 != 0) return;
-                if(state.audio) state.audio->reportProgress();
+                drakengard::trace::checkpoint(5, ticks);
+                if (state.audio) state.audio->reportProgress();
+                if (state.audioProbe.active) state.audioProbe.report();
                 const auto snapshot = rt.eeScheduler().snapshot();
                 std::cerr << "[diagnostic] frame=" << ticks << " sequence=" << snapshot.sequence
                           << " cycle=" << snapshot.eeCycle << " running=" << snapshot.runningThreadId;
@@ -113,12 +486,20 @@ int main(int argc, char** argv) {
                 std::cerr << std::endl;
             }, nullptr, &diagnostics);
         runtime->setMissingFunctionPolicy(PS2Runtime::MissingFunctionPolicy::Stop);
-        // File-driven diagnostics must progress without restoring/focusing the
-        // window. Raylib otherwise blocks EndDrawing while iconified, including
-        // guest-stop/error propagation. This changes host event waiting only.
-        const bool controlled=configureHostPadWindow();
+        const bool controlled = configureHostPadWindow();
+        const char* audioProbeSetting=std::getenv("DRAKENGARD_AUDIO_PROBE");
+        const bool audioProbeRequested=audioProbeSetting && std::string(audioProbeSetting)=="1";
         if (!runtime->initialize("Drakengard PAL RU | experimental")) return 3;
         drakengard::initializeRasterDevice();
+        drakengard::initializeNativeSif(*runtime);
+        const bool audioProbe=audioProbeRequested && controlled && hostPadWindowHiddenRequested();
+        if (audioProbe) {
+            diagnostics.audioProbe.active=true;
+            drakengard::setCooperativeAudioSink([&probe=diagnostics.audioProbe](std::array<int32_t,2> pcm) noexcept {
+                probe.push(pcm);
+            });
+            std::cerr << "[ezsound-audio-probe] enabled=silent hidden_controlled=1\n";
+        }
         if (volume && !controlled) {
             try {
                 diagnostics.audio = std::make_unique<drakengard::HostAudioOutput>(volume / 100.0f);
@@ -131,7 +512,7 @@ int main(int argc, char** argv) {
             finishHostPadWindowConfiguration();
             if (!hostPadWindowRunsAlways())
                 throw std::runtime_error("Host controller diagnostic requires an always-running window loop");
-            if(hostPadWindowHiddenRequested() && !hostPadWindowIsHidden())
+            if (hostPadWindowHiddenRequested() && !hostPadWindowIsHidden())
                 throw std::runtime_error("Hidden controller diagnostic window was not hidden");
             std::cerr << "[diagnostic-host] hidden_requested=" << hostPadWindowHiddenRequested()
                       << " hidden=" << hostPadWindowIsHidden() << '\n';
@@ -139,25 +520,30 @@ int main(int argc, char** argv) {
         }
         pollVirtualPadInput();
         diagnostics.capture.enable(runtime->gs());
-        if (!runtime->loadELF(argv[1])) return 4;
-        if (argc == 12) {
-            runFirmwareInitialization(*runtime, argv[7]);
-            if (std::string(argv[11]) == "--ee-firmware-init") return 5;
-            drakengard::enterGameAfterFirmware();
-            std::cerr << "[firmware-game-entry] start loaded ELF after guest BOOTEND; experimental, not full BIOS boot\n";
-        }
+        if (!runtime->loadELF(elfPath.string().c_str())) return 4;
+        // loadELF derives I/O paths from the ELF location, including mcRoot.
+        // Keep those paths and restore the isolated native-save staging root.
+        auto loadedPaths = PS2Runtime::getIoPaths();
+        loadedPaths.mcRoot = nativeSaves->stagingRoot();
+        PS2Runtime::setIoPaths(loadedPaths);
+        drakengard::trace::checkpoint(2);
         try { runtime->run(); }
         catch (...) {
+            releaseDirectMouseCapture();
+            drakengard::trace::checkpoint(6);
             drakengard::dumpEeWatchedWrites();
             try { diagnostics.capture.saveFinal(runtime->gs()); }
             catch (const std::exception& error) { std::cerr << "Final frame diagnostic failed: " << error.what() << '\n'; }
             throw;
         }
+        releaseDirectMouseCapture();
+        drakengard::trace::checkpoint(7);
         drakengard::dumpEeWatchedWrites();
         diagnostics.capture.saveFinal(runtime->gs());
         std::cerr << "Diagnostic run ended; this is not a playable-port acceptance result\n";
         return 5;
     } catch (const std::exception& error) {
+        releaseDirectMouseCapture();
         std::cerr << "Native blocker: " << error.what() << '\n';
         return 6;
     }

@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <utility>
 #include <algorithm>
+#include "../runner/reference_trace.h"
 
 // Bounded SIF0 destination and SIF1 source chains. Only accepted
 // source data changes progress/completion; empty receiver reads never clear STR.
@@ -75,6 +76,7 @@ public:
             if (registers[1] >= ram.size() || 16 > ram.size() - registers[1])
                 throw std::runtime_error("EE SIF0 payload exceeds bound RAM");
             std::copy(quantum.begin(), quantum.end(), ram.begin() + registers[1]);
+            drakengard::trace::noteEeWrite(registers[1], static_cast<unsigned>(quantum.size()), 0);
             registers[1] += 16; --registers[2];
             sif0Payload = registers[2] != 0;
         }

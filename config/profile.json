@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "profile": "SLES-52322-1.01",
+  "input_sizes": {"iso": 4443832320},
+  "sha256": {
+    "iso": "690311a9053490c1ea3fb6b74e86571ad7cb776410b8c6f12d2cbd6b4c1e312d",
+    "elf": "134376d302fedc99107121002f382f2dcb6b4f2804db875a9df1f3c12cd20205",
+    "kernel_image": "11f5a7f8dfa209f87716e0ce6c70bfc24fa7fc5076b113e911666084298d302e"
+  }
+}

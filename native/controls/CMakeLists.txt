@@ -1,0 +1,15 @@
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    cmake_minimum_required(VERSION 3.20)
+    project(drakengard_controls LANGUAGES CXX)
+    include(CTest)
+endif()
+
+add_library(drakengard_controls ControlSettings.cpp ControlMapper.cpp)
+target_compile_features(drakengard_controls PUBLIC cxx_std_20)
+target_include_directories(drakengard_controls PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+
+if(BUILD_TESTING)
+    add_executable(controls_test tests/controls_test.cpp)
+    target_link_libraries(controls_test PRIVATE drakengard_controls)
+    add_test(NAME controls_test COMMAND controls_test)
+endif()

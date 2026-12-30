@@ -1,6 +1,8 @@
 #include "capture/gs_rejected_replay.h"
 
 #include <chrono>
+#include <cstddef>
+#include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -35,6 +37,96 @@ std::string normal(const GsReplayFrame& frame) {
     std::ostringstream out(std::ios::binary);
     drakengard::writeGsReplayArchive(out, frame);
     return out.str();
+}
+
+// Poison known ABI padding without changing any field or invalidating bools.
+void poisonFramePadding(GSFrameReg& frame, unsigned char poison) {
+    auto* bytes = reinterpret_cast<unsigned char*>(&frame);
+    for (std::size_t i = offsetof(GSFrameReg, psm) + sizeof(frame.psm);
+         i < offsetof(GSFrameReg, fbmsk); ++i) bytes[i] = poison;
+}
+
+void poisonTransferPadding(GSTransferCommand& transfer, unsigned char poison) {
+    auto* bytes = reinterpret_cast<unsigned char*>(&transfer.bitbltbuf);
+    for (std::size_t i = offsetof(GSBitBltBuf, spsm) + sizeof(transfer.bitbltbuf.spsm);
+         i < offsetof(GSBitBltBuf, dbp); ++i) bytes[i] = poison;
+    bytes = reinterpret_cast<unsigned char*>(&transfer.trxpos);
+    for (std::size_t i = offsetof(GSTrxPos, dir) + sizeof(transfer.trxpos.dir);
+         i < sizeof(GSTrxPos); ++i) bytes[i] = poison;
+}
+
+void checkArchivePadding() {
+    GsReplayFrame a, b;
+    auto initialize = [](GsReplayFrame& frame, unsigned char poison) {
+        frame.startTick = 13;
+        frame.endTick = 29;
+        frame.scanout.kind = drakengard::GsReplayScanout::Kind::Direct;
+        frame.scanout.source.fbp = 17;
+        frame.scanout.source.fbw = 8;
+        frame.scanout.source.psm = 3;
+        frame.scanout.source.fbmsk = 0x12345678;
+        frame.scanout.width = 640;
+        poisonFramePadding(frame.scanout.source, poison);
+        frame.draws.resize(1);
+        auto& batch = frame.draws[0].batch;
+        batch.vertexCount = 2;
+        batch.vertices[0].x = 21;
+        batch.state.context.frame.fbp = 23;
+        batch.state.context.frame.fbw = 7;
+        batch.state.context.frame.psm = 4;
+        batch.state.context.frame.fbmsk = 0x87654321;
+        batch.state.textureWidth = 32;
+        poisonFramePadding(batch.state.context.frame, poison);
+        frame.colorUploads.emplace_back();
+        auto& transfer = frame.colorUploads[0].transfer;
+        transfer.bitbltbuf.sbp = 11;
+        transfer.bitbltbuf.sbw = 4;
+        transfer.bitbltbuf.spsm = 2;
+        transfer.bitbltbuf.dbp = 19;
+        transfer.bitbltbuf.dbw = 6;
+        transfer.bitbltbuf.dpsm = 1;
+        transfer.trxpos.ssax = 5;
+        transfer.trxpos.dir = 1;
+        transfer.trxreg.rrw = 32;
+        transfer.direction = 2;
+        poisonTransferPadding(transfer, poison);
+    };
+    initialize(a, 0x55);
+    initialize(b, 0xaa);
+    const auto first = normal(a);
+    require(first == normal(b), "Archive bytes depend on source padding");
+
+    // Check serialized fields at their ABI offsets as well as equality.
+    const std::size_t scanoutOffset = sizeof(drakengard::gsReplayArchiveHeader) + 2 * sizeof(uint64_t);
+    auto fieldEquals = [&](std::size_t offset, const auto& value) {
+        require(offset + sizeof(value) <= first.size() &&
+                std::memcmp(first.data() + offset, &value, sizeof(value)) == 0,
+                "Archive omitted a nonzero field");
+    };
+    fieldEquals(scanoutOffset + offsetof(drakengard::GsReplayScanout, source) + offsetof(GSFrameReg, fbmsk),
+                a.scanout.source.fbmsk);
+    const std::size_t drawOffset = scanoutOffset + sizeof(drakengard::GsReplayScanout) +
+        sizeof(uint32_t) + GsReplayFrame::PageCount + sizeof(uint32_t);
+    fieldEquals(drawOffset + offsetof(GSPrimitiveBatch, state) + offsetof(GSDrawState, context) +
+                offsetof(GSContext, frame) + offsetof(GSFrameReg, fbmsk),
+                a.draws[0].batch.state.context.frame.fbmsk);
+    const std::size_t transferOffset = drawOffset + sizeof(GSPrimitiveBatch) + 2 + sizeof(uint32_t) +
+        sizeof(uint32_t) + sizeof(uint32_t);
+    fieldEquals(transferOffset + offsetof(GSTransferCommand, bitbltbuf) + offsetof(GSBitBltBuf, dbp),
+                a.colorUploads[0].transfer.bitbltbuf.dbp);
+    fieldEquals(transferOffset + offsetof(GSTransferCommand, direction), a.colorUploads[0].transfer.direction);
+    auto zeroPadding = [&](std::size_t offset, std::size_t size) {
+        require(offset + size <= first.size(), "Archive padding lies outside output");
+        for (std::size_t i = 0; i < size; ++i)
+            require(first[offset + i] == 0, "Archive contains nonzero padding");
+    };
+    constexpr auto framePadding = offsetof(GSFrameReg, psm) + sizeof(GSFrameReg::psm);
+    constexpr auto framePaddingSize = offsetof(GSFrameReg, fbmsk) - framePadding;
+    zeroPadding(scanoutOffset + offsetof(drakengard::GsReplayScanout, source) + framePadding, framePaddingSize);
+    zeroPadding(drawOffset + offsetof(GSPrimitiveBatch, state) + offsetof(GSDrawState, context) +
+                offsetof(GSContext, frame) + framePadding, framePaddingSize);
+    zeroPadding(transferOffset + offsetof(GSTransferCommand, trxpos) + offsetof(GSTrxPos, dir) + sizeof(GSTrxPos::dir),
+                sizeof(GSTrxPos) - offsetof(GSTrxPos, dir) - sizeof(GSTrxPos::dir));
 }
 
 void setOutput(const fs::path& directory) {
@@ -112,6 +204,7 @@ int main(int argc, char**) {
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
         auto dir = parent / ("gs-rejected-replay-test-"+std::to_string(stamp));
         require(fs::create_directory(dir), "Could not reserve a fresh test directory");
+        checkArchivePadding();
         check(dir, argc > 1);
         require(fs::canonical(dir).parent_path() == parent, "Test output escaped its working directory");
         fs::remove_all(dir);

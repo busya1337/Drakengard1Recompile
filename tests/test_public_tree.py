@@ -19,7 +19,7 @@ class SourceOnlyPublicTree(unittest.TestCase):
                 self.assertFalse(allowed_path(name))
 
     def test_only_approved_project_documents_and_skill_are_allowed(self):
-        for name in ("AGENTS.md", "PROJECT_MAP.md", ".agents/skills/graphify/SKILL.md"):
+        for name in ("AGENTS.md", "PROJECT_MAP.md", "ROADMAP.md", ".agents/skills/graphify/SKILL.md"):
             with self.subTest(name=name):
                 self.assertTrue(allowed_path(name))
         for name in (".agents/skills/other/SKILL.md", ".agents/skills/graphify/other.md",
@@ -27,10 +27,30 @@ class SourceOnlyPublicTree(unittest.TestCase):
                      "native/../graphify-out/report.txt"):
             with self.subTest(name=name):
                 self.assertFalse(allowed_path(name))
+        self.assertTrue(allowed_path("config/profile.json"))
+        self.assertTrue(allowed_path("config/Drakengard.ini"))
+        self.assertTrue(allowed_path("config/Bindings.default_keyboard.ini"))
+        self.assertTrue(allowed_path("config/Bindings.default_gamepad.ini"))
+        self.assertFalse(allowed_path("config/Bindings.default.ini"))
+        self.assertFalse(allowed_path("config/other.json"))
+        self.assertFalse(allowed_path("config/launcher.ini"))
+        self.assertTrue(allowed_path("native/config/DefaultConfigText.h.in"))
+        for name in ("native/config/OtherConfig.h.in", "native/config/DefaultConfigText.in",
+                     "native/other.in"):
+            with self.subTest(name=name):
+                self.assertFalse(allowed_path(name))
     def test_binary_paths_and_text_disguises_remain_closed(self):
         for name in ("native/image.png", "docs/images/game.iso", "work/frame.png"):
             self.assertFalse(allowed_path(name))
         self.assertTrue(content_errors("README.md", b"\x89PNG\0\xff"))
+
+    def test_qml_is_allowed_only_under_launcher(self):
+        self.assertTrue(allowed_path("native/launcher/qml/Main.qml"))
+        self.assertTrue(allowed_path("native/launcher/qml/components/Panel.qml"))
+        for name in ("native/qml/Main.qml", "scripts/Main.qml", "qml/Main.qml",
+                     ".github/x.qml"):
+            with self.subTest(name=name):
+                self.assertFalse(allowed_path(name))
 
     def test_only_exact_reviewed_image_content_is_accepted(self):
         name = "assets/screenshots/radar-and-message.png"

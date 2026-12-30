@@ -45,6 +45,7 @@ inline const char* gsPath1CaptureDirectory() {
     static const char* path=std::getenv("DRAKENGARD_PATH1_CAPTURE_OUTPUT");
     return path && *path?path:nullptr;
 }
+inline bool gsPath1CaptureNeedsCopiedIdentity() { return gsPath1CaptureDirectory()!=nullptr; }
 class GsKickOfferScope {
     GsKickOrigins::Offer previous=gsKickOrigins.offer;
 public:

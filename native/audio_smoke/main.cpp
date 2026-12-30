@@ -25,7 +25,7 @@ int main() {
     try {
         Device device;
         {
-            drakengard::HostAudioOutput output;
+            drakengard::HostAudioOutput output(0.0f);
             for(int i=0;i<4800;++i) source({1000+i%100,-1000-i%100});
             const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
             while(output.stats().consumed<4800 && std::chrono::steady_clock::now()<end)
