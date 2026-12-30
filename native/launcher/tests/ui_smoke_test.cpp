@@ -708,7 +708,7 @@ private slots:
         controller.captureKey(Qt::Key_Shift);
         QVERIFY(controller.capturing());
         QVERIFY(!controller.actionBindingsError().isEmpty());
-        controller.captureKey(Qt::Key_F8);
+        controller.captureKey(Qt::Key_F12);
         QVERIFY(!controller.capturing());
         QVERIFY(controller.actionBindingsError().isEmpty());
         QVERIFY(controller.actionBindingsDirty());
@@ -721,6 +721,48 @@ private slots:
         QVERIFY(!controller.saveActionBindings());
         QVERIFY(controller.actionBindingsError().contains("изменён на диске"));
         QCOMPARE(readBytes(path), external);
+    }
+
+    void reservedHotkeysCannotBeCapturedAndLegacyBindingsAreIgnored() {
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.iso, {}, {}));
+        auto config = readBytes(launcher::GameConfig::configPath(f.root));
+        config.replace(config.indexOf("device=keyboard"), sizeof("device=keyboard") - 1,
+                       "device=keyboard\ncross=F11\nlx.negative=F9");
+        QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), config));
+        const QString bindingsPath = f.root + "/config/Bindings.default_keyboard.ini";
+        auto legacy = drakengard::ActionBindings::defaults().serialize();
+        legacy.replace(legacy.find("menu_confirm=X"), std::string("menu_confirm=X").size(), "menu_confirm=F10");
+        legacy.replace(legacy.find("menu_up=Up"), std::string("menu_up=Up").size(), "menu_up=F12");
+        QVERIFY(writeFile(bindingsPath, QByteArray::fromStdString(legacy)));
+
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("None"));
+        QCOMPARE(actionRow(controller, "menu_up").value("token").toString(), QString("F12"));
+        QCOMPARE(controller.controlBindings().at(14).toMap().value("token").toString(), QString("None"));
+        QCOMPARE(controller.controlBindings().at(16).toMap().value("token").toString(), QString("None"));
+
+        controller.startCapture("action:menu_confirm", "key");
+        for (const auto key : {Qt::Key_F8, Qt::Key_F9, Qt::Key_F10, Qt::Key_F11}) {
+            controller.captureKey(key);
+            QVERIFY(controller.capturing());
+            QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("None"));
+        }
+        controller.captureKey(Qt::Key_F12);
+        QVERIFY(!controller.capturing());
+        QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("F12"));
+
+        controller.startCapture("button:14", "key");
+        for (const auto key : {Qt::Key_F8, Qt::Key_F9, Qt::Key_F10, Qt::Key_F11}) {
+            controller.captureKey(key);
+            QVERIFY(controller.capturing());
+            QCOMPARE(controller.controlBindings().at(14).toMap().value("token").toString(), QString("None"));
+        }
+        controller.captureKey(Qt::Key_F12);
+        QVERIFY(!controller.capturing());
+        QCOMPARE(controller.controlBindings().at(14).toMap().value("token").toString(), QString("F12"));
     }
 
     void actionBindingsProfilesFollowActiveProfileAndDeleteFiles() {
@@ -760,7 +802,7 @@ private slots:
         QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("F6"));
         QVERIFY(!controller.actionBindingsDirty());
 
-        QVERIFY(captureActionKey(controller, "Menu", "menu_confirm", Qt::Key_F8));
+        QVERIFY(captureActionKey(controller, "Menu", "menu_confirm", Qt::Key_F12));
         QVERIFY(controller.actionBindingsDirty());
         controller.selectControlProfile("profile1");
         QCOMPARE(controller.activeControlProfile(), QString("default_keyboard"));
@@ -782,11 +824,11 @@ private slots:
         QVERIFY(controller.actionBindingsDirty());
         controller.selectActionContext("Menu");
         QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("F6"));
-        QVERIFY(captureActionKey(controller, "Menu", "menu_confirm", Qt::Key_F9));
+        QVERIFY(captureActionKey(controller, "Menu", "menu_confirm", Qt::Key_F12));
         QVERIFY(controller.saveActionBindings());
         QVERIFY(QFileInfo::exists(profile2Path));
         QVERIFY(readBytes(profile2Path).contains("profile=profile2"));
-        QVERIFY(readBytes(profile2Path).contains("menu_confirm=F9"));
+        QVERIFY(readBytes(profile2Path).contains("menu_confirm=F12"));
 
         controller.selectControlProfile("profile1");
         QCOMPARE(controller.activeControlProfile(), QString("profile1"));

@@ -5,6 +5,22 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 class InputUpdatingWiringTests(unittest.TestCase):
+    def test_reserved_service_hotkeys_share_one_rule(self):
+        controls = (ROOT / "native/controls/ControlSettings.h").read_text()
+        settings = (ROOT / "native/controls/ControlSettings.cpp").read_text()
+        actions = (ROOT / "native/config/ActionBindings.cpp").read_text()
+        launcher = (ROOT / "native/launcher/LauncherController.cpp").read_text()
+        menu = (ROOT / "native/runner/test_menu.cpp").read_text()
+        host = (ROOT / "native/runner/host_pad_input.cpp").read_text()
+        qml = (ROOT / "native/launcher/qml/Main.qml").read_text()
+        readme = (ROOT / "README.md").read_text()
+        self.assertIn("inline bool isReservedControlKey", controls)
+        for source in (settings, actions, launcher, menu, host):
+            self.assertIn("isReservedControlKey", source)
+        self.assertIn("!controller.capturing", qml)
+        self.assertIn("F8, F9, F10 and F11 are reserved", readme)
+        self.assertNotIn("when F9 is not bound to gameplay", readme)
+
     def test_presentation_and_input_pump_wiring(self):
         dispatch = (ROOT / "native/runner/cmake/dispatch.cmake").read_text(encoding="utf-8")
         overlay = (ROOT / "native/runner/overlay.cmake").read_text(encoding="utf-8")

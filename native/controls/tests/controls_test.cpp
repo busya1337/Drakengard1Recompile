@@ -17,6 +17,10 @@ using namespace drakengard;
 } while (false)
 
 int main() {
+    for (const auto key : {ControlKey::F8, ControlKey::F9, ControlKey::F10, ControlKey::F11})
+        CHECK(isReservedControlKey(key));
+    for (const auto key : {ControlKey::F7, ControlKey::F12, ControlKey::A, ControlKey::None})
+        CHECK(!isReservedControlKey(key));
     const auto defaults = ControlSettings::defaults();
     CHECK(defaults.active == "default_keyboard");
     CHECK(defaults.profiles.size() == 2);
@@ -69,6 +73,25 @@ int main() {
     CHECK(sample.profiles.at("pad").directions[0][0] == Binding{PadToken::LX_NEG});
     CHECK(sample.serialize() == ControlSettings::parse(sample.serialize()).serialize());
     CHECK(sample.serialize().starts_with("[Input]\nversion=1\nactive=default_keyboard\n"));
+    const auto reserved = ControlSettings::parse(
+        "[Input]\nversion=1\nactive=default_keyboard\n"
+        "[Input.profile.default_keyboard]\ndevice=keyboard\ncross=F8\nlx.negative=F9\ncircle=Q\n");
+    CHECK(reserved.activeProfile().buttons[14] == Binding{ControlKey::None});
+    CHECK(reserved.activeProfile().directions[0][0] == Binding{ControlKey::None});
+    CHECK(reserved.activeProfile().buttons[13] == Binding{ControlKey::Q});
+    const auto reservedConflict = ControlSettings::parse(
+        "[Input]\nversion=1\nactive=default_keyboard\n"
+        "[Input.profile.default_keyboard]\ndevice=keyboard\ncross=F8\ncircle=X\n");
+    CHECK(reservedConflict.activeProfile().buttons[14] == Binding{ControlKey::None});
+    CHECK(reservedConflict.activeProfile().buttons[13] == Binding{ControlKey::X});
+    CHECK(reservedConflict.validate().empty() && reservedConflict.findConflicts().empty());
+    auto invalidReserved = defaults;
+    invalidReserved.profiles["default_keyboard"].buttons[0] = Binding{ControlKey::F8};
+    CHECK(!invalidReserved.validate().empty());
+    RawInputState reservedRaw;
+    reservedRaw.keyDown[static_cast<std::size_t>(ControlKey::F8)] = true;
+    CHECK(mapInput(reserved.activeProfile(), reservedRaw).buttons == 0xffff);
+    CHECK(mapInput(reservedConflict.activeProfile(), reservedRaw).buttons == 0xffff);
     CHECK(ControlSettings::parse("[Input]\nversion=1\nactive=default_keyboard\n[Input.profile.default_keyboard]\ndevice=keyboard\ncross=Q\n").activeProfile().buttons[14] == Binding{ControlKey::Q});
     const auto reordered = ControlSettings::parse(
         "[Input]\nversion=1\nactive=default_gamepad\n"

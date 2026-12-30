@@ -98,6 +98,7 @@ void configureEscapeExitKey() {
 namespace drakengard {
 ControlKey hostControlKeyFromRaylibKey(int key) { return reverseRaylibKey(key); }
 bool hostControlKeyBound(ControlKey key) {
+    if (isReservedControlKey(key)) return false;
     std::lock_guard lock(controlSettingsMutex);
     const auto& profile=controlSettings.activeProfile();
     for (const auto& binding:profile.buttons) if (drakengard::bindingKey(binding)==key) return true;

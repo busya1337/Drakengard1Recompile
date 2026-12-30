@@ -248,6 +248,9 @@ int main() {
         CHECK(keyboardFromProfile.binding("Ground", "ground_jump_talk") == Binding{ControlKey::G});
         CHECK(keyboardFromProfile.binding("Menu", "menu_back") == catalog[1].defaultBinding("keyboard"));
         CHECK(keyboardFromProfile.validate().empty() && keyboardFromProfile.findConflicts().empty());
+        keyboardProfile.buttons[14] = Binding{ControlKey::F11};
+        const auto reservedProfile = ActionBindings::fromProfile("reserved_profile", keyboardProfile);
+        CHECK(reservedProfile.binding("Menu", "menu_confirm") == Binding{ControlKey::None});
         auto gamepadProfile = ControlSettings::defaultProfile("gamepad7");
         gamepadProfile.buttons[15] = Binding{PadToken::None};
         const auto gamepadFromProfile = ActionBindings::fromProfile("custom_gamepad", gamepadProfile);
@@ -282,6 +285,34 @@ int main() {
         CHECK(error.empty() && parsedGamepad.device == "gamepad0");
         CHECK(parsedGamepad.validate().empty() && parsedGamepad.findConflicts().empty());
         CHECK(parsedGamepad.serialize() == gamepadTemplate);
+        auto legacyReserved = keyboardTemplate;
+        const auto confirmLine = legacyReserved.find("menu_confirm=X");
+        CHECK(confirmLine != std::string::npos);
+        legacyReserved.replace(confirmLine, std::string("menu_confirm=X").size(), "menu_confirm=F8");
+        const auto backLine = legacyReserved.find("menu_up=Up");
+        CHECK(backLine != std::string::npos);
+        legacyReserved.replace(backLine, std::string("menu_up=Up").size(), "menu_up=F12");
+        auto parsedReserved = ActionBindings::parse(legacyReserved, "default_keyboard", "keyboard", &error);
+        CHECK(error.empty());
+        CHECK(parsedReserved.binding("Menu", "menu_confirm") == Binding{ControlKey::None});
+        CHECK(parsedReserved.binding("Menu", "menu_up") == Binding{ControlKey::F12});
+        auto reservedCollision = keyboardTemplate;
+        const auto reservedMenuUp = reservedCollision.find("menu_up=Up");
+        CHECK(reservedMenuUp != std::string::npos);
+        reservedCollision.replace(reservedMenuUp, std::string("menu_up=Up").size(), "menu_up=F8");
+        const auto menuDown = reservedCollision.find("menu_down=Down");
+        CHECK(menuDown != std::string::npos);
+        reservedCollision.replace(menuDown, std::string("menu_down=Down").size(), "menu_down=Up");
+        auto parsedCollision = ActionBindings::parse(reservedCollision, "default_keyboard", "keyboard", &error);
+        CHECK(error.empty());
+        CHECK(parsedCollision.binding("Menu", "menu_up") == Binding{ControlKey::None});
+        CHECK(parsedCollision.binding("Menu", "menu_down") == Binding{ControlKey::Up});
+        CHECK(parsedCollision.validate().empty() && parsedCollision.findConflicts().empty());
+        for (const auto key : {ControlKey::F8, ControlKey::F9, ControlKey::F10, ControlKey::F11})
+            CHECK(!parsedReserved.setBinding("Menu", "menu_confirm", Binding{key}));
+        CHECK(parsedReserved.setBinding("Menu", "menu_confirm", Binding{ControlKey::F12}));
+        auto padSet = ActionBindings::defaults("default_gamepad", "gamepad0");
+        CHECK(padSet.setBinding("Menu", "menu_confirm", Binding{PadToken::EAST}));
 
         auto annotated = keyboardTemplate;
         annotated = "; keep header\n" + annotated;
@@ -471,6 +502,19 @@ int main() {
         CHECK(loaded.loadFile(bindingsPath, "default_keyboard", "keyboard", &error));
         CHECK(error.empty() && loaded.binding("Menu", "menu_confirm") == rebound);
         CHECK(loaded.serialize() == saved.serialize());
+        { std::ofstream legacyFile(bindingsPath, std::ios::binary | std::ios::trunc); legacyFile << legacyReserved; }
+        error.clear();
+        CHECK(loaded.loadFile(bindingsPath, "default_keyboard", "keyboard", &error));
+        CHECK(error.empty());
+        CHECK(loaded.binding("Menu", "menu_confirm") == Binding{ControlKey::None});
+        CHECK(loaded.binding("Menu", "menu_up") == Binding{ControlKey::F12});
+        { std::ofstream collisionFile(bindingsPath, std::ios::binary | std::ios::trunc); collisionFile << reservedCollision; }
+        error.clear();
+        CHECK(loaded.loadFile(bindingsPath, "default_keyboard", "keyboard", &error));
+        CHECK(error.empty());
+        CHECK(loaded.binding("Menu", "menu_up") == Binding{ControlKey::None});
+        CHECK(loaded.binding("Menu", "menu_down") == Binding{ControlKey::Up});
+        CHECK(loaded.validate().empty() && loaded.findConflicts().empty());
         error.clear();
         CHECK(!loaded.loadFile(bindingsPath, "other", "keyboard", &error));
         CHECK(!error.empty());

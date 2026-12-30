@@ -694,13 +694,13 @@ void testMenuLayout() {
                     };
                     if (inputPass && captureType == 0 && captureIndex >= 0 && captureIndex < static_cast<int>(actions.size())) {
                         if (nativeInputActive) {
-                            for (std::size_t key=1; key<static_cast<std::size_t>(ControlKey::Count); ++key) if (nativeInput.keyTapped[key] && key!=static_cast<std::size_t>(ControlKey::F10)) {
+                            for (std::size_t key=1; key<static_cast<std::size_t>(ControlKey::Count); ++key) if (nativeInput.keyTapped[key] && !isReservedControlKey(static_cast<ControlKey>(key))) {
                                 commit(captureAt(captureIndex), Binding{static_cast<ControlKey>(key)});
                                 bindingCaptureCompleted=true; captureType=captureIndex=-1; break;
                             }
-                        } else for (int key = GetKeyPressed(); key; key = GetKeyPressed()) if (key != KEY_F10) {
+                        } else for (int key = GetKeyPressed(); key; key = GetKeyPressed()) {
                             const auto mapped = hostControlKeyFromRaylibKey(key);
-                            if (mapped != ControlKey::None) { commit(captureAt(captureIndex), Binding{mapped}); bindingCaptureCompleted = true; captureType = captureIndex = -1; break; }
+                            if (mapped != ControlKey::None && !isReservedControlKey(mapped)) { commit(captureAt(captureIndex), Binding{mapped}); bindingCaptureCompleted = true; captureType = captureIndex = -1; break; }
                         }
                     } else if (inputPass && captureType == 1 && captureIndex >= 0 && captureIndex < static_cast<int>(actions.size()) &&
                                (nativeInputActive ? nativeInput.focused && nativeInput.gamepadConnected : gamepad >= 0 && IsGamepadAvailable(gamepad))) {

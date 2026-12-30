@@ -42,7 +42,7 @@ bool validActionBindingForDevice(std::string_view device, const Binding& binding
     if (isKeyboardDevice(device)) {
         const auto* key = std::get_if<ControlKey>(&binding.token);
         return key && static_cast<std::size_t>(*key) < static_cast<std::size_t>(ControlKey::Count) &&
-            validKeyName(controlKeyName(*key));
+            !isReservedControlKey(*key) && validKeyName(controlKeyName(*key));
     }
     if (gamepadIndex(device) < 0) return false;
     const auto* pad = std::get_if<PadToken>(&binding.token);
@@ -237,9 +237,15 @@ ActionBindings ActionBindings::fromProfile(std::string_view profileName, const C
     for (const auto& descriptor : actionCatalog()) {
         Binding binding = descriptor.defaultBinding(result.device);
         std::size_t slot = 0;
-        if (buttonSlot(descriptor.output, slot) &&
-            validActionBindingForDevice(result.device, profile.buttons[slot]))
-            binding = profile.buttons[slot];
+        if (buttonSlot(descriptor.output, slot)) {
+            const auto& profileBinding = profile.buttons[slot];
+            if (isKeyboardDevice(result.device) &&
+                std::holds_alternative<ControlKey>(profileBinding.token) &&
+                isReservedControlKey(bindingKey(profileBinding)))
+                binding = Binding{ControlKey::None};
+            else if (validActionBindingForDevice(result.device, profileBinding))
+                binding = profileBinding;
+        }
         result.bindings[std::string(descriptor.context)][std::string(descriptor.id)] = binding;
     }
     return result;
@@ -282,6 +288,7 @@ ActionBindings ActionBindings::parse(std::string_view text, std::string_view exp
     ActionBindings result = defaults(profile, parsedDevice);
     result.preserveFormat_ = true;
     result.preservedText_ = std::string(text);
+    std::vector<PadToken> reservedOutputs;
     for (const auto& descriptor : actionCatalog()) {
         const std::string section(descriptor.context);
         const std::string key(descriptor.id);
@@ -292,7 +299,13 @@ ActionBindings ActionBindings::parse(std::string_view text, std::string_view exp
                 if (!validKeyName(value))
                     return failed("invalid keyboard binding for " + section + "/" + key + ": " + value,
                                   profile, parsedDevice);
-                binding = Binding{parseControlKey(value)};
+                const auto parsedKey = parseControlKey(value);
+                if (isReservedControlKey(parsedKey)) {
+                    binding = Binding{ControlKey::None};
+                    reservedOutputs.push_back(descriptor.output);
+                } else {
+                    binding = Binding{parsedKey};
+                }
             } else {
                 if (!validPadName(value))
                     return failed("invalid pad binding for " + section + "/" + key + ": " + value,
@@ -302,6 +315,11 @@ ActionBindings ActionBindings::parse(std::string_view text, std::string_view exp
         }
         result.bindings[section][key] = binding;
     }
+    for (const auto output : reservedOutputs)
+        for (const auto& descriptor : actionCatalog())
+            if (descriptor.output == output)
+                result.bindings[std::string(descriptor.context)][std::string(descriptor.id)] =
+                    Binding{ControlKey::None};
     std::string mismatch;
     if (aliasMismatch(result, mismatch)) return failed(mismatch, profile, parsedDevice);
     if (error) error->clear();
@@ -505,7 +523,7 @@ ActionBinding ActionBindings::binding(std::string_view context, std::string_view
 
 bool ActionBindings::setBinding(std::string_view context, std::string_view id, ActionBinding binding) {
     const auto* target = findDescriptor(context, id);
-    if (!target) return false;
+    if (!target || !validActionBindingForDevice(device, binding)) return false;
     for (const auto& descriptor : actionCatalog()) {
         if (descriptor.output == target->output)
             bindings[std::string(descriptor.context)][std::string(descriptor.id)] = binding;
