@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "native_phase_time.h"
+
 class GS;
 
 namespace drakengard {
@@ -86,7 +88,10 @@ public:
         std::exception_ptr failure;
         {
             std::unique_lock lock(m_mutex);
-            m_idle.wait(lock, [&] { return m_queue.empty() && !m_active; });
+            if (!m_queue.empty() || m_active) {
+                NativeWaitTime timing(gifDrainWaitNanoseconds, gifDrainWaitCount);
+                m_idle.wait(lock, [&] { return m_queue.empty() && !m_active; });
+            }
             failure = std::exchange(m_failure, {});
             m_hasFailure.store(false, std::memory_order_release);
         }
@@ -165,6 +170,13 @@ private:
     bool m_stopping{};
 };
 
+inline void lockGsGifSubmissionMutex(std::unique_lock<std::mutex>& lock) {
+    if (lock.try_lock())
+        return;
+    NativeWaitTime timing(gifSubmissionLockWaitNanoseconds, gifSubmissionLockWaitCount);
+    lock.lock();
+}
+
 inline std::mutex& gsGifWorkerRegistryMutex() {
     static std::mutex mutex;
     return mutex;
@@ -196,7 +208,8 @@ public:
             return;
         m_worker = getOrCreateGsGifWorker(const_cast<GS*>(gs));
         if (gsGifWorkerContext != gs) {
-            m_submissionLock = std::unique_lock(m_worker->submissionMutex());
+            m_submissionLock = std::unique_lock<std::mutex>(m_worker->submissionMutex(), std::defer_lock);
+            lockGsGifSubmissionMutex(m_submissionLock);
             m_worker->drain();
         }
     }
@@ -212,7 +225,8 @@ inline void enqueueGsGifPacket(GS* gs, const uint8_t* data, uint32_t sizeBytes,
         throw std::invalid_argument("null GS GIF worker owner");
     const auto worker = getOrCreateGsGifWorker(gs);
     if (gsGifWorkerContext != gs) {
-        std::lock_guard submission(worker->submissionMutex());
+        std::unique_lock<std::mutex> submission(worker->submissionMutex(), std::defer_lock);
+        lockGsGifSubmissionMutex(submission);
         worker->enqueue(data, sizeBytes, tick);
     } else {
         worker->enqueue(data, sizeBytes, tick);

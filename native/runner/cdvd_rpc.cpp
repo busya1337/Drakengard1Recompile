@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -50,22 +51,34 @@ bool CdvdRpc::call(uint32_t sid, uint32_t function, std::span<const uint8_t> arg
             cdCheck(arguments.size() == 20 && reply.size() == 4, "Unsupported CDVD stream request shape");
             const uint32_t arg0 = cdWord(arguments, 0), arg1 = cdWord(arguments, 1);
             const uint32_t buffer = cdWord(arguments, 2), command = cdWord(arguments, 3);
-            (void)cdWord(arguments, 4); // mode
+            const uint32_t mode = cdWord(arguments, 4);
+            const uint32_t lsnBefore = m_streamLsn;
             uint32_t result{};
             switch (command) {
             case 5: // INIT
-                cdCheck(arg1 != 0 && buffer != 0, "Invalid CDVD stream init");
+                cdCheck(arg0 != 0 && arg1 != 0 && arg1 <= arg0 && buffer != 0 &&
+                        arg0 <= uint32_t(std::numeric_limits<int32_t>::max()),
+                        "Invalid CDVD stream init");
+                m_streamInitialized = true;
                 m_streamActive = false;
                 m_streamPaused = false;
+                m_streamNumBuffers = arg1;
+                // cdvdstm treats arg0 as total sectors and divides it across arg1 banks.
+                m_streamBufferSectors = (arg0 / arg1) * m_streamNumBuffers;
+                m_streamLsn = 0;
                 result = 1;
                 break;
             case 1: // START
-                m_streamPaused = false;
-                if (arg0 < m_media.sectors()) { m_streamLsn = arg0; m_streamActive = true; result = 1; }
+                if (m_streamInitialized && arg0 < m_media.sectors()) {
+                    m_streamLsn = arg0;
+                    m_streamActive = true;
+                    m_streamPaused = false;
+                    result = 1;
+                }
                 break;
             case 2: { // READ
                 const uint32_t count = arg1;
-                if (m_streamActive && !m_streamPaused && count > 0) {
+                if (m_streamInitialized && m_streamActive && !m_streamPaused && count > 0) {
                     cdCheck(count <= 0x4000 && buffer != 0 &&
                             uint64_t(buffer) + uint64_t(count) * 2048 <= uint64_t(UINT32_MAX) + 1 &&
                             host.validEe(buffer, static_cast<size_t>(count) * 2048),
@@ -86,14 +99,26 @@ bool CdvdRpc::call(uint32_t sid, uint32_t function, std::span<const uint8_t> arg
                 }
                 break;
             }
-            case 3: m_streamActive = false; m_streamPaused = false; result = 1; break; // STOP
-            case 4: case 9: // SEEK / SEEKF
+            case 3:
+                m_streamActive = false;
                 m_streamPaused = false;
-                if (arg0 < m_media.sectors()) { m_streamLsn = arg0; result = 1; }
+                result = 1;
+                break; // STOP
+            case 4: case 9: // SEEK / SEEKF
+                if (m_streamInitialized && arg0 < m_media.sectors()) {
+                    m_streamLsn = arg0;
+                    m_streamActive = true;
+                    m_streamPaused = false;
+                    result = 1;
+                }
                 break;
             case 6:
-                if (m_streamActive && m_streamLsn < m_media.sectors())
-                    result = static_cast<uint32_t>(std::min<uint64_t>(m_media.sectors() - m_streamLsn, 0xffffu));
+                if (m_streamInitialized && m_streamActive && !m_streamPaused &&
+                    m_streamLsn < m_media.sectors()) {
+                    // Synchronous reads refill immediately; report available buffer sectors, not disc remainder.
+                    result = static_cast<uint32_t>(std::min<uint64_t>(
+                        m_streamBufferSectors, m_media.sectors() - m_streamLsn));
+                }
                 break;
             case 7: m_streamPaused = true; result = 1; break; // PAUSE
             case 8: m_streamPaused = false; result = 1; break; // RESUME
@@ -103,7 +128,8 @@ bool CdvdRpc::call(uint32_t sid, uint32_t function, std::span<const uint8_t> arg
             if (m_streamLogs++ < 64)
                 std::cerr << "[cdvd-stream] cmd=0x" << std::hex << command << " arg0=" << std::dec
                           << arg0 << " arg1=" << arg1 << " buf=0x" << std::hex << buffer
-                          << " result=0x" << result << '\n';
+                          << " mode=0x" << mode << " lsn=0x" << lsnBefore
+                          << " next=0x" << m_streamLsn << " result=0x" << result << '\n';
             return true;
         }
     }

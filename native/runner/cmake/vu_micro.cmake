@@ -105,6 +105,23 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     string(REPLACE "${anchor}"
         "{ drakengard::MicroVf0LowerScope vf0Phase; if (writtenVi != 0u && (execPlan.flags & drakengard::VuPlanDelaysBranchVi) != 0u) oldVi = m_state.vi[writtenVi]; ${anchor} }"
         prepared "${prepared}")
+    set(finish_xgkick_entry [=[void VU1Interpreter::finishXgkick()
+{
+    if (!m_xgkick.active)
+        return;]=])
+    drakengard_replace_pinned(prepared "${finish_xgkick_entry}"
+        [=[void VU1Interpreter::finishXgkick()
+{
+    if (!m_xgkick.active)
+        return;
+    drakengard::vu1TraceOnPacket(m_xgkick.packet.data(), m_xgkick.totalBytes);
+    if (m_activeMemory && m_unit == Unit::VU1 && drakengard::mtvuProducer) {
+        drakengard::mtvuProducer->emit(m_xgkick.packet.data(), m_xgkick.totalBytes,
+            {true,m_state.pc,m_xgkick.sourceAddress,m_xgkick.totalBytes,m_xgkick.issueCycle,m_cycle});
+        m_xgkick.active = false;
+        return;
+    }]=]
+        "VU1 worker XGKICK producer handoff")
     set(anchor "    if (m_activeMemory)\n        m_activeMemory->submitGifPacket(GifPathId::Path1, m_xgkick.packet.data(), m_xgkick.totalBytes);")
     string(REPLACE "${anchor}"
         "    const drakengard::NativePhaseTime timing(drakengard::xgkickWallNanoseconds);\n    drakengard::caimVifTrace.kick(m_state.pc,m_xgkick.sourceAddress,m_xgkick.packet.data(),m_xgkick.totalBytes);\n    drakengard::GsKickOfferScope kickOrigin(m_xgkick.packet.data(),m_xgkick.totalBytes,{true,m_state.pc,m_xgkick.sourceAddress,m_xgkick.totalBytes,m_xgkick.issueCycle,m_cycle});\n${anchor}"
@@ -131,7 +148,7 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
         drakengard_adapt_vf_write_slots(next)
         drakengard_adapt_pending_write_slots(next)
     endif()
-    set(next "#include \"vu_xgkick.h\"\n#include \"vu_exec_plan.h\"\n#include <bit>\n#include \"caim_vif_trace.h\"\n#include \"vu_micro_vf0.h\"\n#include \"gs_path1_capture.h\"\n#include \"native_phase_time.h\"\n#include \"vif1_phase_time.h\"\n${next}")
+    set(next "#include \"vu_xgkick.h\"\n#include \"vu1_trace.h\"\n#include \"mtvu_worker.h\"\n#include \"vu_exec_plan.h\"\n#include <bit>\n#include \"caim_vif_trace.h\"\n#include \"vu_micro_vf0.h\"\n#include \"gs_path1_capture.h\"\n#include \"native_phase_time.h\"\n#include \"vif1_phase_time.h\"\n${next}")
     drakengard_replace_pinned(next
         "            else if (format == 2u)\n                tagBytes += static_cast<uint64_t>(nloop) * 16u;"
         "            else if (format == 2u || format == 3u)\n                tagBytes += static_cast<uint64_t>(nloop) * 16u;"
@@ -205,7 +222,7 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
         [=[void VU1Interpreter::advanceTo(uint64_t targetCycle)
 {
     // XGKICK transfers and pending cycle credits progress every cycle.
-    if (m_xgkick.active || m_xgkick.cycleCredit != 0u)
+    if (m_xgkick.active || m_xgkick.cycleCredit != 0u || targetCycle == m_cycle + 1u)
     {
         while (m_cycle < targetCycle)
             advanceOneCycle();
@@ -221,8 +238,9 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
             else if (readyCycle < next)
                 next = readyCycle;
         };
-        for (uint32_t offset = 0; offset < m_flagCount; ++offset)
-            consider(m_flagPipeline[(m_flagHead + offset) & 7u].readyCycle);
+        // The FIFO head retires first; every entry uses the same latency.
+        if (m_flagCount != 0u)
+            consider(m_flagPipeline[m_flagHead].readyCycle);
         if (m_fdiv.valid)
             consider(m_fdiv.readyCycle);
         for (uint32_t slots = m_efuSlots; slots != 0u; slots &= slots - 1u)
@@ -245,6 +263,9 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
     // VU code cannot change during run; VIF/EE uploads occur only between runs.
     const DecodedInstructionPair *decodedCache = nullptr;
     uint32_t decodedCachePairs = 0;
+    const bool profileVuOps = m_unit == Unit::VU1 && drakengard::vuHotProfiling();
+    DecodedInstructionPair decodedFallback{};
+    drakengard::PairExecPlan execPlanFallback{};
     if (memory &&
         ((m_unit == Unit::VU1 && vuCode == memory->getVU1Code()) ||
          (m_unit == Unit::VU0 && vuCode == memory->getVU0Code())) && codeSize >= 8u)
@@ -262,8 +283,6 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
         [=[        const DecodedInstructionPair decoded = getDecodedInstructionPairForPc(vuCode, codeSize, memory, m_state.pc);]=]
         [=[        const DecodedInstructionPair *decodedPtr = nullptr;
         const drakengard::PairExecPlan *execPlanPtr = nullptr;
-        DecodedInstructionPair decodedFallback{};
-        drakengard::PairExecPlan execPlanFallback{};
         if (decodedCache != nullptr && (m_state.pc & 7u) == 0u && (m_state.pc >> 3) < decodedCachePairs)
         {
             decodedPtr = &decodedCache[m_state.pc >> 3];
@@ -466,20 +485,25 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
                         m_cycle = blockCycle;
                         if (blockPlan.upperOpId == drakengard::VuUpperOpId::Nop2ff)
                             m_currentUpperInstruction = blockDecoded.upper;
-                        else
+                        else if (profileVuOps)
                         {
                             const drakengard::VuHotScope hot(
-                                drakengard::VuHotPhase::Upper, m_unit == Unit::VU1, blockDecoded.upper);
+                                drakengard::VuHotPhase::Upper, true, blockDecoded.upper);
                             (void)execUpperPlanned(blockDecoded.upper, blockPlan);
                         }
+                        else
+                            (void)execUpperPlanned(blockDecoded.upper, blockPlan);
+                        if (blockPlan.lowerOpId != drakengard::VuLowerOpId::Nop)
                         {
                             drakengard::MicroVf0LowerScope vf0Phase;
-                            if (blockPlan.lowerOpId != drakengard::VuLowerOpId::Nop)
+                            if (profileVuOps)
                             {
                                 const drakengard::VuHotScope hot(
-                                    drakengard::VuHotPhase::Lower, m_unit == Unit::VU1, blockDecoded.lower);
+                                    drakengard::VuHotPhase::Lower, true, blockDecoded.lower);
                                 (void)execLowerPlanned(blockPlan, vuData, dataSize);
                             }
+                            else
+                                (void)execLowerPlanned(blockPlan, vuData, dataSize);
                         }
                         m_viBranchBackupValid = false;
                         markPairWrites(blockDecoded);
@@ -495,18 +519,23 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
             }
             if (execPlan.upperOpId == drakengard::VuUpperOpId::Nop2ff)
                 m_currentUpperInstruction = decoded.upper;
-            else
+            else if (profileVuOps)
             {
-                const drakengard::VuHotScope hot(drakengard::VuHotPhase::Upper, m_unit == Unit::VU1, decoded.upper);
+                const drakengard::VuHotScope hot(drakengard::VuHotPhase::Upper, true, decoded.upper);
                 (void)execUpperPlanned(decoded.upper, execPlan);
             }
+            else
+                (void)execUpperPlanned(decoded.upper, execPlan);
+            if (execPlan.lowerOpId != drakengard::VuLowerOpId::Nop)
             {
                 drakengard::MicroVf0LowerScope vf0Phase;
-                if (execPlan.lowerOpId != drakengard::VuLowerOpId::Nop)
+                if (profileVuOps)
                 {
-                    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Lower, m_unit == Unit::VU1, decoded.lower);
+                    const drakengard::VuHotScope hot(drakengard::VuHotPhase::Lower, true, decoded.lower);
                     (void)execLowerPlanned(execPlan, vuData, dataSize);
                 }
+                else
+                    (void)execLowerPlanned(execPlan, vuData, dataSize);
             }
 
             m_viBranchBackupValid = false;
@@ -523,6 +552,15 @@ function(drakengard_prepare_micro_vf0 upstream_root output)
 
         const bool dependenciesReady = m_cycle >= m_dataReadyHighWater &&]=]
         "micro VU planned linear-pair and superblock fast paths")
+    drakengard_replace_pinned(next
+        [=[            advanceTo(readyCycle);
+            readyCycle = calculatePairReadyCycle(decoded);]=]
+        [=[            const bool xgkickWasActive = m_xgkick.active;
+            advanceTo(readyCycle);
+            if (!xgkickWasActive)
+                break;
+            readyCycle = calculatePairReadyCycle(decoded);]=]
+        "micro VU fixed readiness deadline")
     drakengard_adapt_vu_pipeline_masks(next)
     file(CONFIGURE OUTPUT "${output}" CONTENT "${next}" @ONLY)
 endfunction()
@@ -544,21 +582,123 @@ function(drakengard_adapt_vu_pipeline_masks variable)
         if (calculateFmacExactResult(component, exactResult))]=]
         "micro VU normal FMAC flag fast path")
     drakengard_replace_pinned(source
-        [=[        float product = left * right;
-        const long double exactProduct = static_cast<long double>(left) * static_cast<long double>(right);
-        const uint8_t productFlags = normalizeFmacExactResult(product, exactProduct);]=]
-        [=[        float product = left * right;
-        uint32_t productBits = 0u;
-        std::memcpy(&productBits, &product, sizeof(productBits));
-        const uint32_t exponent = (productBits >> 23) & 0xFFu;
-        if (exponent >= 1u && exponent <= 253u)
-        {
-            extraSticky |= (productBits & 0x80000000u) != 0u ? 0x2u : 0u;
+        [=[uint32_t VU1Interpreter::calculateFmacProductSticky(uint8_t dest) const
+{
+    if (dest == 0u)
+        return 0u;
+    uint32_t extraSticky = 0u;
+    const uint32_t upper = m_currentUpperInstruction;
+    const uint8_t op = static_cast<uint8_t>(upper & 0x3Fu);
+    const uint8_t special = op >= 0x3Cu ? static_cast<uint8_t>((upper & 3u) | ((upper >> 4) & 0x7Cu)) : 0xFFu;
+    const bool productSum =
+        (op >= 0x08u && op <= 0x0Fu) ||
+        op == 0x21u || op == 0x23u || op == 0x25u || op == 0x27u ||
+        op == 0x29u || op == 0x2Du || op == 0x2Eu ||
+        (special >= 0x08u && special <= 0x0Fu) ||
+        special == 0x21u || special == 0x23u || special == 0x25u ||
+        special == 0x27u || special == 0x29u || special == 0x2Du;
+    if (!productSum)
+        return 0u;
+
+    const uint8_t fs = FS(upper);
+    const uint8_t ft = FT(upper);
+    for (uint32_t component = 0; component < 4u; ++component)
+    {
+        if ((dest & laneForComponent(component)) == 0u)
             continue;
+        static constexpr uint8_t crossLeft[4] = {1u, 2u, 0u, 3u};
+        static constexpr uint8_t crossRight[4] = {2u, 0u, 1u, 3u};
+        const uint8_t leftComponent = op == 0x2Eu ? crossLeft[component] : static_cast<uint8_t>(component);
+        const float left = normalizeOperand(m_state.vf[fs][leftComponent]);
+        float right = 0.0f;
+        if ((op >= 0x08u && op <= 0x0Fu) || (special >= 0x08u && special <= 0x0Fu))
+        {
+            right = normalizeOperand(m_state.vf[ft][(op >= 0x08u && op <= 0x0Fu ? op : special) & 3u]);
         }
+        else if (op == 0x21u || op == 0x25u || special == 0x21u || special == 0x25u)
+        {
+            right = normalizeOperand(m_state.q);
+        }
+        else if (op == 0x23u || op == 0x27u || special == 0x23u || special == 0x27u)
+        {
+            right = normalizeOperand(m_state.i);
+        }
+        else if (op == 0x2Eu)
+        {
+            right = normalizeOperand(m_state.vf[ft][crossRight[component]]);
+        }
+        else
+        {
+            right = normalizeOperand(m_state.vf[ft][component]);
+        }
+
+        float product = left * right;
         const long double exactProduct = static_cast<long double>(left) * static_cast<long double>(right);
-        const uint8_t productFlags = normalizeFmacExactResult(product, exactProduct);]=]
-        "micro VU normal FMAC product sticky fast path")
+        const uint8_t productFlags = normalizeFmacExactResult(product, exactProduct);
+        // Product-sum instructions report Z/S/U/O from the add/subtract result
+        // as current flags, while every product condition accumulates into the
+        // corresponding sticky flag.
+        extraSticky |= productFlags & 0xFu;
+    }
+    return extraSticky;
+}]=]
+        [=[uint32_t VU1Interpreter::calculateFmacProductSticky(uint8_t dest) const
+{
+    if (dest == 0u)
+        return 0u;
+    const uint32_t upper = m_currentUpperInstruction;
+    const uint8_t encodedOp = static_cast<uint8_t>(upper & 0x3Fu);
+    const bool isSpecial = encodedOp >= 0x3Cu;
+    const uint8_t special = isSpecial ? static_cast<uint8_t>((upper & 3u) | ((upper >> 4) & 0x7Cu)) : 0xFFu;
+    const uint8_t productOp = isSpecial ? special : encodedOp;
+    const bool productSum =
+        (productOp >= 0x08u && productOp <= 0x0Fu) ||
+        productOp == 0x21u || productOp == 0x23u ||
+        productOp == 0x25u || productOp == 0x27u ||
+        productOp == 0x29u || productOp == 0x2Du ||
+        (!isSpecial && productOp == 0x2Eu);
+    if (!productSum)
+        return 0u;
+
+    const uint8_t fs = FS(upper);
+    const uint8_t ft = FT(upper);
+    const bool vectorBroadcast = productOp >= 0x08u && productOp <= 0x0Fu;
+    const bool qProduct = productOp == 0x21u || productOp == 0x25u;
+    const bool iProduct = productOp == 0x23u || productOp == 0x27u;
+    const float scalarRight =
+        vectorBroadcast ? normalizeOperand(m_state.vf[ft][productOp & 3u]) :
+        qProduct ? normalizeOperand(m_state.q) :
+        iProduct ? normalizeOperand(m_state.i) : 0.0f;
+    const drakengard::VuUpperLanes left{m_state.vf[fs]};
+    const drakengard::VuUpperLanes right{m_state.vf[ft]};
+    static constexpr uint8_t crossLeft[4] = {1u, 2u, 0u, 3u};
+    static constexpr uint8_t crossRight[4] = {2u, 0u, 1u, 3u};
+    uint32_t extraSticky = 0u;
+    for (uint32_t component = 0; component < 4u; ++component)
+    {
+        if ((dest & laneForComponent(component)) == 0u)
+            continue;
+        const uint8_t leftComponent =
+            productOp == 0x2Eu ? crossLeft[component] : static_cast<uint8_t>(component);
+        const double leftValue = static_cast<double>(left[leftComponent]);
+        const double rightValue = static_cast<double>(
+            vectorBroadcast || qProduct || iProduct ? scalarRight :
+            right[productOp == 0x2Eu ? crossRight[component] : component]);
+        // Two normalized finite 24-bit significands multiply exactly in binary64.
+        const double exactProduct = leftValue * rightValue;
+        const double magnitude = std::fabs(exactProduct);
+        uint32_t flags = std::signbit(exactProduct) ? 0x2u : 0u;
+        if (magnitude == 0.0)
+            flags |= 0x1u;
+        else if (magnitude < static_cast<double>(std::numeric_limits<float>::min()))
+            flags |= 0x5u;
+        else if (magnitude > static_cast<double>(std::numeric_limits<float>::max()))
+            flags |= 0x8u;
+        extraSticky |= flags;
+    }
+    return extraSticky;
+}]=]
+        "micro VU exact FMAC product sticky calculation")
     drakengard_replace_pinned(source
         [=[void VU1Interpreter::applyFmacDest(float *dst, float *result, uint8_t dest)
 {
@@ -573,33 +713,31 @@ function(drakengard_adapt_vu_pipeline_masks variable)
 {
     if (dest == 0u)
         return;
+    const uint32_t extraSticky = calculateFmacProductSticky(dest);
 
     if (dest == 0xFu)
     {
-        const uint32_t upper = m_currentUpperInstruction;
-        const uint8_t op = static_cast<uint8_t>(upper & 0x3Fu);
-        const uint8_t special = op >= 0x3Cu
-                                    ? static_cast<uint8_t>((upper & 3u) | ((upper >> 4) & 0x7Cu))
-                                    : 0xFFu;
-        const bool opVectorProductSum = op >= 0x08u && op <= 0x0Fu;
-        const bool specialVectorProductSum = special >= 0x08u && special <= 0x0Fu;
-        const bool opQProductSum = op == 0x21u || op == 0x25u;
-        const bool specialQProductSum = special == 0x21u || special == 0x25u;
-        const bool opIProductSum = op == 0x23u || op == 0x27u;
-        const bool specialIProductSum = special == 0x23u || special == 0x27u;
-        const bool productSum =
-            opVectorProductSum || opQProductSum || opIProductSum ||
-            op == 0x29u || op == 0x2Du || op == 0x2Eu ||
-            specialVectorProductSum || specialQProductSum || specialIProductSum ||
-            special == 0x29u || special == 0x2Du;
-        const uint8_t fs = FS(upper);
-        const uint8_t ft = FT(upper);
-        static constexpr uint8_t crossLeft[4] = {1u, 2u, 0u, 3u};
-        static constexpr uint8_t crossRight[4] = {2u, 0u, 1u, 3u};
         uint32_t mac = 0u;
         uint32_t status = 0u;
-        uint32_t extraSticky = 0u;
-        for (uint32_t component = 0; component < 4u; ++component)
+        // Normal results need only sign flags; product sticky was calculated above.
+        const auto normal = [](uint32_t bits) {
+            const uint32_t exponent = (bits >> 23) & 0xFFu;
+            return exponent >= 1u && exponent <= 253u;
+        };
+        const uint32_t xBits = std::bit_cast<uint32_t>(result[0]);
+        const uint32_t yBits = std::bit_cast<uint32_t>(result[1]);
+        const uint32_t zBits = std::bit_cast<uint32_t>(result[2]);
+        const uint32_t wBits = std::bit_cast<uint32_t>(result[3]);
+        const bool normalResultFastPath =
+            normal(xBits) && normal(yBits) && normal(zBits) && normal(wBits);
+        if (normalResultFastPath)
+        {
+            mac = ((xBits >> 31) << 7) | ((yBits >> 31) << 6) |
+                  ((zBits >> 31) << 5) | ((wBits >> 31) << 4);
+            status = mac != 0u ? 2u : 0u;
+        }
+
+        if (!normalResultFastPath) for (uint32_t component = 0; component < 4u; ++component)
         {
             const uint32_t bits = std::bit_cast<uint32_t>(result[component]);
             const uint32_t exponent = (bits >> 23) & 0xFFu;
@@ -629,34 +767,6 @@ function(drakengard_adapt_vu_pipeline_masks variable)
             if ((flags & 0x8u) != 0u)
                 mac |= static_cast<uint32_t>(lane) << 12;
             status |= flags;
-
-            if (!productSum)
-                continue;
-            const uint8_t leftComponent = op == 0x2Eu ? crossLeft[component] : static_cast<uint8_t>(component);
-            const float left = normalizeOperand(m_state.vf[fs][leftComponent]);
-            float right = 0.0f;
-            if (opVectorProductSum || specialVectorProductSum)
-                right = normalizeOperand(m_state.vf[ft][(opVectorProductSum ? op : special) & 3u]);
-            else if (opQProductSum || specialQProductSum)
-                right = normalizeOperand(m_state.q);
-            else if (opIProductSum || specialIProductSum)
-                right = normalizeOperand(m_state.i);
-            else if (op == 0x2Eu)
-                right = normalizeOperand(m_state.vf[ft][crossRight[component]]);
-            else
-                right = normalizeOperand(m_state.vf[ft][component]);
-
-            float product = left * right;
-            uint32_t productBits = 0u;
-            std::memcpy(&productBits, &product, sizeof(productBits));
-            const uint32_t productExponent = (productBits >> 23) & 0xFFu;
-            if (productExponent >= 1u && productExponent <= 253u)
-                extraSticky |= (productBits & 0x80000000u) != 0u ? 0x2u : 0u;
-            else
-            {
-                const long double exactProduct = static_cast<long double>(left) * static_cast<long double>(right);
-                extraSticky |= normalizeFmacExactResult(product, exactProduct) & 0xFu;
-            }
         }
 
         const uint32_t slot = (m_flagHead + m_flagCount) & 7u;
@@ -690,28 +800,6 @@ function(drakengard_adapt_vu_pipeline_masks variable)
     uint8_t laneFlags[4]{};
     normalizeFmacResult(result, dest, laneFlags);
 
-    const uint32_t upper = m_currentUpperInstruction;
-    const uint8_t op = static_cast<uint8_t>(upper & 0x3Fu);
-    const uint8_t special = op >= 0x3Cu
-                                ? static_cast<uint8_t>((upper & 3u) | ((upper >> 4) & 0x7Cu))
-                                : 0xFFu;
-    const bool opVectorProductSum = op >= 0x08u && op <= 0x0Fu;
-    const bool specialVectorProductSum = special >= 0x08u && special <= 0x0Fu;
-    const bool opQProductSum = op == 0x21u || op == 0x25u;
-    const bool specialQProductSum = special == 0x21u || special == 0x25u;
-    const bool opIProductSum = op == 0x23u || op == 0x27u;
-    const bool specialIProductSum = special == 0x23u || special == 0x27u;
-    const bool productSum =
-        opVectorProductSum || opQProductSum || opIProductSum ||
-        op == 0x29u || op == 0x2Du || op == 0x2Eu ||
-        specialVectorProductSum || specialQProductSum || specialIProductSum ||
-        special == 0x29u || special == 0x2Du;
-    uint32_t extraSticky = 0u;
-    const uint8_t fs = FS(upper);
-    const uint8_t ft = FT(upper);
-    static constexpr uint8_t crossLeft[4] = {1u, 2u, 0u, 3u};
-    static constexpr uint8_t crossRight[4] = {2u, 0u, 1u, 3u};
-
     uint32_t mac = 0u;
     uint32_t status = 0u;
     for (uint32_t component = 0; component < 4u; ++component)
@@ -730,34 +818,6 @@ function(drakengard_adapt_vu_pipeline_masks variable)
         if ((flags & 0x8u) != 0u)
             mac |= static_cast<uint32_t>(lane) << 12;
         status |= flags;
-
-        if (!productSum)
-            continue;
-        const uint8_t leftComponent = op == 0x2Eu ? crossLeft[component] : static_cast<uint8_t>(component);
-        const float left = normalizeOperand(m_state.vf[fs][leftComponent]);
-        float right = 0.0f;
-        if (opVectorProductSum || specialVectorProductSum)
-            right = normalizeOperand(m_state.vf[ft][(opVectorProductSum ? op : special) & 3u]);
-        else if (opQProductSum || specialQProductSum)
-            right = normalizeOperand(m_state.q);
-        else if (opIProductSum || specialIProductSum)
-            right = normalizeOperand(m_state.i);
-        else if (op == 0x2Eu)
-            right = normalizeOperand(m_state.vf[ft][crossRight[component]]);
-        else
-            right = normalizeOperand(m_state.vf[ft][component]);
-
-        float product = left * right;
-        uint32_t productBits = 0u;
-        std::memcpy(&productBits, &product, sizeof(productBits));
-        const uint32_t exponent = (productBits >> 23) & 0xFFu;
-        if (exponent >= 1u && exponent <= 253u)
-            extraSticky |= (productBits & 0x80000000u) != 0u ? 0x2u : 0u;
-        else
-        {
-            const long double exactProduct = static_cast<long double>(left) * static_cast<long double>(right);
-            extraSticky |= normalizeFmacExactResult(product, exactProduct) & 0xFu;
-        }
     }
 
     const uint32_t slot = (m_flagHead + m_flagCount) & 7u;
@@ -1215,7 +1275,7 @@ function(drakengard_adapt_vu_pipeline_masks variable)
         m_accReady[3] = m_cycle + kAccForwardLatency;
         m_accRegReady = m_cycle + kAccForwardLatency;
     }
-    else
+    else if (decoded.upperUsage.accWrite != 0u)
     {
         for (uint32_t component = 0; component < 4u; ++component)
             if ((decoded.upperUsage.accWrite & laneForComponent(component)) != 0u)
@@ -1313,6 +1373,10 @@ function(drakengard_adapt_vu_pipeline_masks variable)
     return ready;
 }
 ${readySuffix}")
+    drakengard_replace_pinned(source
+        "    if ((decoded.readyFlags & 2u) != 0u)\n"
+        "    if (m_cycle < m_dataReadyHighWater && (decoded.readyFlags & 2u) != 0u)\n"
+        "VU1 dependency scan only while pending")
     set(${variable} "${source}" PARENT_SCOPE)
 endfunction()
 
@@ -1679,7 +1743,7 @@ function(drakengard_adapt_vu_exec_plan variable)
             applyFmacDestAcc(result, dest);
             return true;
         case 0x1D:
-            for (uint32_t c = 0; c < 4u; ++c) result[c] = std::fabs(vs[c]);
+            for (uint32_t c = 0; c < 4u; ++c) result[c] = drakengard::vuAbsRaw(m_state.vf[plan.fs][c]);
             applyDest(m_state.vf[ft], result, dest);
             return true;
         case 0x1E:
@@ -1797,11 +1861,13 @@ function(drakengard_adapt_vu_exec_plan variable)
         applyFmacDest(m_state.vf[fd], result, dest);
         return true;
     case 0x10: case 0x11: case 0x12: case 0x13:
-        for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] > vt[plan.bcLane] ? vs[c] : vt[plan.bcLane];
+        for (uint32_t c = 0; c < 4u; ++c)
+            result[c] = drakengard::vuMaxRaw(m_state.vf[plan.fs][c], m_state.vf[plan.ft][plan.bcLane]);
         applyDest(m_state.vf[fd], result, dest);
         return true;
     case 0x14: case 0x15: case 0x16: case 0x17:
-        for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] < vt[plan.bcLane] ? vs[c] : vt[plan.bcLane];
+        for (uint32_t c = 0; c < 4u; ++c)
+            result[c] = drakengard::vuMiniRaw(m_state.vf[plan.fs][c], m_state.vf[plan.ft][plan.bcLane]);
         applyDest(m_state.vf[fd], result, dest);
         return true;
     case 0x18: case 0x19: case 0x1A: case 0x1B:
@@ -1813,7 +1879,7 @@ function(drakengard_adapt_vu_exec_plan variable)
         applyFmacDest(m_state.vf[fd], result, dest);
         return true;
     case 0x1D:
-        for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] > i ? vs[c] : i;
+        for (uint32_t c = 0; c < 4u; ++c) result[c] = drakengard::vuMaxRaw(m_state.vf[plan.fs][c], m_state.i);
         applyDest(m_state.vf[fd], result, dest);
         return true;
     case 0x1E:
@@ -1821,7 +1887,7 @@ function(drakengard_adapt_vu_exec_plan variable)
         applyFmacDest(m_state.vf[fd], result, dest);
         return true;
     case 0x1F:
-        for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] < i ? vs[c] : i;
+        for (uint32_t c = 0; c < 4u; ++c) result[c] = drakengard::vuMiniRaw(m_state.vf[plan.fs][c], m_state.i);
         applyDest(m_state.vf[fd], result, dest);
         return true;
     case 0x20:
@@ -1869,7 +1935,8 @@ function(drakengard_adapt_vu_exec_plan variable)
         applyFmacDest(m_state.vf[fd], result, dest);
         return true;
     case 0x2B:
-        for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] > vt[c] ? vs[c] : vt[c];
+        for (uint32_t c = 0; c < 4u; ++c)
+            result[c] = drakengard::vuMaxRaw(m_state.vf[plan.fs][c], m_state.vf[plan.ft][c]);
         applyDest(m_state.vf[fd], result, dest);
         return true;
     case 0x2C:
@@ -1888,7 +1955,8 @@ function(drakengard_adapt_vu_exec_plan variable)
         applyFmacDest(m_state.vf[fd], result, dest);
         return true;
     case 0x2F:
-        for (uint32_t c = 0; c < 4u; ++c) result[c] = vs[c] < vt[c] ? vs[c] : vt[c];
+        for (uint32_t c = 0; c < 4u; ++c)
+            result[c] = drakengard::vuMiniRaw(m_state.vf[plan.fs][c], m_state.vf[plan.ft][c]);
         applyDest(m_state.vf[fd], result, dest);
         return true;
     default:
@@ -2476,5 +2544,39 @@ function(drakengard_prepare_vu_upper upstream_root output)
         "upper VU normalized source registers")
     drakengard_replace_pinned(upper "broadcast(vt, op & 3)" "vt[op & 3]" "upper VU broadcast lane")
     drakengard_replace_pinned(upper "broadcast(vt, specialOp & 3)" "vt[specialOp & 3]" "special upper VU broadcast lane")
+    drakengard_replace_pinned(upper
+        [=[        float bc = vt[op & 3];
+        for (int c = 0; c < 4; c++)
+            result[c] = (vs[c] > bc) ? vs[c] : bc;]=]
+        [=[        for (int c = 0; c < 4; c++)
+            result[c] = drakengard::vuMaxRaw(m_state.vf[fs][c], m_state.vf[ft][op & 3]);]=]
+        "upper VU raw MAXbc")
+    drakengard_replace_pinned(upper
+        [=[        float bc = vt[op & 3];
+        for (int c = 0; c < 4; c++)
+            result[c] = (vs[c] < bc) ? vs[c] : bc;]=]
+        [=[        for (int c = 0; c < 4; c++)
+            result[c] = drakengard::vuMiniRaw(m_state.vf[fs][c], m_state.vf[ft][op & 3]);]=]
+        "upper VU raw MINIbc")
+    drakengard_replace_pinned(upper
+        "            result[c] = (vs[c] > i) ? vs[c] : i;"
+        "            result[c] = drakengard::vuMaxRaw(m_state.vf[fs][c], m_state.i);"
+        "upper VU raw MAXi")
+    drakengard_replace_pinned(upper
+        "            result[c] = (vs[c] < i) ? vs[c] : i;"
+        "            result[c] = drakengard::vuMiniRaw(m_state.vf[fs][c], m_state.i);"
+        "upper VU raw MINIi")
+    drakengard_replace_pinned(upper
+        "            result[c] = (vs[c] > vt[c]) ? vs[c] : vt[c];"
+        "            result[c] = drakengard::vuMaxRaw(m_state.vf[fs][c], m_state.vf[ft][c]);"
+        "upper VU raw MAX")
+    drakengard_replace_pinned(upper
+        "            result[c] = (vs[c] < vt[c]) ? vs[c] : vt[c];"
+        "            result[c] = drakengard::vuMiniRaw(m_state.vf[fs][c], m_state.vf[ft][c]);"
+        "upper VU raw MINI")
+    drakengard_replace_pinned(upper
+        "                result[c] = std::fabs(vs[c]);"
+        "                result[c] = drakengard::vuAbsRaw(m_state.vf[fs][c]);"
+        "upper VU raw ABS")
     file(CONFIGURE OUTPUT "${output}" CONTENT "#include \"vu_upper_operands.h\"\n${upper}" @ONLY)
 endfunction()

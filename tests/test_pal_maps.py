@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import translate_pal
-from translate_pal import split
+from translate_pal import probe_addresses, split
 from prepare_firmware import SIF_RANGES
 
 
@@ -32,6 +32,41 @@ class PalMapTests(unittest.TestCase):
             split(code, base, base + 16, 0, []),
             [(base, base + 8), (base + 8, base + 16)],
         )
+
+    def test_probe_function_addresses_support_plain_and_grouped_forms(self):
+        text = """
+        if(name MATCHES "^fn_00(1274C8|1776F4|179758|19F068)_")
+        elseif(name MATCHES "^fn_0018C34(0|4)_")
+        elseif(name STREQUAL "fn_00146B08_0x146b08.cpp")
+        elseif(name MATCHES "^fn_(0019DD4C|0019DD50)_")
+        """
+        self.assertEqual(probe_addresses(text), {
+            0x1274C8, 0x1776F4, 0x179758, 0x19F068,
+            0x18C340, 0x18C344, 0x146B08, 0x19DD4C, 0x19DD50,
+        })
+
+    def test_probe_function_addresses_reject_malformed_forms(self):
+        for text in (
+            "fn_0018C34(0|4_",
+            "fn_(0018C340|)_",
+            "fn_0018C34(0|44)_",
+            "fn_0018C34()_",
+            "fn_0018G340_",
+            "fn_0018C340|0018C344_",
+            "fn_0018C34((0|4))_",
+            "fn_0018C34(0|4)(5|6)_",
+            "fn__",
+        ):
+            with self.subTest(text=text):
+                with self.assertRaises(ValueError):
+                    probe_addresses(text)
+
+    def test_probe_cmake_files_parse(self):
+        root = Path(__file__).resolve().parents[1] / "native/runner/cmake"
+        addresses = set()
+        for path in root.glob("*probe.cmake"):
+            addresses.update(probe_addresses(path.read_text(encoding="utf-8")))
+        self.assertTrue({0x18C340, 0x18C344, 0x1274C8, 0x146B08, 0x19DD4C} <= addresses)
 
     def test_conf_writes_relative_recompiler_paths_and_config_argument(self):
         with tempfile.TemporaryDirectory() as directory:

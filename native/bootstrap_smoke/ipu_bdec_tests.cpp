@@ -109,6 +109,28 @@ void testLayoutAndPredictors() {
     bytes=drain(ipu);
     for (unsigned i=0;i<384;++i) check(bytes[i*2]==(i>=320?144:i>=256?120:144));
 }
+void testMovieDiagnosticsCaptureDecodedPlanes() {
+    EeIpu ipu(true); setup(ipu);
+    Stream stream;
+    stream.macro({32,32,-64,64,-32,64}); stream.put(0xabcdef01,32); feed(ipu,stream);
+    ipu.write(EeIpu::Command,0x2c010000);
+    check(drain(ipu).size()==768 && ipu.takeInterrupt());
+    ipu.write(EeIpu::Command,0); ipu.takeInterrupt();
+
+    std::array<uint8_t,384> yuv{};
+    std::fill_n(yuv.begin(),256,uint8_t(81));
+    std::fill_n(yuv.begin()+256,64,uint8_t(90));
+    std::fill_n(yuv.begin()+320,64,uint8_t(240));
+    ipu.write(EeIpu::Command,0x70000001);
+    for (unsigned at=0;at<yuv.size();at+=16)
+        check(ipu.push(std::span<const uint8_t,16>(yuv.data()+at,16)));
+    check(drain(ipu).size()==1024);
+    drakengard::IpuMovieStats stats;
+    check(ipu.takeMovieStats(stats) && stats.decodedMacroblocks==1 &&
+          stats.decoded.samples==384);
+    check(stats.decoded.minimum==std::array<uint8_t,3>{128,120,144} &&
+          stats.decoded.maximum==std::array<uint8_t,3>{144,120,144});
+}
 void testStarvationAndStartCode() {
     EeIpu ipu; setup(ipu);
     Stream s;
@@ -363,6 +385,6 @@ void testSkipAndFieldDct() {
 }
 }
 int main() {
-    try { testResidualPattern(); testLayoutAndPredictors(); testStarvationAndStartCode(); testScratchDma(); testAcPixelsAndPartialDma(); testEscapeRunBoundary(); testNonIntraBoundaries(); testOverflowContinuation(); testOverflowSplitInput(); testImmediateIntraEscapeOverflow(); testInvalidAcStillRejected(); testCbpPatternMatrix(); testSkipAndFieldDct(); std::cout<<"BDEC state/output regressions passed\n"; }
+    try { testResidualPattern(); testLayoutAndPredictors(); testMovieDiagnosticsCaptureDecodedPlanes(); testStarvationAndStartCode(); testScratchDma(); testAcPixelsAndPartialDma(); testEscapeRunBoundary(); testNonIntraBoundaries(); testOverflowContinuation(); testOverflowSplitInput(); testImmediateIntraEscapeOverflow(); testInvalidAcStillRejected(); testCbpPatternMatrix(); testSkipAndFieldDct(); std::cout<<"BDEC state/output regressions passed\n"; }
     catch (const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }
 }

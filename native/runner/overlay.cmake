@@ -31,9 +31,11 @@ function(drakengard_configure_runner)
         "${REPO_ROOT}/native/runner/verify_input.cpp")
     set_property(TARGET ps2EntryRunner PROPERTY SOURCES "${runner_sources}")
     include("${REPO_ROOT}/native/runner/cmake/signed_branches.cmake")
+    include("${REPO_ROOT}/native/runner/cmake/mmi_isa.cmake")
     include("${REPO_ROOT}/native/runner/cmake/vu0_registers.cmake")
     file(GLOB guest_sources CONFIGURE_DEPENDS "${GENERATED_DIR}/*.cpp")
     drakengard_prepare_vu0_registers(guest_sources "${GENERATED_DIR}" "${CMAKE_BINARY_DIR}/guest_vu0")
+    drakengard_prepare_mmi_isa(guest_sources "${CMAKE_BINARY_DIR}/guest_mmi" 8 3 6 1 12)
     if(DRAKENGARD_ENABLE_EE_TRACE_PROBES)
         include("${REPO_ROOT}/native/runner/cmake/player_probe.cmake")
         drakengard_prepare_player_probe(guest_sources)
@@ -65,6 +67,7 @@ function(drakengard_configure_runner)
     endif()
     target_sources(ps2EntryRunner PRIVATE
         "${REPO_ROOT}/native/runner/main.cpp"
+        "${REPO_ROOT}/native/runner/sampling_profiler.cpp"
         "${REPO_ROOT}/native/runner/host_pad_input.cpp"
         "${REPO_ROOT}/native/config/IniFile.cpp"
         "${REPO_ROOT}/native/config/DrakengardConfig.cpp"
@@ -84,6 +87,7 @@ function(drakengard_configure_runner)
         "${REPO_ROOT}/native/runner/pad_control_file.cpp"
         "${REPO_ROOT}/native/runner/test_menu.cpp"
         "${REPO_ROOT}/native/runner/direct_input.cpp"
+        "${REPO_ROOT}/native/runner/sampling_profiler.cpp"
         "${REPO_ROOT}/native/runner/game_input.cpp"
         TARGET_DIRECTORY ps2EntryRunner PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -97,6 +101,7 @@ function(drakengard_configure_runner)
         message(FATAL_ERROR "Prepare verified kernel image and lift first")
     endif()
     file(GLOB kernel_sources CONFIGURE_DEPENDS "${kernel_units}/*.cpp")
+    drakengard_prepare_mmi_isa(kernel_sources "${CMAKE_BINARY_DIR}/kernel_mmi" 0 0 0 0 0)
     drakengard_correct_signed_branches(kernel_sources "${CMAKE_BINARY_DIR}/kernel_branches")
     target_sources(ps2EntryRunner PRIVATE ${kernel_sources}
         "${REPO_ROOT}/native/runner/kernel_functions.cpp"

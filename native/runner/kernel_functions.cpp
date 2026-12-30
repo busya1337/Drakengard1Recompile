@@ -5,6 +5,7 @@
 #include <cstring>
 #include <iterator>
 #include <stdexcept>
+#include <utility>
 #include <kernel_recompiled_functions.h>
 
 namespace {
@@ -21,7 +22,20 @@ struct KernelRegion { uint32_t start; uint32_t end; };
 // Generated privately from the verified translation image, never committed.
 #include <kernel_bindings.h>
 
+constexpr auto widestKernelGap = []() constexpr {
+    std::pair<uint32_t, uint32_t> gap{0, 0};
+    // Normal application PCs fall between the kernel clusters.
+    for (size_t i = 1; i < std::size(kernelEntries); ++i) {
+        const auto candidateStart = kernelEntries[i - 1].address;
+        const auto candidateEnd = kernelEntries[i].address;
+        if (candidateEnd - candidateStart > gap.second - gap.first)
+            gap = {candidateStart, candidateEnd};
+    }
+    return gap;
+}();
+
 PS2Runtime::RecompiledFunction lookupRaw(uint32_t address) {
+    if (widestKernelGap.first < address && address < widestKernelGap.second) return nullptr;
     const auto* entry = drakengard::findExactSparseEntry(kernelEntries, address);
     return entry ? entry->function : nullptr;
 }

@@ -26,5 +26,39 @@ function(drakengard_prepare_vu_upper upstream_root output)
     drakengard_replace_pinned(upper "broadcast(vt, op & 3)" "vt[op & 3]" "upper VU broadcast lane")
     drakengard_replace_pinned(upper "broadcast(vt, specialOp & 3)" "vt[specialOp & 3]"
         "special upper VU broadcast lane")
+    drakengard_replace_pinned(upper
+        [=[        float bc = vt[op & 3];
+        for (int c = 0; c < 4; c++)
+            result[c] = (vs[c] > bc) ? vs[c] : bc;]=]
+        [=[        for (int c = 0; c < 4; c++)
+            result[c] = drakengard::vuMaxRaw(m_state.vf[fs][c], m_state.vf[ft][op & 3]);]=]
+        "upper VU raw MAXbc")
+    drakengard_replace_pinned(upper
+        [=[        float bc = vt[op & 3];
+        for (int c = 0; c < 4; c++)
+            result[c] = (vs[c] < bc) ? vs[c] : bc;]=]
+        [=[        for (int c = 0; c < 4; c++)
+            result[c] = drakengard::vuMiniRaw(m_state.vf[fs][c], m_state.vf[ft][op & 3]);]=]
+        "upper VU raw MINIbc")
+    drakengard_replace_pinned(upper
+        "            result[c] = (vs[c] > i) ? vs[c] : i;"
+        "            result[c] = drakengard::vuMaxRaw(m_state.vf[fs][c], m_state.i);"
+        "upper VU raw MAXi")
+    drakengard_replace_pinned(upper
+        "            result[c] = (vs[c] < i) ? vs[c] : i;"
+        "            result[c] = drakengard::vuMiniRaw(m_state.vf[fs][c], m_state.i);"
+        "upper VU raw MINIi")
+    drakengard_replace_pinned(upper
+        "            result[c] = (vs[c] > vt[c]) ? vs[c] : vt[c];"
+        "            result[c] = drakengard::vuMaxRaw(m_state.vf[fs][c], m_state.vf[ft][c]);"
+        "upper VU raw MAX")
+    drakengard_replace_pinned(upper
+        "            result[c] = (vs[c] < vt[c]) ? vs[c] : vt[c];"
+        "            result[c] = drakengard::vuMiniRaw(m_state.vf[fs][c], m_state.vf[ft][c]);"
+        "upper VU raw MINI")
+    drakengard_replace_pinned(upper
+        "                result[c] = std::fabs(vs[c]);"
+        "                result[c] = drakengard::vuAbsRaw(m_state.vf[fs][c]);"
+        "upper VU raw ABS")
     file(CONFIGURE OUTPUT "${output}" CONTENT "#include \"vu_upper_operands.h\"\n${upper}" @ONLY)
 endfunction()

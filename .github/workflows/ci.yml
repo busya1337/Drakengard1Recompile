@@ -141,11 +141,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          smokes="kernel_smoke sif_smoke iso_smoke timer_smoke bootstrap_smoke iop_probe"
+          smokes="kernel_smoke sif_smoke iso_smoke timer_smoke bootstrap_smoke iop_probe pal_vblank_scheduler"
           if [ -d native/gpu_context_smoke ]; then smokes="$smokes gpu_context_smoke"; fi
           for smoke in $smokes; do
             echo "::group::$smoke"
-            cmake -S "native/$smoke" -B "build/$smoke" -DCMAKE_BUILD_TYPE=Release
+            if [ "$smoke" = pal_vblank_scheduler ]; then
+              cmake -S "native/$smoke" -B "build/$smoke" -DCMAKE_BUILD_TYPE=Release \
+                -DDRAKENGARD_SCHEDULER_TEST_HOOKS=ON
+            else
+              cmake -S "native/$smoke" -B "build/$smoke" -DCMAKE_BUILD_TYPE=Release
+            fi
             cmake --build "build/$smoke" --config Release -j 4
             if [ "$smoke" = gpu_context_smoke ] && [ "$RUNNER_OS" = Linux ] && command -v xvfb-run >/dev/null; then
               xvfb-run -a ctest --test-dir "build/$smoke" -C Release --output-on-failure
@@ -153,6 +158,22 @@ jobs:
               ctest --test-dir "build/$smoke" -C Release --output-on-failure
             fi
             echo "::endgroup::"
+          done
+      - name: Build and test PAL VBlank Debug assertion contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          for config in debug_on debug_off release_off; do
+            case "$config" in
+              debug_on) build_type=Debug; hooks=ON ;;
+              debug_off) build_type=Debug; hooks=OFF ;;
+              release_off) build_type=Release; hooks=OFF ;;
+            esac
+            build_dir="build/pal_vblank_scheduler_$config"
+            cmake -S native/pal_vblank_scheduler -B "$build_dir" \
+              -DCMAKE_BUILD_TYPE="$build_type" -DDRAKENGARD_SCHEDULER_TEST_HOOKS="$hooks"
+            cmake --build "$build_dir" --config "$build_type" -j 4
+            ctest --test-dir "$build_dir" -C "$build_type" --output-on-failure
           done
       - name: Build pinned PS2Recomp tool
         shell: bash

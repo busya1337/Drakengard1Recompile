@@ -15,7 +15,13 @@ inline std::atomic<int64_t> vif1WallNanoseconds{0};
 inline std::atomic<int64_t> vu1WallNanoseconds{0};
 inline std::atomic<int64_t> xgkickWallNanoseconds{0};
 inline std::atomic<int64_t> latchWallNanoseconds{0};
+inline std::atomic<int64_t> gifSubmissionLockWaitNanoseconds{0};
+inline std::atomic<uint64_t> gifSubmissionLockWaitCount{0};
+inline std::atomic<int64_t> gifDrainWaitNanoseconds{0};
+inline std::atomic<uint64_t> gifDrainWaitCount{0};
 
+// GIF wait counters cover only contended submission-lock acquisition and the
+// condition-variable drain wait, not the surrounding inclusive phase timers.
 class NativePhaseTime {
     using Clock = std::chrono::steady_clock;
     std::atomic<int64_t>& counter;
@@ -33,6 +39,38 @@ public:
         const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started);
         counter.fetch_add(elapsed.count(), std::memory_order_relaxed);
     }
+};
+
+class NativeWaitTime {
+    using Clock = std::chrono::steady_clock;
+    std::atomic<int64_t>& nanoseconds;
+    std::atomic<uint64_t>& count;
+    Clock::time_point started;
+
+public:
+    NativeWaitTime(std::atomic<int64_t>& nanoseconds, std::atomic<uint64_t>& count) noexcept
+        : nanoseconds(nanoseconds), count(count),
+          started(measureNativePhases.load(std::memory_order_relaxed) ? Clock::now() : Clock::time_point{}) {}
+    NativeWaitTime(const NativeWaitTime&) = delete;
+    NativeWaitTime& operator=(const NativeWaitTime&) = delete;
+
+    ~NativeWaitTime() { finish(); }
+
+    void finish() noexcept {
+        if (started == Clock::time_point{}) return;
+        const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started);
+        nanoseconds.fetch_add(elapsed.count(), std::memory_order_relaxed);
+        count.fetch_add(1, std::memory_order_relaxed);
+        started = Clock::time_point{};
+    }
+};
+
+struct GsGifWaitSnapshot {
+    int64_t submissionLockWaitNanoseconds =
+        gifSubmissionLockWaitNanoseconds.load(std::memory_order_relaxed);
+    uint64_t submissionLockWaitCount = gifSubmissionLockWaitCount.load(std::memory_order_relaxed);
+    int64_t drainWaitNanoseconds = gifDrainWaitNanoseconds.load(std::memory_order_relaxed);
+    uint64_t drainWaitCount = gifDrainWaitCount.load(std::memory_order_relaxed);
 };
 
 enum class GsLatchPhase : unsigned {

@@ -17,6 +17,13 @@ def production_queue_upload():
     return source[start:end].rstrip()
 
 
+def production_texture_footprint():
+    source = (RUNNER / "gs_gpu.h").read_text(encoding="utf-8")
+    start = source.index("void texture(const Command& c)")
+    end = source.index("void command(const Command& c", start)
+    return source[start:end].rstrip()
+
+
 def compiler():
     configured = os.environ.get("DRAKENGARD_TEST_CXX")
     candidates = [configured] if configured else [shutil.which(n) for n in ("clang++", "g++", "c++")]
@@ -53,6 +60,7 @@ template<class F> void runGpuTask(F&& fn) { ++mockGpuTasks; fn(); }
 
 MOCK_GPU = r"""
 #pragma once
+#include <algorithm>
 #include <array>
 #include <bitset>
 #include <cstdint>
@@ -67,6 +75,7 @@ using U = uint32_t;
 using Command = std::array<U, 320>;
 inline std::vector<Command> cmds;
 inline uint8_t* vram{};
+inline bool isProgressiveSnapshot(const Command&) { return false; }
 struct Footprint {
     std::bitset<512> bits;
     void rectangle(U base, U bw, U p, U x0, U y0, U x1, U y1) {
@@ -89,6 +98,7 @@ struct Footprint {
                 bits.set((first + col) & 511u);
         }
     }
+__PRODUCTION_TEXTURE_FOOTPRINT__
 };
 inline Footprint pendingFootprint;
 inline Footprint pendingWriteFootprint;
@@ -215,6 +225,7 @@ static Device& reset() {
     gpuBridge.submissions = gpuBridge.barriers = 0;
     gpuBridge.uploadDeferred = gpuBridge.uploadConflicts = 0;
     gpuBridge.barrierReasons.clear();
+    gpuBridge.uploadDiagnostics = {};
     cmds.clear();
     pendingFootprint.bits.reset();
     pendingWriteFootprint.bits.reset();
@@ -375,6 +386,25 @@ int main() {
                d.uploadEvents[1].snapshot[0] == 0x44);
     }
     {
+        // Upload profiling uses the clamped texture region, not 0..1023.
+        Device& d = reset();
+        d.storageReady = true;
+        gpuBridge.owner.store(&backend);
+        vram = host;
+        Command c{};
+        c[3] = 1; c[11] = 1;
+        c[12] = 40 * 32; c[13] = 1; c[14] = 0;
+        c[15] = 64; c[16] = 32; c[17] = 2;
+        c[18] = 8; c[19] = 15; c[26] = 1;
+        cmds.push_back(c);
+        gpuBridge.observeUpload(&backend, 40 * 32, 1, 0, 0, 0, 64, 32,
+                                true, 8192, 0, 0, 2048, 0, 0);
+        assert(gpuBridge.uploadDiagnostics.counts.warTexRead == 1);
+        gpuBridge.observeUpload(&backend, 41 * 32, 1, 0, 0, 0, 64, 32,
+                                true, 8192, 0, 0, 2048, 0, 0);
+        assert(gpuBridge.uploadDiagnostics.counts.warTexRead == 1);
+    }
+    {
         // Calls rejected by UploadImageImmediate's own guard must not claim
         // pages or flush unrelated queued GPU commands.
         Device& d = reset();
@@ -530,8 +560,10 @@ class GpuBridgeOwnershipTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = pathlib.Path(tmp)
             (tmp / "gs_gpu_context.h").write_text(MOCK_CONTEXT, encoding="utf-8")
-            (tmp / "gs_gpu.h").write_text(MOCK_GPU.replace(
-                "__PRODUCTION_QUEUE_UPLOAD__", production_queue_upload()), encoding="utf-8")
+            mock_gpu = MOCK_GPU.replace("__PRODUCTION_QUEUE_UPLOAD__", production_queue_upload())
+            mock_gpu = mock_gpu.replace("__PRODUCTION_TEXTURE_FOOTPRINT__",
+                                        production_texture_footprint())
+            (tmp / "gs_gpu.h").write_text(mock_gpu, encoding="utf-8")
             (tmp / "gs_gpu_bridge.h").write_text(
                 (RUNNER / "gs_gpu_bridge.h").read_text(encoding="utf-8"), encoding="utf-8")
             cpp = tmp / "bridge.cpp"
@@ -540,7 +572,9 @@ class GpuBridgeOwnershipTests(unittest.TestCase):
             subprocess.run([cxx, "-std=c++20", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
                             "-I", str(tmp), "-I", str(RUNNER),
                             str(cpp), "-o", str(exe)], check=True)
-            subprocess.run([str(exe)], check=True)
+            env = os.environ.copy()
+            env["DRAKENGARD_GS_UPLOAD_DIAGNOSTICS"] = "1"
+            subprocess.run([str(exe)], check=True, env=env)
 
 
 if __name__ == "__main__":

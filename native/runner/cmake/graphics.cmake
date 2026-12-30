@@ -773,8 +773,12 @@ drakengard_replace_pinned(frontend_source
     "GS GIF worker callback")
 drakengard_replace_pinned(frontend_source
     "    if (tryProcessNativeImageUploadPacket(data, sizeBytes))\n        return;"
-    "    {\n        const drakengard::GsCpuPhaseScope cpuImage(drakengard::GsCpuPhase::ImageUpload);\n        if (tryProcessNativeImageUploadPacket(data, sizeBytes))\n            return;\n    }"
+    "    {\n        if (drakengard::gsGeometryCapture.active()) drakengard::gsGeometryCapture.packet(data,sizeBytes,false);\n        const drakengard::GsCpuPhaseScope cpuImage(drakengard::GsCpuPhase::ImageUpload);\n        if (tryProcessNativeImageUploadPacket(data, sizeBytes))\n            return;\n    }"
     "GS frontend image upload CPU phase scope")
+drakengard_replace_pinned(frontend_source
+    "    if (!validatePackedGifPacket(data, sizeBytes))\n        return false;\n\n    const bool processed = visitPackedGifPacket(data, sizeBytes, [&](const PackedGifPacketTag &tag)"
+    "    if (!validatePackedGifPacket(data, sizeBytes))\n        return false;\n\n    if (drakengard::gsGeometryCapture.active()) drakengard::gsGeometryCapture.packet(data,sizeBytes,true);\n\n    const bool processed = visitPackedGifPacket(data, sizeBytes, [&](const PackedGifPacketTag &tag)"
+    "GS packed geometry packet capture")
 drakengard_replace_pinned(frontend_source
     "        else if (flg == GIF_FMT_REGLIST)\n        {"
     "        else if (flg == GIF_FMT_REGLIST)\n        {\n            const drakengard::GsCpuPhaseScope cpuReglist(drakengard::GsCpuPhase::Reglist);"
@@ -802,6 +806,10 @@ drakengard_replace_pinned(frontend_source
     "void GS::vertexKick(bool drawing)\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::VertexKick);\n    const drakengard::GsCpuPhaseScope cpuVertex(drakengard::GsCpuPhase::VertexKick);"
     "GS frontend vertexKick timer")
 drakengard_replace_pinned(frontend_source
+    "    ++m_vtxCount;\n    ++m_vtxIndex;"
+    "    ++m_vtxCount;\n    if (drakengard::gsGeometryCapture.active()) drakengard::gsGeometryCapture.vertex(drawing,m_vtxCount,m_vtxQueue[(m_vtxCount-1)%kMaxVerts],m_prim,activeContext());\n    ++m_vtxIndex;"
+    "GS vertex geometry capture")
+drakengard_replace_pinned(frontend_source
     "GSPrimitiveBatch GS::buildDrawBatch(int vertexCount) const\n{"
     "GSPrimitiveBatch GS::buildDrawBatch(int vertexCount) const\n{\n    const drakengard::GsFeTimeScope feProfile(drakengard::GsFeCat::BuildBatch);\n    const drakengard::GsCpuPhaseScope cpuBuild(drakengard::GsCpuPhase::BuildBatch);"
     "GS frontend buildDrawBatch timer")
@@ -824,6 +832,8 @@ drakengard_replace_pinned(frontend_source
             if (haveSnapshot && !drakengard::gpuBridge.queueProgressiveSnapshot(m_backend.get(), source.frame,
                     source.sourceFbp, source.sourceFbw, source.width, source.height))
                 m_progressiveSource->reset();
+            else if (haveSnapshot)
+                drakengard::gsGeometryCapture.marker(source.frame);
         }
         { const drakengard::GsFeTimeScope feDebug(drakengard::GsFeCat::DebugRecord); recordDrawDebugEventUnlocked(needed); }
         drakengard::GsFeNoteDraw();]=]
@@ -1239,8 +1249,30 @@ drakengard_replace_pinned(vif_source
     "void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)\n{"
     "void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)\n{\n    const drakengard::NativePhaseTime timing(drakengard::vif1WallNanoseconds);"
     "VIF1 execution timing")
+# The Caim trace is a serial-EE diagnostic (DRAKENGARD_CAIM_VIF_TRACE forces
+# serial); keep worker-thread VIF1 runs away from its process-global state.
+drakengard_replace_pinned(vif_source
+    "    drakengard::CaimVifConsumerScope caimConsumer(data,sizeBytes,1);\n    drakengard::CaimOutputVifScope caimOutput(data,sizeBytes);"
+    "    std::optional<drakengard::CaimVifConsumerScope> caimConsumer;\n    std::optional<drakengard::CaimOutputVifScope> caimOutput;\n    if (!onVif1Worker())\n    {\n        caimConsumer.emplace(data,sizeBytes,1);\n        caimOutput.emplace(data,sizeBytes);\n    }"
+    "VIF1 worker Caim consumer scope")
+drakengard_replace_pinned(vif_source
+    "            drakengard::caimVifTrace.unpack(false,cmd,vif1_regs,data+pos,totalBytes,m_vu1Data,PS2_VU1_DATA_SIZE,m_vu1Data && totalBytes<=sizeBytes-pos);"
+    "            if (!onVif1Worker()) drakengard::caimVifTrace.unpack(false,cmd,vif1_regs,data+pos,totalBytes,m_vu1Data,PS2_VU1_DATA_SIZE,m_vu1Data && totalBytes<=sizeBytes-pos);"
+    "VIF1 worker Caim pre-unpack scope")
+drakengard_replace_pinned(vif_source
+    "            drakengard::caimVifTrace.unpack(true,cmd,vif1_regs,data+pos,totalBytes,m_vu1Data,PS2_VU1_DATA_SIZE,m_vu1Data && totalBytes<=sizeBytes-pos);"
+    "            if (!onVif1Worker()) drakengard::caimVifTrace.unpack(true,cmd,vif1_regs,data+pos,totalBytes,m_vu1Data,PS2_VU1_DATA_SIZE,m_vu1Data && totalBytes<=sizeBytes-pos);"
+    "VIF1 worker Caim post-unpack scope")
+drakengard_replace_pinned(vif_source
+    "                drakengard::caimVifTrace.vu1(false,cmd,runTop,runItop,m_vu1Code,m_vu1Data);\n                m_vu1MscalCallback(startPC, runTop, runItop);\n                drakengard::caimVifTrace.vu1(true,cmd,runTop,runItop,m_vu1Code,m_vu1Data);"
+    "                if (!onVif1Worker()) drakengard::caimVifTrace.vu1(false,cmd,runTop,runItop,m_vu1Code,m_vu1Data);\n                m_vu1MscalCallback(startPC, runTop, runItop);\n                if (!onVif1Worker()) drakengard::caimVifTrace.vu1(true,cmd,runTop,runItop,m_vu1Code,m_vu1Data);"
+    "VIF1 worker Caim MSCAL scope")
+drakengard_replace_pinned(vif_source
+    "                drakengard::caimVifTrace.vu1(false,cmd,runTop,runItop,m_vu1Code,m_vu1Data);\n                m_vu1MscntCallback(runTop, runItop);\n                drakengard::caimVifTrace.vu1(true,cmd,runTop,runItop,m_vu1Code,m_vu1Data);"
+    "                if (!onVif1Worker()) drakengard::caimVifTrace.vu1(false,cmd,runTop,runItop,m_vu1Code,m_vu1Data);\n                m_vu1MscntCallback(runTop, runItop);\n                if (!onVif1Worker()) drakengard::caimVifTrace.vu1(true,cmd,runTop,runItop,m_vu1Code,m_vu1Data);"
+    "VIF1 worker Caim MSCNT scope")
 set(vif_file "${CMAKE_BINARY_DIR}/private_observed_Vif1.cpp")
-file(CONFIGURE OUTPUT "${vif_file}" CONTENT "#include \"vif0_unpack.h\"\n#include \"caim_vif_trace.h\"\n#include \"gs_production_metrics.h\"\n#include \"native_phase_time.h\"\n#include \"vif1_unpack_profile.h\"\n#include \"vif1_unpack_fast.h\"\n${vif_source}" @ONLY)
+file(CONFIGURE OUTPUT "${vif_file}" CONTENT "#include <optional>\n#include \"vif0_unpack.h\"\n#include \"caim_vif_trace.h\"\n#include \"gs_production_metrics.h\"\n#include \"native_phase_time.h\"\n#include \"vif1_unpack_profile.h\"\n#include \"vif1_unpack_fast.h\"\n${vif_source}" @ONLY)
 set_source_files_properties("${vif_file}" TARGET_DIRECTORY ps2_runtime PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_BINARY_DIR}/private_headers")
 get_target_property(runtime_sources ps2_runtime SOURCES)

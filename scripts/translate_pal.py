@@ -14,6 +14,27 @@ from lift import validate_map
 from pal_entries import register_entries
 
 
+WIDE_PATCHES = (
+    (0x30101C, 0, 0x3C013F40),
+    (0x301028, 0, 0x4481F000),
+    (0x30102C, 0, 0x461EC602),
+    (0x264980, 0x3C0143A0, 0x3C0143D6),
+    (0x12A0AC, 0x3C014420, 0x3C014456),
+)
+
+
+def apply_guarded_patches(data, patches=WIDE_PATCHES):
+    patched = bytearray(data)
+    for address, expected, replacement in patches:
+        offset = address - 0x120000 + 4096
+        if offset < 0 or offset + 4 > len(patched):
+            raise ValueError("PAL patch guard is outside the ELF")
+        if struct.unpack_from("<I", patched, offset)[0] != expected:
+            raise ValueError("PAL patch guard mismatch")
+        struct.pack_into("<I", patched, offset, replacement)
+    return bytes(patched)
+
+
 def conf(img, mp, out, rows):
     mp.write_text(
         "Name,Start,End,Size\n"
@@ -41,6 +62,35 @@ def conf(img, mp, out, rows):
             stderr=subprocess.STDOUT,
             check=True,
         )
+
+
+_PROBE_FUNCTION = re.compile(r"\bfn_([^\s\"']*?)_")
+
+
+def probe_addresses(text):
+    addresses = set()
+    for match in _PROBE_FUNCTION.finditer(text):
+        digits = match.group(1)
+        if not digits:
+            raise ValueError("Malformed probe function address pattern")
+        if "(" in digits or ")" in digits:
+            group = re.fullmatch(r"([0-9A-Fa-f]*)\(([0-9A-Fa-f|]+)\)", digits)
+            if group is None:
+                raise ValueError("Malformed probe function address pattern")
+            prefix, alternatives = group.groups()
+            parts = alternatives.split("|")
+            if any(not part for part in parts):
+                raise ValueError("Malformed probe function address pattern")
+            complete = [prefix + part for part in parts]
+        else:
+            if not re.fullmatch(r"[0-9A-Fa-f]+", digits):
+                raise ValueError("Malformed probe function address pattern")
+            complete = [digits]
+        for value in complete:
+            if len(value) != 8:
+                raise ValueError("Malformed probe function address pattern")
+            addresses.add(int(value, 16))
+    return addresses
 
 
 def split(b, base, end, off, extra):
@@ -76,27 +126,15 @@ def main():
         )
     conf(k, k.parent / "functions-005.csv", "kernel-005", sorted(rows))
     p = P("work/local_input/boot.elf")
-    b = bytearray(p.read_bytes())
-    if hashlib.sha256(b).hexdigest() != expected("elf"):
+    original = p.read_bytes()
+    if hashlib.sha256(original).hexdigest() != expected("elf"):
         raise ValueError("Wrong ELF revision")
-    # PAL widescreen, ElHecht. Translation input only.
-    for a, w, v in [
-        (0x30101C, 0, 0x3C013F40),
-        (0x301028, 0, 0x4481F000),
-        (0x30102C, 0, 0x461EC602),
-        (0x264980, 0x3C0143A0, 0x3C0143D6),
-        (0x12A0AC, 0x3C014420, 0x3C014456),
-    ]:
-        o = a - 0x120000 + 4096
-        if struct.unpack_from("<I", b, o)[0] != w:
-            raise ValueError(f"Unexpected PAL instruction at {a:#x}")
-        struct.pack_into("<I", b, o, v)
+    b = apply_guarded_patches(original)
     img = P("work/wide.elf")
     img.write_bytes(b)
     extra = {0x120008, 0x2408DC}
-    for f in P("native/runner/cmake").glob("*probe.cmake"):
-        for m in re.findall(r"fn_00([0-9A-F|()]+)_", f.read_text()):
-            extra.update(int(x, 16) for x in m.strip("()").split("|"))
+    for f in sorted(P("native/runner/cmake").glob("*probe.cmake")):
+        extra.update(probe_addresses(f.read_text()))
     rows = []
     for i in range(struct.unpack_from("<H", b, 48)[0]):
         _, kind, flags, a, off, size = struct.unpack_from(

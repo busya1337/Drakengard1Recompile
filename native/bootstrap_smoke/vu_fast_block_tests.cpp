@@ -3,11 +3,14 @@
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_address.h"
 #include "vu_exec_plan.h"
+#include "vu_upper_operands.h"
 
 #include <array>
+#include <bit>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <memory>
 
 // The test uses the same code/data accessors and identity checks as the runner.
 // Allocate only VU storage; unrelated device initialization is unnecessary.
@@ -201,8 +204,9 @@ void checkOutstandingWrite(VU1Interpreter::Unit unit, unsigned budget, bool acc,
     auto* refData = vu1 ? referenceMemory.getVU1Data() : referenceMemory.getVU0Data();
     auto program = makeProgram(0);
     if (acc) {
-        // Differential only: pending flags can also prevent block entry.
-        program[1] = 0x01e1083cu; // ADDAX ACC, VF1, VF1x
+        program[1] = budget == 1
+                         ? (0x01e1083cu & ~(0xfu << 21)) | (0x8u << 21) // Partial-lane ADDAX.
+                         : 0x01e1083cu; // Full-mask ADDAX.
         program[5] = (0xfu << 21) | (3u << 16) | (2u << 11) | (4u << 6) | 0x29u; // MADD
     } else {
         if (!control)
@@ -214,7 +218,10 @@ void checkOutstandingWrite(VU1Interpreter::Unit unit, unsigned budget, bool acc,
     const float data[4] = {11, 12, 13, 14};
     std::memcpy(fastData, data, sizeof(data));
     std::memcpy(refData, data, sizeof(data));
-    VU1Interpreter fast(unit), reference(unit);
+    auto fastStorage = std::make_unique<VU1Interpreter>(unit);
+    auto referenceStorage = std::make_unique<VU1Interpreter>(unit);
+    VU1Interpreter& fast = *fastStorage;
+    VU1Interpreter& reference = *referenceStorage;
     for (unsigned i = 0; i < 4; ++i) {
         fast.state().vf[1][i] = reference.state().vf[1][i] = 1;
         fast.state().vf[2][i] = reference.state().vf[2][i] = 2;
@@ -231,6 +238,10 @@ void checkOutstandingWrite(VU1Interpreter::Unit unit, unsigned budget, bool acc,
     reference.execute(refCode, sizeof(program), refData, dataSize, referenceGs, &referenceMemory, 0, 7, 9, 1);
     compare();
     require(fast.state().cycles == 1 && fast.state().pc == 8, "Unexpected hazard setup");
+    if (acc && budget == 1)
+        require(fast.state().acc[0] == 2 && fast.state().acc[1] == 100 &&
+                fast.state().acc[2] == 100 && fast.state().acc[3] == 100,
+                "Partial ACC writer changed the wrong lanes");
 
     const auto entries = drakengard::vuFastBlockTest::entries;
     drakengard::vuFastBlockTest::enabled = true;
@@ -247,12 +258,23 @@ void checkOutstandingWrite(VU1Interpreter::Unit unit, unsigned budget, bool acc,
     drakengard::vuFastBlockTest::enabled = false;
     reference.resume(refCode, sizeof(program), refData, dataSize, referenceGs, &referenceMemory, 7, 9, budget);
     compare();
+    if (acc && budget == 1)
+        require(fast.state().cycles == 2 && fast.state().pc == 16,
+                "Unrelated pair did not stop at the second split budget");
     for (unsigned n = 0; n < 8; ++n) {
         drakengard::vuFastBlockTest::enabled = true;
         fast.resume(fastCode, sizeof(program), fastData, dataSize, fastGs, &fastMemory, 7, 9, 1);
         drakengard::vuFastBlockTest::enabled = false;
         reference.resume(refCode, sizeof(program), refData, dataSize, referenceGs, &referenceMemory, 7, 9, 1);
         compare();
+        if (acc && budget == 1 && n == 0) {
+            // kAccForwardLatency is 1: the full-ACC reader at cycle 2 must not stall.
+            require(fast.state().cycles == 3 && fast.state().pc == 24,
+                    "Full-ACC reader did not observe the expected forwarding cycle");
+            require(fast.state().vf[4][0] == 8 && fast.state().vf[4][1] == 106 &&
+                    fast.state().vf[4][2] == 106 && fast.state().vf[4][3] == 106,
+                    "Full-ACC reader did not observe the partial ACC result");
+        }
     }
     require(fast.state().vf[4][0] == (acc ? 8.0f : 11.0f), "Dependent result was not observed");
     const auto clearedEntries = drakengard::vuFastBlockTest::entries;
@@ -263,16 +285,243 @@ void checkOutstandingWrite(VU1Interpreter::Unit unit, unsigned budget, bool acc,
     reference.resume(refCode, sizeof(program), refData, dataSize, referenceGs, &referenceMemory, 7, 9, 2);
     compare();
 }
+
+struct FmacScheduleResult {
+    VU1State state;
+    std::array<uint8_t, 16384> data{};
+    unsigned dataSize{};
+};
+
+FmacScheduleResult runFmacFlagDeadlines(VU1Interpreter::Unit unit, bool optimized, unsigned splitAt)
+{
+    PS2Memory memory;
+    GS gs;
+    const bool vu1 = unit == VU1Interpreter::Unit::VU1;
+    const unsigned dataSize = vu1 ? 16384 : 4096;
+    auto* code = vu1 ? memory.getVU1Code() : memory.getVU0Code();
+    auto* data = vu1 ? memory.getVU1Data() : memory.getVU0Data();
+    Program program = makeProgram(0);
+    const auto fmac = [](unsigned fd) {
+        return (0xfu << 21) | (3u << 16) | (2u << 11) | (fd << 6) | 0x2au;
+    };
+    program[1] = fmac(4); // MUL VF4,VF2,VF3
+    program[2] = (0x40u << 25) | (3u << 16) | (2u << 11) | 0x3bcu; // DIV Q,VF2x,VF3x
+    program[4] = (0x40u << 25) | 0x3bfu; // WAITQ
+    program[5] = (0xfu << 21) | (3u << 16) | (4u << 11) | (5u << 6) | 0x2bu; // MAX reads VF4
+    constexpr uint32_t clip = (3u << 16) | (2u << 11) | 0x3fu | (0x1fu << 4);
+    for (unsigned pair = 3; pair < 18; ++pair)
+        program[pair * 2 + 1] = pair % 2 == 0 ? fmac(6 + pair % 8) : clip;
+    std::memcpy(code, program.data(), sizeof(program));
+
+    auto storage = std::make_unique<VU1Interpreter>(unit);
+    auto& vu = *storage;
+    const std::array<float, 4> lhs{-2, 0, 3, 0.5f}, ones{1, 1, 1, 1};
+    std::memcpy(vu.state().vf[2], lhs.data(), sizeof(lhs));
+    std::memcpy(vu.state().vf[3], ones.data(), sizeof(ones));
+    drakengard::vuFastBlockTest::enabled = optimized;
+    if (splitAt) {
+        vu.execute(code, sizeof(program), data, dataSize, gs, &memory, 0, 7, 9, splitAt);
+        vu.resume(code, sizeof(program), data, dataSize, gs, &memory, 7, 9, 128);
+    } else {
+        vu.execute(code, sizeof(program), data, dataSize, gs, &memory, 0, 7, 9, 128);
+    }
+    drakengard::vuFastBlockTest::enabled = true;
+    require(vu.state().cycles < 128 && !vu.state().ebit && !vu.state().haltAfterDelaySlot,
+            "FMAC flag deadline program did not finish");
+    require(vu.state().q == -2.0f && vu.state().mac == 0x84u &&
+            (vu.state().status & 0xc3u) == 0xc3u,
+            "FMAC flags or active WAITQ result were not committed");
+    require(vu.state().vf[5][0] == 1.0f && vu.state().vf[5][1] == 1.0f &&
+            vu.state().vf[5][2] == 3.0f && vu.state().vf[5][3] == 1.0f,
+            "Dependent MAX did not observe the FMAC result");
+    FmacScheduleResult result{};
+    result.state = vu.state();
+    result.dataSize = dataSize;
+    std::memcpy(result.data.data(), data, dataSize);
+    return result;
+}
+
+void checkFmacFlagDeadlines(VU1Interpreter::Unit unit)
+{
+    const auto same = [](const FmacScheduleResult& a, const FmacScheduleResult& b) {
+        return sameState(a.state, b.state) && a.dataSize == b.dataSize &&
+               std::memcmp(a.data.data(), b.data.data(), a.dataSize) == 0;
+    };
+    const auto fastWhole = runFmacFlagDeadlines(unit, true, 0);
+    const auto referenceWhole = runFmacFlagDeadlines(unit, false, 0);
+    require(same(fastWhole, referenceWhole), "FMAC flag deadline differs from reference");
+    // Bracket the first FMAC deadline (4 cycles) and the DIV/WAITQ deadline (8).
+    for (unsigned splitAt : {3u, 4u, 5u, 7u, 8u, 9u}) {
+        const auto fastSplit = runFmacFlagDeadlines(unit, true, splitAt);
+        const auto referenceSplit = runFmacFlagDeadlines(unit, false, splitAt);
+        require(same(fastWhole, fastSplit) && same(referenceWhole, referenceSplit) &&
+                same(fastSplit, referenceSplit),
+                "FMAC flag FIFO wrap diverged across deadline split/resume");
+    }
+}
+
+using WordLanes = std::array<uint32_t, 4>;
+
+int64_t rawMinMaxKey(uint32_t bits) noexcept
+{
+    const int64_t magnitude = static_cast<int64_t>(bits & 0x7fffffffu);
+    return (bits & 0x80000000u) != 0u ? -magnitude : magnitude;
+}
+
+uint32_t rawMaxBits(uint32_t a, uint32_t b) noexcept
+{
+    return rawMinMaxKey(a) > rawMinMaxKey(b) ? a : b;
+}
+
+uint32_t rawMinBits(uint32_t a, uint32_t b) noexcept
+{
+    return rawMinMaxKey(a) < rawMinMaxKey(b) ? a : b;
+}
+
+uint32_t encodeUpper(unsigned op, unsigned fd, unsigned ft, unsigned fs)
+{
+    return (0xfu << 21) | (ft << 16) | (fs << 11) | (fd << 6) | op;
+}
+
+WordLanes runUpperOpBits(VU1Interpreter::Unit unit, uint32_t upper,
+                         const WordLanes& vsBits, const WordLanes& vtBits,
+                         uint32_t iBits, unsigned resultReg, bool optimized)
+{
+    PS2Memory memory;
+    GS gs;
+    const bool vu1 = unit == VU1Interpreter::Unit::VU1;
+    const unsigned dataSize = vu1 ? 16384 : 4096;
+    auto* code = vu1 ? memory.getVU1Code() : memory.getVU0Code();
+    auto* data = vu1 ? memory.getVU1Data() : memory.getVU0Data();
+    Program program = makeProgram(0);
+    program[1] = upper;
+    std::memcpy(code, program.data(), sizeof(program));
+    auto vu = std::make_unique<VU1Interpreter>(unit);
+    std::memcpy(vu->state().vf[2], vsBits.data(), sizeof(vsBits));
+    std::memcpy(vu->state().vf[3], vtBits.data(), sizeof(vtBits));
+    std::memset(vu->state().vf[4], 0, sizeof(vu->state().vf[4]));
+    std::memcpy(&vu->state().i, &iBits, sizeof(iBits));
+    const bool previous = drakengard::vuFastBlockTest::enabled;
+    drakengard::vuFastBlockTest::enabled = optimized;
+    vu->execute(code, sizeof(program), data, dataSize, gs, &memory, 0, 7, 9, 128);
+    drakengard::vuFastBlockTest::enabled = previous;
+    WordLanes result{};
+    std::memcpy(result.data(), vu->state().vf[resultReg], sizeof(result));
+    return result;
+}
+
+void checkRawUpperHelpers()
+{
+    constexpr uint32_t patterns[] = {
+        0x00000000u, 0x80000000u, 0x00000001u, 0x80000001u,
+        0x007fffffu, 0x807fffffu, 0x00800000u, 0x80800000u,
+        0x3f800000u, 0xbf800000u, 0x7f7fffffu, 0xff7fffffu,
+        0x7f800000u, 0xff800000u, 0x7fc12345u, 0xffc12345u,
+        0x7fffffffu, 0xffffffffu};
+    for (uint32_t a : patterns) {
+        const float fa = std::bit_cast<float>(a);
+        require(std::bit_cast<uint32_t>(drakengard::vuAbsRaw(fa)) == (a & 0x7fffffffu),
+                "Raw ABS helper changed magnitude bits");
+        for (uint32_t b : patterns) {
+            const float fb = std::bit_cast<float>(b);
+            require(std::bit_cast<uint32_t>(drakengard::vuMaxRaw(fa, fb)) == rawMaxBits(a, b),
+                    "Raw MAX helper ordering mismatch");
+            require(std::bit_cast<uint32_t>(drakengard::vuMiniRaw(fa, fb)) == rawMinBits(a, b),
+                    "Raw MINI helper ordering mismatch");
+        }
+    }
+}
+
+void checkRawUpperOps(VU1Interpreter::Unit unit)
+{
+    const auto check = [&](uint32_t upper, const WordLanes& vs, const WordLanes& vt,
+                           uint32_t iBits, const WordLanes& expected, const char* message) {
+        const auto fast = runUpperOpBits(unit, upper, vs, vt, iBits, 4, true);
+        const auto reference = runUpperOpBits(unit, upper, vs, vt, iBits, 4, false);
+        require(fast == expected && reference == expected && fast == reference, message);
+    };
+
+    struct VectorCase {
+        WordLanes a;
+        WordLanes b;
+    };
+    const VectorCase vectorCases[] = {
+        {{0x00000001u, 0x80000001u, 0x7f800000u, 0xff800000u},
+         {0x00000000u, 0x80000002u, 0x7f7fffffu, 0xff7fffffu}},
+        {{0x007fffffu, 0x7fc12345u, 0xffc12345u, 0x80000001u},
+         {0x00800000u, 0xffc12345u, 0x7fc12345u, 0x00000001u}},
+        {{0x00000000u, 0x80000000u, 0x7fffffffu, 0xffffffffu},
+         {0x80000000u, 0x00000000u, 0x7f800000u, 0x7f800000u}},
+        {{0xbf800000u, 0xc0000000u, 0x3f800000u, 0x80000001u},
+         {0x80000000u, 0x00000000u, 0x40000000u, 0x80000002u}},
+    };
+    const auto entries = drakengard::vuFastBlockTest::entries;
+    for (const auto& test : vectorCases) {
+        for (unsigned op : {0x2bu, 0x2fu}) {
+            WordLanes expected{};
+            for (unsigned lane = 0; lane < 4u; ++lane)
+                expected[lane] = op == 0x2bu ? rawMaxBits(test.a[lane], test.b[lane])
+                                             : rawMinBits(test.a[lane], test.b[lane]);
+            check(encodeUpper(op, 4, 3, 2), test.a, test.b, 0, expected,
+                  "Raw vector MAX/MINI mismatch");
+        }
+    }
+
+    const WordLanes bcScalars{0x00000001u, 0x80000001u, 0x7fc12345u, 0xffc12345u};
+    const WordLanes bcVectors{0x00000000u, 0x80000002u, 0x7f7fffffu, 0xff7fffffu};
+    for (unsigned lane = 0; lane < 4u; ++lane) {
+        for (unsigned op : {0x10u + lane, 0x14u + lane}) {
+            WordLanes expected{};
+            for (unsigned c = 0; c < 4u; ++c)
+                expected[c] = op < 0x14u ? rawMaxBits(bcVectors[c], bcScalars[lane])
+                                         : rawMinBits(bcVectors[c], bcScalars[lane]);
+            check(encodeUpper(op, 4, 3, 2), bcVectors, bcScalars, 0, expected,
+                  "Raw MAXbc/MINIbc mismatch");
+        }
+    }
+
+    const WordLanes iVectors{0x00000000u, 0x80000002u, 0x7f7fffffu, 0xff7fffffu};
+    for (uint32_t scalar : {0x00000000u, 0x00000001u, 0x80000001u,
+                            0x7f800000u, 0x7fc12345u, 0xffc12345u}) {
+        for (unsigned op : {0x1du, 0x1fu}) {
+            WordLanes expected{};
+            for (unsigned c = 0; c < 4u; ++c)
+                expected[c] = op == 0x1du ? rawMaxBits(iVectors[c], scalar)
+                                          : rawMinBits(iVectors[c], scalar);
+            check(encodeUpper(op, 4, 3, 2), iVectors, WordLanes{}, scalar, expected,
+                  "Raw MAXi/MINIi mismatch");
+        }
+    }
+
+    const WordLanes absInputs[] = {
+        {0x00000001u, 0x80000001u, 0xffc12345u, 0x80000000u},
+        {0x7f800000u, 0xffffffffu, 0x007fffffu, 0x807fffffu},
+    };
+    constexpr uint32_t absInstruction = (0xfu << 21) | (4u << 16) | (2u << 11) | 0x1fdu;
+    for (const auto& input : absInputs) {
+        WordLanes expected{};
+        for (unsigned lane = 0; lane < 4u; ++lane)
+            expected[lane] = input[lane] & 0x7fffffffu;
+        check(absInstruction, input, WordLanes{}, 0, expected,
+              "Raw ABS did not clear only the sign bit");
+    }
+    require(drakengard::vuFastBlockTest::entries > entries,
+            "Raw upper op tests did not enter FastBlock");
+}
 }
 
 int main()
 {
+    checkRawUpperHelpers();
     for (auto unit : {VU1Interpreter::Unit::VU0, VU1Interpreter::Unit::VU1}) {
+        checkFmacFlagDeadlines(unit);
+        checkRawUpperOps(unit);
         checkCodeInvalidation(unit);
         for (unsigned budget = 2; budget <= 8; ++budget)
             for (unsigned scenario = 0; scenario < 3; ++scenario)
                 if (scenario != 2 || budget == 2)
                     checkOutstandingWrite(unit, budget, scenario == 1, scenario == 2);
+        checkOutstandingWrite(unit, 1, true);
         for (unsigned variant : {0u, 1u, 2u, 3u}) {
             const auto initialEntries = drakengard::vuFastBlockTest::entries;
             for (unsigned budget : {1u, 2u, 15u, 16u, 17u, 64u})

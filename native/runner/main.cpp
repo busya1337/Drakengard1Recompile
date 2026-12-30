@@ -29,8 +29,36 @@
 #include <cctype>
 #include <vector>
 #include <charconv>
+#include <cstdint>
 
 namespace {
+struct SilentAudioProbe {
+    uint64_t producedFrames{}, nonzeroFrames{}, firstNonzeroFrame{};
+    bool active{};
+    void push(std::array<int32_t,2> pcm) noexcept {
+        const auto frame=++producedFrames;
+        if (pcm[0] || pcm[1]) {
+            ++nonzeroFrames;
+            if (!firstNonzeroFrame) firstNonzeroFrame=frame;
+        }
+    }
+    void report() const {
+        const auto stats=drakengard::getEzSoundAudioStats();
+        std::cerr << "[ezsound-audio-probe] produced_frames=" << producedFrames
+                  << " nonzero_frames=" << nonzeroFrames
+                  << " decoded_frames=" << stats.decodedFrames
+                  << " decoded_samples=" << stats.decodedSamples
+                  << " dropped=" << stats.droppedSamples
+                  << " underruns=" << stats.underruns
+                  << " first_nonzero_frame=" << firstNonzeroFrame << '\n';
+    }
+    ~SilentAudioProbe() {
+        if (!active) return;
+        drakengard::setCooperativeAudioSink({});
+        report();
+    }
+};
+
 bool samePath(std::filesystem::path left, std::filesystem::path right) {
     left = left.lexically_normal();
     right = right.lexically_normal();
@@ -169,6 +197,7 @@ void setDefaultEnvironment(bool iniMode) {
     if (!std::getenv("DRAKENGARD_INTERNAL_SCALE")) _putenv_s("DRAKENGARD_INTERNAL_SCALE", "1");
     if (!std::getenv("DRAKENGARD_CPU_GS_WORKER")) _putenv_s("DRAKENGARD_CPU_GS_WORKER", "1");
     if (!std::getenv("DRAKENGARD_GS_DIRECT_TINY")) _putenv_s("DRAKENGARD_GS_DIRECT_TINY", "1");
+    if (!std::getenv("DRAKENGARD_VU_FAST_BLOCK")) _putenv_s("DRAKENGARD_VU_FAST_BLOCK", "1");
 #else
     if (iniMode) {
         setenv("DRAKENGARD_VIRTUAL_PAD", "1", 1);
@@ -178,6 +207,7 @@ void setDefaultEnvironment(bool iniMode) {
     if (!std::getenv("DRAKENGARD_INTERNAL_SCALE")) setenv("DRAKENGARD_INTERNAL_SCALE", "1", 1);
     if (!std::getenv("DRAKENGARD_CPU_GS_WORKER")) setenv("DRAKENGARD_CPU_GS_WORKER", "1", 1);
     if (!std::getenv("DRAKENGARD_GS_DIRECT_TINY")) setenv("DRAKENGARD_GS_DIRECT_TINY", "1", 1);
+    if (!std::getenv("DRAKENGARD_VU_FAST_BLOCK")) setenv("DRAKENGARD_VU_FAST_BLOCK", "1", 1);
 #endif
 }
 }
@@ -329,6 +359,7 @@ int main(int argc, char** argv) {
             unsigned frames{};
             GuestFrameCapture capture;
             std::unique_ptr<drakengard::HostAudioOutput> audio;
+            SilentAudioProbe audioProbe;
         } diagnostics;
         runtime->setDebugUiCallbacks(
             [](PS2Runtime&, void*) {},
@@ -343,6 +374,7 @@ int main(int argc, char** argv) {
                 if (++ticks % 120 != 0) return;
                 drakengard::trace::checkpoint(5, ticks);
                 if (state.audio) state.audio->reportProgress();
+                if (state.audioProbe.active) state.audioProbe.report();
                 const auto snapshot = rt.eeScheduler().snapshot();
                 std::cerr << "[diagnostic] frame=" << ticks << " sequence=" << snapshot.sequence
                           << " cycle=" << snapshot.eeCycle << " running=" << snapshot.runningThreadId;
@@ -356,9 +388,19 @@ int main(int argc, char** argv) {
             }, nullptr, &diagnostics);
         runtime->setMissingFunctionPolicy(PS2Runtime::MissingFunctionPolicy::Stop);
         const bool controlled = configureHostPadWindow();
+        const char* audioProbeSetting=std::getenv("DRAKENGARD_AUDIO_PROBE");
+        const bool audioProbeRequested=audioProbeSetting && std::string(audioProbeSetting)=="1";
         if (!runtime->initialize("Drakengard PAL RU | experimental")) return 3;
         drakengard::initializeRasterDevice();
         drakengard::initializeNativeSif(*runtime);
+        const bool audioProbe=audioProbeRequested && controlled && hostPadWindowHiddenRequested();
+        if (audioProbe) {
+            diagnostics.audioProbe.active=true;
+            drakengard::setCooperativeAudioSink([&probe=diagnostics.audioProbe](std::array<int32_t,2> pcm) noexcept {
+                probe.push(pcm);
+            });
+            std::cerr << "[ezsound-audio-probe] enabled=silent hidden_controlled=1\n";
+        }
         if (volume && !controlled) {
             try {
                 diagnostics.audio = std::make_unique<drakengard::HostAudioOutput>(volume / 100.0f);

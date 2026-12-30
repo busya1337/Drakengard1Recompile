@@ -2,8 +2,11 @@
 function(drakengard_prepare_vu0_registers source_variable source_directory output_directory)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(preparer "${REPO_ROOT}/scripts/prepare_vu0_registers.py")
+    set(sqrt_corrector "${REPO_ROOT}/scripts/ee_sqrt.py")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        "${preparer}" "${REPO_ROOT}/work/local_input/boot.elf" ${${source_variable}})
+        "${preparer}" "${sqrt_corrector}"
+        "${REPO_ROOT}/native/runner/ee_vu0_ops.h"
+        "${REPO_ROOT}/work/local_input/boot.elf" ${${source_variable}})
     execute_process(COMMAND "${Python3_EXECUTABLE}" "${preparer}"
         --input-complete --source "${source_directory}" "${output_directory}"
         RESULT_VARIABLE result)
@@ -16,6 +19,8 @@ function(drakengard_prepare_vu0_registers source_variable source_directory outpu
         "${CMAKE_BINARY_DIR}/private_headers/ee_vu0_sub.h" COPYONLY)
     configure_file("${REPO_ROOT}/native/runner/ee_vu0_minmax.h"
         "${CMAKE_BINARY_DIR}/private_headers/ee_vu0_minmax.h" COPYONLY)
+    configure_file("${REPO_ROOT}/native/runner/ee_vu0_ops.h"
+        "${CMAKE_BINARY_DIR}/private_headers/ee_vu0_ops.h" COPYONLY)
     set(prepared_sources)
     foreach(source IN LISTS ${source_variable})
         get_filename_component(name "${source}" NAME)

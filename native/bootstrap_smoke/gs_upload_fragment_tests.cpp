@@ -137,7 +137,7 @@ int main() {
     check(depth24.reads.bits[2] && depth24.writes.bits[2]);
     gpu_detail::DispatchAccessProfile depthProfile;
     auto depthReader=depth;
-    depthReader[11]=1; depthReader[8]=2u<<17;
+    depthReader[11]=1; depthReader[8]=(1u<<16)|(2u<<17);
     depthProfile.before(depthReader,false);
     depth[2]=32;
     depthProfile.before(depth,false);
@@ -170,7 +170,7 @@ int main() {
     y[2]=0; y[26]=0;
     check(!wrap.before(x) && wrap.before(y));
     gpu_detail::DispatchHazards depthHazard(true);
-    depth[2]=0; depth[11]=1; depth[8]=2u<<17;
+    depth[2]=0; depth[11]=1; depth[8]=(1u<<16)|(2u<<17);
     check(!depthHazard.before(depth));
     depth[2]=32; depth[11]=0; depth[8]=1u<<17;
     check(depthHazard.before(depth));

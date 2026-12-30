@@ -53,7 +53,7 @@ def prepare(output):
     entries = re.findall(r'g_ps2RecompiledFunctionTable\[(\d+)\] = (fn_[A-Za-z0-9_]+);', registration)
     if not entries:
         raise ValueError('Empty kernel registration')
-    content = ['const KernelEntry kernelEntries[] = {']
+    content = ['constexpr KernelEntry kernelEntries[] = {']
     for slot, function in sorted(entries, key=lambda item: int(item[0])):
         content.append(f'{{0x{base + int(slot) * 4:08x}u, {function}}},')
     content.append('};')

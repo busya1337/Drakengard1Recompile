@@ -75,8 +75,11 @@ int main() {
         self.assertIsNotNone(compiler, "g++ or c++ is required for the EzSound RPC test")
         code = r'''
 #include "ezsound_rpc.h"
+#include "ezsound_audio.h"
 #include <array>
 #include <cassert>
+#include <sstream>
+#include <vector>
 using namespace drakengard;
 int main() {
     std::array<uint8_t,8> request{0,0,0,0,0x78,0x56,0x34,0x12};
@@ -84,10 +87,65 @@ int main() {
     assert(handleEzSoundRpc(0,request,response));
     assert(response[0]==0x78 && response[1]==0x56 && response[2]==0x34 && response[3]==0x12);
     for(size_t i=4;i<response.size();i++) assert(response[i]==0);
+    response.fill(0xAA);
+    assert(handleEzSoundRpc(0,std::span<const uint8_t>(request.data(),7),response));
+    for(auto byte:response) assert(byte==0xAA);
+    response.fill(0xAA);
+    assert(handleEzSoundRpc(0,request,std::span<uint8_t>(response.data(),3)));
+    for(auto byte:response) assert(byte==0xAA);
     response.fill(0);
     assert(handleEzSoundRpc(1,request,response));
     for(auto byte:response) assert(byte==0);
     assert(!handleEzSoundRpc(2,request,response));
+
+    std::array<uint8_t,9> words{1,2,3,4,0x78,0x56,0x34,0x12,9};
+    std::array<uint8_t,8> previous{1,2,3,4,4,3,2,1};
+    assert(ezSoundRpcWord(words,0)==0x04030201);
+    assert(ezSoundRpcWord(words,2)==9);
+    assert(ezSoundRpcWord(words,~size_t(0))==0);
+    std::ostringstream summary;
+    writeEzSoundRpcWordSummary(summary,words,previous);
+    assert(summary.str().find("changed=[4:12345678,8:9]")!=std::string::npos);
+
+    std::array<uint8_t,20> block{0,0,0,0,1,0,0,0,0,0,0,0,0,0x10,0,0,2,0,0,0};
+    std::array<uint8_t,20> prior{0,0,0,0,1,0,0,0,0,0,0,0,0xf0,0x0f,0,0,1,0,0,0};
+    std::ostringstream stats;
+    writeEzSoundRpcBufferSummary(stats,block,prior);
+    assert(stats.str().find("nonzero_words=3 min=0x1 max=0x1000 changed_words=2")!=std::string::npos);
+    assert(stats.str().find("0x4..0x8,0xc..0x14")!=std::string::npos);
+    assert(stats.str().find("ram_address_candidates=[0xc:0x1000]")!=std::string::npos);
+    assert(stats.str().find("rising=2 [0xc:0xff0->0x1000,0x10:0x1->0x2]")!=std::string::npos);
+    assert(stats.str().find("fnv1a64=0x")!=std::string::npos);
+
+    std::array<uint8_t,20> descriptor{};
+    const auto put=[&](size_t at,uint32_t value) {
+        for(size_t i=0;i<4;i++) descriptor[at+i]=uint8_t(value>>(i*8));
+    };
+    put(4,1); put(8,0x48500); put(12,0x5010); put(16,16);
+    EzSoundUpload upload{};
+    assert(parseEzSoundUpload(descriptor,upload));
+    assert(upload.state==1 && upload.source==0x48500 &&
+           upload.destination==0x5010 && upload.size==16);
+    assert(!parseEzSoundUpload(std::span<const uint8_t>(descriptor.data(),19),upload));
+    put(4,13); assert(!parseEzSoundUpload(descriptor,upload));
+    put(4,1); put(16,15); assert(!parseEzSoundUpload(descriptor,upload));
+
+    EzSoundAudioProducer audio;
+    audio.noteRpcCall();
+    std::array<uint8_t,16> frame{};
+    for(size_t i=2;i<frame.size();i++) frame[i]=0x11;
+    assert(audio.upload(1,0x5010,frame));
+    assert(audio.upload(1,0x5010,frame)); // repeated RPC upload is idempotent
+    assert(audio.calls()==1 && audio.uploadCalls()==2 &&
+           audio.decodedFrames()==1 && audio.decodedSamples()==28);
+    assert(audio.nonzeroSamples()==28 && audio.activeStreams()==1);
+    std::vector<std::array<int32_t,2>> output;
+    auto sink=[&](std::array<int32_t,2> sample) { output.push_back(sample); };
+    audio.advance(0,sink);
+    audio.advance(294912000/1000,sink);
+    assert(!output.empty() && output[0][0]>0 && output[0][0]==output[0][1]);
+    assert(audio.activeStreams()==0 && audio.underruns()>0);
+    assert(!audio.upload(0,0,frame) && !audio.upload(1,0x200000,frame));
 }
 '''
         with tempfile.TemporaryDirectory() as temp:
@@ -240,8 +298,34 @@ int main() {
     def test_ezsound_provider_wiring(self):
         for token in ("EzSoundSid = 0x04649765u", "Provider::EzSound",
                       "native EzSound RPC", "ezSoundReady", "[ezsound-rpc]",
-                      '"ezsound_rpc.h"', "handleEzSoundRpc"):
+                      '"ezsound_rpc.h"', "handleEzSoundRpc", "observeEzSoundRpc"):
             self.assertIn(token, TRANSPORT)
+        self.assertIn("audioEnabled", SOURCE)
+        self.assertIn("readIopMemory(upload.source", SOURCE)
+        self.assertIn("parseEzSoundUpload", SOURCE)
+        self.assertIn("ezSoundAudio.advance(cycles", SOURCE)
+
+    def test_ezsound_diagnostic_capture_is_opt_in_and_bounded(self):
+        for token in ('"DRAKENGARD_EZSOUND_DUMP"', 'std::filesystem::temp_directory_path',
+                      'max_records=128', 'records_ < 128', 'elapsed_us=',
+                      'ee_payload_source=', 'ee_response_destination=',
+                      'function0Summaries_ < 128', 'rawRecords_ >= 8',
+                      'pointerRecords_ < 4', 'EZSRAW2', 'Drakengard-EzSound-',
+                      '-raw.bin', 'full_request', 'pointer_probes',
+                      'probeEzSoundPointers', '0x10000u',
+                      'writeEzSoundRpcBufferSummary'):
+            self.assertIn(token, TRANSPORT)
+
+    def test_ezsound_silent_probe_is_hidden_and_opt_in(self):
+        for token in ('"DRAKENGARD_AUDIO_PROBE"', 'audioProbeRequested && controlled && hostPadWindowHiddenRequested()',
+                      'setCooperativeAudioSink', '[ezsound-audio-probe]',
+                      'getEzSoundAudioStats', 'first_nonzero_frame',
+                      'state.audioProbe.report()'):
+            self.assertIn(token, MAIN)
+        probe_setup = MAIN[MAIN.index('if (audioProbe)'):MAIN.index('if (volume && !controlled)')]
+        self.assertNotIn("HostAudioOutput", probe_setup)
+        self.assertNotIn("InitAudioDevice", probe_setup)
+        self.assertNotIn("PlayAudioStream", probe_setup)
 
     def test_no_firmware_bootstrap_dependencies(self):
         forbidden = ("iop_boot.h", "IopBoot", "BootstrapSession",

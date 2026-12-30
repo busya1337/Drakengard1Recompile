@@ -1,7 +1,10 @@
 # Included by overlay.cmake inside drakengard_configure_runner.
 # Upstream's unknown syscall fallback returns success. Replace only that path
 # in a private build-tree translation unit with an explicit fatal blocker.
-set(system_file "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp")
+if(NOT DRAKENGARD_PS2RECOMP_ROOT)
+    set(DRAKENGARD_PS2RECOMP_ROOT "${CMAKE_SOURCE_DIR}")
+endif()
+set(system_file "${DRAKENGARD_PS2RECOMP_ROOT}/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp")
 file(READ "${system_file}" original_system)
 string(REPLACE "\r\n" "\n" original_system "${original_system}")
 set(old "// Bootstrap default: avoid hard-failing loops that probe syscall availability.\n        setReturnS32(ctx, 0);")
@@ -27,6 +30,13 @@ if(stopped_system STREQUAL strict_system)
     message(FATAL_ERROR "Pinned syscall fallback dispatch contract changed")
 endif()
 set(strict_system "${stopped_system}")
+set(gs_video_mode_anchor "            gs.smode2 = smode2;")
+set(gs_video_mode_replacement "            gs.smode2 = smode2;\n\n            auto &scheduler = runtime->eeScheduler();\n            if (scheduler.rawGsVideoMode() != videoMode && videoMode != 3)\n            {\n                RUNTIME_LOG(\"GS video mode \" << videoMode << \" has no verified timing profile; retaining default VBlank timing\" << std::endl);\n            }\n            scheduler.setRawGsVideoMode(videoMode);")
+string(REPLACE "${gs_video_mode_anchor}" "${gs_video_mode_replacement}" video_mode_system "${strict_system}")
+if(video_mode_system STREQUAL strict_system)
+    message(FATAL_ERROR "Pinned GsSetCrt mode contract changed")
+endif()
+set(strict_system "${video_mode_system}")
 set(strict_file "${CMAKE_BINARY_DIR}/private_strict_System.cpp")
 string(REPLACE "throw std::runtime_error(\"No generated code for installed syscall handler\");"
     "diagnoseMissingHandler(rdram, PS2_RAM_SIZE, handler); throw std::runtime_error(\"No generated code for installed syscall handler\");"
@@ -39,4 +49,4 @@ set_property(TARGET ps2_runtime PROPERTY SOURCES "${runtime_sources}")
 target_sources(ps2_runtime PRIVATE "${strict_file}")
 target_include_directories(ps2_runtime PRIVATE
     "${REPO_ROOT}/native/runner"
-    "${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib/Kernel/Syscalls")
+    "${DRAKENGARD_PS2RECOMP_ROOT}/ps2xRuntime/src/lib/Kernel/Syscalls")

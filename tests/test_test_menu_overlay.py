@@ -47,7 +47,7 @@ class TestMenuOverlayTests(unittest.TestCase):
         menu = (ROOT / "native/runner/test_menu.cpp").read_text()
         self.assertIn("std::atomic<int>& liveFpsValue()", rate)
         self.assertIn("std::atomic<bool>& liveFpsOverlayHidden()", rate)
-        self.assertIn("liveFpsValue().store(static_cast<int>(*rate + 0.5)", presenter)
+        self.assertIn("liveFpsValue().store(static_cast<int>(report->sourceFps + 0.5)", presenter)
         self.assertIn("liveFpsValue().store(-1", presenter)
         self.assertIn("liveFpsOverlayHidden().load(std::memory_order_relaxed)", presenter)
         self.assertIn('#include "gs_present_rate.h"', menu)

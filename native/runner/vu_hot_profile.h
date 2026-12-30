@@ -113,28 +113,39 @@ class VuHotScope {
     inline static thread_local std::array<uint32_t, vuHotCount> randomState{
         0x9e3779b9u, 0x243f6a88u, 0xb7e15162u, 0x85ebca6bu, 0xc2b2ae35u};
     inline static thread_local VuHotScope* active = nullptr;
-    VuHotScope* parent{};
-    uint64_t start{};
-    uint64_t children{};
-    unsigned phase{};
-    bool sampled{};
-    unsigned opcode = vuOpcodeCount;
+    VuHotScope* parent;
+    uint64_t start;
+    uint64_t children;
+    unsigned phase;
+    bool sampled;
+    unsigned opcode;
 public:
-    explicit VuHotScope(VuHotPhase p, bool applicable = true, uint32_t instruction = 0) noexcept : phase(static_cast<unsigned>(p)) {
+    explicit VuHotScope(VuHotPhase p, bool applicable = true, uint32_t instruction = 0) noexcept : sampled(false) {
         if (!applicable || !vuHotProfiling()) return;
-        if (!vuHotSample(randomState[phase])) return;
+        if (!vuHotSample(randomState[static_cast<unsigned>(p)])) return;
+        phase = static_cast<unsigned>(p);
+        opcode = vuOpcodeCount;
         if (vuOpcodeProfiling()) {
             if (p == VuHotPhase::Upper) opcode = vuUpperOpcode(instruction);
             if (p == VuHotPhase::Lower) opcode = vuLowerOpcode(instruction);
         }
-        sampled = true;
         parent = active;
-        active = this;
         start = vuHotNow();
+        children = 0;
+        active = this;
+        sampled = true;
     }
     VuHotScope(const VuHotScope&) = delete;
-    ~VuHotScope() {
-        if (!sampled) return;
+    ~VuHotScope() noexcept {
+        if (sampled) finish();
+    }
+private:
+#if defined(_MSC_VER)
+    __declspec(noinline)
+#else
+    __attribute__((noinline))
+#endif
+    void finish() noexcept {
         const uint64_t elapsed = vuHotNow() - start;
         active = parent;
         if (parent) parent->children += elapsed;

@@ -1,4 +1,37 @@
 #pragma once
+#define DRK_TRIANGLE_HELPERS \
+"// Precise edge products preserve coverage signs; FMA restores rounded ties, while weight math stays unqualified.\n" \
+"float edgeCross(vec2 a,vec2 b,vec2 p){\n" \
+"    precise float dx=b.x-a.x;\n" \
+"    precise float dy=b.y-a.y;\n" \
+"    precise float px=p.x-a.x;\n" \
+"    precise float py=p.y-a.y;\n" \
+"    precise float l=dx*py;\n" \
+"    precise float r=dy*px;\n" \
+"    precise float e=l-r;\n" \
+"    if(l==r&&e==0.0)e=fma(dx,py,-l)-fma(dy,px,-r);\n" \
+"    return e;\n" \
+"}\n" \
+"bool topLeft(vec2 d){\n" \
+"    return d.y<0.0||(d.y==0.0&&d.x>0.0);\n" \
+"}\n" \
+"bool triangleWeights(vec2 a,vec2 b,vec2 c,vec2 p,out vec3 w){\n" \
+"    precise float area=edgeCross(c,a,b);\n" \
+"    if(area==0.0){w=vec3(0.0);return false;}\n" \
+"    precise float winding=sign(area);\n" \
+"    precise vec3 rawEdges=vec3(-edgeCross(c,b,p),edgeCross(c,a,p),edgeCross(a,b,p));\n" \
+"    precise vec3 e=rawEdges*winding;\n" \
+"    if(any(lessThan(e,vec3(0.0)))){w=vec3(0.0);return false;}\n" \
+"    if((e.x==0.0&&!topLeft((c-b)*winding))||\n" \
+"       (e.y==0.0&&!topLeft((a-c)*winding))||\n" \
+"       (e.z==0.0&&!topLeft((b-a)*winding))){w=vec3(0.0);return false;}\n" \
+"    float invAbsArea=1.0/abs(area);\n" \
+"    float w0=e.x*invAbsArea;\n" \
+"    float w1=e.y*invAbsArea;\n" \
+"    float w2=1.0-w0-w1;\n" \
+"    w=vec3(w0,w1,w2);\n" \
+"    return true;\n" \
+"}\n"
 namespace drakengard::gpu_detail {
 inline constexpr char shader[] = R"GLSL(#version 430 core
 layout(local_size_x=8,local_size_y=8) in;
@@ -138,7 +171,7 @@ uint framebufferRGBA(int fp,uint rawColor){
 void localWritePixel(uint b,ivec2 xy,ivec4 src,uint z,int fog,
                      int fp,int zp,uint colorAddr,uint depthAddr,
                      inout uint rawColor,inout uint rawDepth,
-                     inout bool touchedColor,inout bool touchedDepth){
+                     inout bool depthLoaded,inout bool touchedColor,inout bool touchedDepth){
     int flags=K(b,26);
     if((flags&64)!=0){
         int f=clamp(fog,0,255),inverseFog=255-f;
@@ -168,6 +201,12 @@ void localWritePixel(uint b,ivec2 xy,ivec4 src,uint z,int fog,
         if(!datePass)return;
     }
     int zt=(test>>17)&3;
+    if((zt==2||zt==3)&&!depthLoaded){
+        uint dv=mem[depthAddr>>5];
+        rawDepth=(zp==50||zp==58)?((dv>>(depthAddr&31u))&65535u):
+                 zp==49?(dv&0x00ffffffu):dv;
+        depthLoaded=true;
+    }
     if(zt==0||(zt==2&&z<rawDepth)||(zt==3&&z<=rawDepth))return;
     if(writeRgb||writeAlpha){
         bool frmw=destinationAlphaTestNeedsRead||
@@ -206,24 +245,27 @@ void localWritePixel(uint b,ivec2 xy,ivec4 src,uint z,int fog,
         if(zp==50||zp==58)rawDepth=z&65535u;
         else if(zp==49)rawDepth=z&0x00ffffffu;
         else rawDepth=z;
-        touchedDepth=true;
+        touchedDepth=true;depthLoaded=true;
     }
 }
 vec2 pos(uint b,int i){return vec2(F(b,i),F(b,i+1));}
 vec3 stq(uint b,int i){return vec3(F(b,i+4),F(b,i+5),F(b,i+6));}
+)GLSL"
+DRK_TRIANGLE_HELPERS
+R"GLSL(
 void main(){
     ivec2 origin=ivec2(int(originPacked&0xffffu),int(originPacked>>16u));
     ivec2 xy=origin+ivec2(gl_GlobalInvocationID.xy);
     int fp=K(start,4),zp=K(start,7);
     uint fbBase=D(start,2),fbw=D(start,3),zBase=D(start,6);
     uint colorAddr=addr(fp,fbBase,int(fbw),xy),depthAddr=addr(zp,zBase,int(fbw),xy);
-    bool loaded=false,touchedColor=false,touchedDepth=false;
+    bool colorLoaded=false,depthLoaded=false,touchedColor=false,touchedDepth=false;
     uint rawColor=0,rawDepth=0;
     uint drkListOff=0u,drkListCnt=count;
     bool drkSequential=(tileInfo&0x80000000u)!=0u;
     if(!drkSequential){
-        int drkTx=int(xy.x>>5)-int(tileInfo&0xFFu);
-        int drkTy=int(xy.y>>5)-int((tileInfo>>8u)&0xFFu);
+        int drkTx=int(xy.x>>4)-int(tileInfo&0xFFu);
+        int drkTy=int(xy.y>>4)-int((tileInfo>>8u)&0xFFu);
         uint drkCellsW=(tileInfo>>16u)&0xFFu;
         uint drkEntry=(tileTableBase+uint(drkTy)*drkCellsW+uint(drkTx))*2u;
         drkListOff=tiles[drkEntry];
@@ -234,12 +276,10 @@ void main(){
         uint drkIndex=drkSequential?j:indices[drkListOff+j];
         uint b=start+drkIndex*320u;
         if(xy.x<K(b,0)||xy.y<K(b,1)||xy.x>K(b,30)||xy.y>K(b,31))continue;
-        if(!loaded){
-            uint cv=mem[colorAddr>>5],dv=mem[depthAddr>>5];
+        if(!colorLoaded){
+            uint cv=mem[colorAddr>>5];
             rawColor=(fp==2||fp==10)?((cv>>(colorAddr&31u))&65535u):cv;
-            rawDepth=(zp==50||zp==58)?((dv>>(depthAddr&31u))&65535u):
-                     zp==49?(dv&0x00ffffffu):dv;
-            loaded=true;
+            colorLoaded=true;
         }
         int typ=K(b,27),flags=K(b,26);
         ivec4 col;
@@ -286,13 +326,7 @@ void main(){
             fog=clamp(int(float(D(b,39))+float(int(D(b,47))-int(D(b,39)))*t),0,255);
         }else if(typ>=3&&typ<=5){
             vec2 a=pos(b,32),v1=pos(b,40),v2=pos(b,48),p=vec2(xy)+0.5;
-            float den=(v1.y-v2.y)*(a.x-v2.x)+(v2.x-v1.x)*(a.y-v2.y);
-            if(abs(den)<0.001)continue;
-            float winding=den<0.0?-1.0:1.0,invAbsDenom=1.0/abs(den);
-            w.x=(((v1.y-v2.y)*(p.x-v2.x)+(v2.x-v1.x)*(p.y-v2.y))*winding)*invAbsDenom;
-            w.y=(((v2.y-a.y)*(p.x-v2.x)+(a.x-v2.x)*(p.y-v2.y))*winding)*invAbsDenom;
-            w.z=1.0-w.x-w.y;
-            if(any(lessThan(w,vec3(-0.0001))))continue;
+            if(!triangleWeights(a,v1,v2,p,w))continue;
             if((flags&32)!=0){
                 col=clamp(ivec4(vec4(rgba(D(b,35)))*w.x+vec4(rgba(D(b,43)))*w.y+
                                 vec4(rgba(D(b,51)))*w.z),0,255);
@@ -307,7 +341,8 @@ void main(){
             z=uint(clamp(depth+double(0.5),double(0.0),double(4294967040.0)));
         }else continue;
         if(textured)col=combineTexture(b,col,filtered(b,uv));
-        localWritePixel(b,xy,col,z,fog,fp,zp,colorAddr,depthAddr,rawColor,rawDepth,touchedColor,touchedDepth);
+        localWritePixel(b,xy,col,z,fog,fp,zp,colorAddr,depthAddr,rawColor,rawDepth,
+                        depthLoaded,touchedColor,touchedDepth);
     }
     if(touchedColor){
         if(fp==2||fp==10)putHalf(colorAddr,rawColor);
@@ -487,6 +522,9 @@ ivec4 combineTexture(ivec4 col,ivec4 s,int mode,bool tcc){
 }
 vec2 pos(uint b,int i){return vec2(F(b,i),F(b,i+1));}
 vec3 stq(uint b,int i){return vec3(F(b,i+4),F(b,i+5),F(b,i+6));}
+)GLSL"
+DRK_TRIANGLE_HELPERS
+R"GLSL(
 void main(){
     ivec2 origin=ivec2(int(originPacked&0xffffu),int(originPacked>>16u));
     ivec2 xy=origin+ivec2(gl_GlobalInvocationID.xy);
@@ -498,8 +536,8 @@ void main(){
     uint drkListOff=0u,drkListCnt=count;
     bool drkSequential=(tileInfo&0x80000000u)!=0u;
     if(!drkSequential){
-        int drkTx=int(xy.x>>5)-int(tileInfo&0xFFu);
-        int drkTy=int(xy.y>>5)-int((tileInfo>>8u)&0xFFu);
+        int drkTx=int(xy.x>>4)-int(tileInfo&0xFFu);
+        int drkTy=int(xy.y>>4)-int((tileInfo>>8u)&0xFFu);
         uint drkCellsW=(tileInfo>>16u)&0xFFu;
         uint drkEntry=(tileTableBase+uint(drkTy)*drkCellsW+uint(drkTx))*2u;
         drkListOff=tiles[drkEntry];
@@ -511,14 +549,8 @@ void main(){
         uint b=start+drkIndex*320u;
         if(xy.x<K(b,0)||xy.y<K(b,1)||xy.x>K(b,30)||xy.y>K(b,31))continue;
         vec2 a=pos(b,32),v1=pos(b,40),v2=pos(b,48),p=vec2(xy)+0.5;
-        float den=(v1.y-v2.y)*(a.x-v2.x)+(v2.x-v1.x)*(a.y-v2.y);
-        if(abs(den)<0.001)continue;
-        float winding=den<0.0?-1.0:1.0,invAbsDenom=1.0/abs(den);
         vec3 w;
-        w.x=(((v1.y-v2.y)*(p.x-v2.x)+(v2.x-v1.x)*(p.y-v2.y))*winding)*invAbsDenom;
-        w.y=(((v2.y-a.y)*(p.x-v2.x)+(a.x-v2.x)*(p.y-v2.y))*winding)*invAbsDenom;
-        w.z=1.0-w.x-w.y;
-        if(any(lessThan(w,vec3(-0.0001))))continue;
+        if(!triangleWeights(a,v1,v2,p,w))continue;
         uint z=roundedDepth(D(b,34),D(b,42),D(b,50),w);
         int test=K(b,8),zt=(test>>17)&3;
         if(zt==0)continue;
@@ -792,6 +824,9 @@ void localWritePixel(ivec4 src,uint z,int fog,int fp,int zp,uint colorAddr,uint 
 }
 vec2 pos(uint b,int i){return vec2(F(b,i),F(b,i+1));}
 vec3 stq(uint b,int i){return vec3(F(b,i+4),F(b,i+5),F(b,i+6));}
+)GLSL"
+DRK_TRIANGLE_HELPERS
+R"GLSL(
 void main(){
     ivec2 origin=ivec2(int(originPacked&0xffffu),int(originPacked>>16u));
     ivec2 xy=origin+ivec2(gl_GlobalInvocationID.xy);
@@ -803,8 +838,8 @@ void main(){
     uint drkListOff=0u,drkListCnt=count;
     bool drkSequential=(tileInfo&0x80000000u)!=0u;
     if(!drkSequential){
-        int drkTx=int(xy.x>>5)-int(tileInfo&0xFFu);
-        int drkTy=int(xy.y>>5)-int((tileInfo>>8u)&0xFFu);
+        int drkTx=int(xy.x>>4)-int(tileInfo&0xFFu);
+        int drkTy=int(xy.y>>4)-int((tileInfo>>8u)&0xFFu);
         uint drkCellsW=(tileInfo>>16u)&0xFFu;
         uint drkEntry=(tileTableBase+uint(drkTy)*drkCellsW+uint(drkTx))*2u;
         drkListOff=tiles[drkEntry];
@@ -816,14 +851,8 @@ void main(){
         uint b=start+drkIndex*320u;
         if(xy.x<K(b,0)||xy.y<K(b,1)||xy.x>K(b,30)||xy.y>K(b,31))continue;
         vec2 a=pos(b,32),v1=pos(b,40),v2=pos(b,48),p=vec2(xy)+0.5;
-        float den=(v1.y-v2.y)*(a.x-v2.x)+(v2.x-v1.x)*(a.y-v2.y);
-        if(abs(den)<0.001)continue;
-        float winding=den<0.0?-1.0:1.0,invAbsDenom=1.0/abs(den);
         vec3 w;
-        w.x=(((v1.y-v2.y)*(p.x-v2.x)+(v2.x-v1.x)*(p.y-v2.y))*winding)*invAbsDenom;
-        w.y=(((v2.y-a.y)*(p.x-v2.x)+(a.x-v2.x)*(p.y-v2.y))*winding)*invAbsDenom;
-        w.z=1.0-w.x-w.y;
-        if(any(lessThan(w,vec3(-0.0001))))continue;
+        if(!triangleWeights(a,v1,v2,p,w))continue;
         int flags=K(b,26);
         ivec4 col;
         if((flags&32)!=0)
@@ -1079,8 +1108,8 @@ void main(){
     uint drkListOff=0u,drkListCnt=count;
     bool drkSequential=(tileInfo&0x80000000u)!=0u;
     if(!drkSequential){
-        int drkTx=int(xy.x>>5)-int(tileInfo&0xFFu);
-        int drkTy=int(xy.y>>5)-int((tileInfo>>8u)&0xFFu);
+        int drkTx=int(xy.x>>4)-int(tileInfo&0xFFu);
+        int drkTy=int(xy.y>>4)-int((tileInfo>>8u)&0xFFu);
         uint drkCellsW=(tileInfo>>16u)&0xFFu;
         uint drkEntry=(tileTableBase+uint(drkTy)*drkCellsW+uint(drkTx))*2u;
         drkListOff=tiles[drkEntry];
@@ -1130,3 +1159,4 @@ void main(){
 }
 )GLSL";
 }
+#undef DRK_TRIANGLE_HELPERS

@@ -11,6 +11,10 @@ class PS2Runtime;
 struct R5900Context;
 
 namespace drakengard {
+struct EzSoundAudioStats {
+    uint64_t calls{}, uploadCalls{}, decodedFrames{}, decodedSamples{};
+    uint64_t nonzeroSamples{}, droppedSamples{}, underruns{};
+};
 std::recursive_mutex& nativeSifBridgeMutex();
 void nativeBridgeSetSif0Receive(bool armed);
 void initializeNativeSif(PS2Runtime& runtime);
@@ -19,6 +23,8 @@ void deliverNativeSif0Reply(uint32_t address, const uint8_t* data, size_t size, 
 bool invokeNativeSifSyscall(uint8_t* ram, R5900Context* ctx, PS2Runtime* runtime, uint32_t number);
 bool getLastVirtualPadInput(VirtualPadInput& out);
 void setCooperativeAudioSink(std::function<void(std::array<int32_t,2>)> sink);
+void observeEzSoundRpc(uint32_t function, std::span<const uint8_t> request);
+EzSoundAudioStats getEzSoundAudioStats();
 bool strictIopActive();
 bool advanceFirmwareIopWhileEeIdle();
 void advanceFirmwareIopForEeCycles(uint64_t cycles);

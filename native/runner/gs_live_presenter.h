@@ -4,16 +4,19 @@
 #include "gs_opengl_triangles.h"
 #include "gs_scanout.h"
 #include "gs_present_rate.h"
+#include "gs_field_diagnostic.h"
 #include "gs_vblank_capture.h"
 #include "capture/gs_rejected_replay.h"
 #include "host_frame_presenter.h"
 #include "native_phase_time.h"
+#include "sampling_profiler.h"
 #include "vu_decode_profile.h"
 #include "vu_hot_profile.h"
 #include "vif1_phase_time.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -72,8 +75,10 @@ public:
     }
 
     void afterLatch() {
+        profiling::openSampleGateOnPresentationLatch();
         if (!scale) {
-            if (std::getenv("DRAKENGARD_PROFILE")) measureNativePhases.store(true, std::memory_order_relaxed);
+            if (std::getenv("DRAKENGARD_PROFILE") || std::getenv("DRAKENGARD_PROFILE_SAMPLES"))
+                measureNativePhases.store(true, std::memory_order_relaxed);
             // UploadFrame calls this only when it has latched a fresh VBlank.
             const auto now = std::chrono::steady_clock::now();
             if (latches == 0) {
@@ -140,8 +145,18 @@ public:
                         std::cerr << "[pal-gs-profile]";
                         for (unsigned i=0;i<latchPhases.size();++i)
                             std::cerr << " " << gsLatchPhaseNames[i] << "=" << (latchPhases[i]-lastLatchPhases[i])/1e9;
+                        const GsGifWaitSnapshot gifWait{};
+                        std::cerr << " gif_submission_lock_wait_exclusive_ms="
+                                  << (gifWait.submissionLockWaitNanoseconds - lastGifWait.submissionLockWaitNanoseconds) / 1e6
+                                  << " gif_submission_lock_contentions="
+                                  << gifWait.submissionLockWaitCount - lastGifWait.submissionLockWaitCount
+                                  << " gif_drain_wait_exclusive_ms="
+                                  << (gifWait.drainWaitNanoseconds - lastGifWait.drainWaitNanoseconds) / 1e6
+                                  << " gif_drain_waits="
+                                  << gifWait.drainWaitCount - lastGifWait.drainWaitCount;
                         std::cerr << std::endl;
                         lastLatchPhases = latchPhases;
+                        lastGifWait = gifWait;
                     }
                 }
                 latches = 1;
@@ -283,22 +298,42 @@ public:
         DrawText(displayedFps.c_str(), 22, 22, 24, WHITE);
     }
 
-    void hostUploaded() { hostUploadValid = true; }
+    void hostUploaded() {
+        hostUploadValid = true;
+        hostUploadRequest = gsLatchedHostTick;
+        hostUploadProgressive = latchedHostProgressive;
+        hostUploadSource = hostUploadProgressive ? gsFieldSourceFrame : gsLatchedHostTick;
+    }
 
     // Called after EndDrawing on the window thread while the window is alive.
     void windowPresented(bool liveDrawn, bool hostTextureValid, float width, float height) {
-        std::optional<uint64_t> tickToCount;
+        std::optional<GsPresentRate::Observation> presented;
         if (width > 0 && height > 0) {
-            if (liveDrawn) tickToCount = tick;
-            else if (hostUploadValid && hostTextureValid) tickToCount = gsLatchedHostTick;
+            if (liveDrawn) presented = GsPresentRate::Observation{GsPresentRate::Mode::Live, tick, tick};
+            else if (hostUploadValid && hostTextureValid) {
+                const auto mode = hostUploadProgressive ? GsPresentRate::Mode::HostProgressive : GsPresentRate::Mode::HostTick;
+                presented = GsPresentRate::Observation{mode, hostUploadRequest, hostUploadSource};
+            }
         }
-        const auto rate = presentRate.observe(GsPresentRate::Clock::now(), tickToCount);
-        if (!rate) return;
-        const auto fps = std::to_string(static_cast<unsigned>(*rate + 0.5));
-        liveFpsValue().store(static_cast<int>(*rate + 0.5), std::memory_order_relaxed);
-        displayedFps = "FPS: " + fps;
+        const auto report = presentRate.observe(GsPresentRate::Clock::now(), presented);
+        if (!report) return;
+        const auto fps = std::to_string(static_cast<unsigned>(report->sourceFps + 0.5));
+        liveFpsValue().store(static_cast<int>(report->sourceFps + 0.5), std::memory_order_relaxed);
+        displayedFps = "FPS: " + fps + "  p95: " +
+            (report->frameMsP95 ? std::to_string(static_cast<unsigned>(*report->frameMsP95 + 0.5)) + "ms" : "--");
         SetWindowTitle(("Drakengard PAL RU | " + fps + " FPS").c_str());
-        std::cerr << "[pal-present] gs_fps=" << *rate << '\n';
+        char p50[32], p95[32], max[32];
+        const auto formatMs = [](char* buffer, std::size_t size, std::optional<double> value) {
+            if (value) std::snprintf(buffer, size, "%g", *value);
+            else std::snprintf(buffer, size, "--");
+        };
+        formatMs(p50, sizeof(p50), report->frameMsP50);
+        formatMs(p95, sizeof(p95), report->frameMsP95);
+        formatMs(max, sizeof(max), report->frameMsMax);
+        std::fprintf(stderr, "[pal-present] gs_fps=%g source_fps=%g repeated_sources=%llu"
+                     " frame_ms_p50=%s frame_ms_p95=%s frame_ms_max=%s\n",
+                     report->requestFps, report->sourceFps,
+                     static_cast<unsigned long long>(report->repeatedSources), p50, p95, max);
     }
 
     void release() {
@@ -420,6 +455,8 @@ private:
     std::chrono::steady_clock::time_point latchStart{};
     bool reportedDepth{};
     uint64_t tick{}, lastPresentedTick{}, presented{}, renderRejected{}, checkTick{}, dumpTick{};
+    uint64_t hostUploadRequest{}, hostUploadSource{};
+    bool hostUploadProgressive{};
     std::size_t drawCount{};
     uint64_t presentedDrawCommands{};
     std::size_t frameWideZ16Sprites{};
@@ -428,6 +465,7 @@ private:
     std::chrono::steady_clock::time_point firstPresented{}, lastPresented{};
     NativePhaseSnapshot firstPhases{}, lastPhases{};
     decltype(gsLatchSnapshot()) lastLatchPhases{};
+    GsGifWaitSnapshot lastGifWait{};
     VuDecodeStats lastVuDecode{};
     VuHotStats lastVuHot{};
     VuOpcodeStats lastVuOpcodes{};

@@ -1,5 +1,8 @@
 #pragma once
 #include "capture/gs_ppm.h"
+#include "gs_gpu_capture.h"
+#include "gs_geometry_capture.h"
+#include "vu_light_capture.h"
 #include <cstdint>
 #include <cstdlib>
 #include <charconv>
@@ -25,9 +28,55 @@ inline thread_local bool gsFieldRequestReplaced = false;
 inline thread_local bool gsFieldUsedPreferred = false;
 inline thread_local bool gsFieldUsedProgressive = false;
 inline thread_local uint64_t gsFieldSourceFrame = 0;
+struct GsFieldCaptureState {
+    uint64_t previous = UINT64_MAX;
+    unsigned count = 0;
+    std::vector<uint8_t> previousPixels;
+    uint32_t previousWidth = 0, previousHeight = 0;
+    bool armed = false;
+};
+inline GsFieldCaptureState& gsFieldCaptureState() {
+    static thread_local GsFieldCaptureState state{};
+    return state;
+}
+inline bool gsFieldHotkeyEnabled() {
+    static const bool enabled = [] {
+        const char* directory = std::getenv("DRAKENGARD_FIELD_CAPTURE_DIR");
+        const char* hotkey = std::getenv("DRAKENGARD_FIELD_HOTKEY");
+        return directory && *directory && hotkey && std::string_view(hotkey) == "1";
+    }();
+    return enabled;
+}
 inline bool gsFieldCaptureEnabled() {
     static const char* directory = std::getenv("DRAKENGARD_FIELD_CAPTURE_DIR");
-    return directory && *directory;
+    return directory && *directory && (!gsFieldHotkeyEnabled() || gsFieldCaptureState().armed);
+}
+inline void requestGsFieldCaptures() {
+    const char* gpuCapture = std::getenv("DRAKENGARD_FIELD_GPU_CAPTURE");
+    const char* gifCapture = std::getenv("DRAKENGARD_FIELD_GIF_CAPTURE");
+    const bool requestGpu = gpuCapture && std::string_view(gpuCapture) == "1";
+    const bool requestGif = gifCapture && std::string_view(gifCapture) == "1";
+    if (requestGpu && requestGif) gsGeometryCapture.requestPaired();
+    else {
+        if (requestGpu) gsGpuCapture.request();
+        if (requestGif) gsGeometryCapture.request();
+    }
+    const char* vuCapture = std::getenv("DRAKENGARD_FIELD_VU_CAPTURE");
+    const char* mtvu = std::getenv("DRAKENGARD_MTVU");
+    const char* vif1Thread = std::getenv("DRAKENGARD_VIF1_THREAD");
+    const bool inlineVif1 = mtvu && std::string_view(mtvu) == "0" &&
+                            !(vif1Thread && std::string_view(vif1Thread) == "1");
+    if (requestGpu && requestGif && vuCapture && std::string_view(vuCapture) == "1" && inlineVif1)
+        drakengard::vuLightCapture.request();
+    std::cerr << "[gs-field] capture armed\n";
+}
+inline void armGsFieldCapture() {
+    if (!gsFieldHotkeyEnabled()) return;
+    auto& state = gsFieldCaptureState();
+    if (state.armed) return;
+    state = {};
+    state.armed = true;
+    requestGsFieldCaptures();
 }
 
 // Opt-in, bounded capture of the actual host-latched images before row reduction.
@@ -48,21 +97,19 @@ inline void captureGsFields(uint64_t tick, uint64_t latchedMode, uint32_t width,
         }
         return value;
     }();
-    static uint64_t previous = UINT64_MAX;
-    static unsigned count = 0;
-    static std::vector<uint8_t> previousPixels;
-    static uint32_t previousWidth = 0, previousHeight = 0;
+    auto& state = gsFieldCaptureState();
     // Temporary diagnostic trigger: restart the bounded burst on demand.
-    if (std::filesystem::exists("field-capture-now.flag")) {
+    if (!gsFieldHotkeyEnabled() && std::filesystem::exists("field-capture-now.flag")) {
         std::error_code ignored;
         std::filesystem::remove("field-capture-now.flag", ignored);
-        previous = UINT64_MAX;
-        count = 0;
-        previousPixels.clear();
-        previousWidth = previousHeight = 0;
-        std::cerr << "[gs-field] capture armed\n";
+        state.previous = UINT64_MAX;
+        state.count = 0;
+        state.previousPixels.clear();
+        state.previousWidth = state.previousHeight = 0;
+        requestGsFieldCaptures();
     }
-    if (!directory || !*directory || tick < startTick || startTick == UINT64_MAX || count >= 8 || previous == tick ||
+    if (!directory || !*directory || tick < startTick || startTick == UINT64_MAX ||
+        (!gsFieldHotkeyEnabled() && state.count >= 8) || state.previous == tick ||
         !width || !height || uint64_t(width) * height * 4 > rgba.size()) return;
     try {
         const std::filesystem::path dir(directory);
@@ -72,7 +119,9 @@ inline void captureGsFields(uint64_t tick, uint64_t latchedMode, uint32_t width,
         auto info = stem; info += ".txt";
         if (std::filesystem::exists(ppm) || std::filesystem::exists(info)) {
             std::cerr << "[gs-field] output already exists\n";
-            count = 8; return;
+            if (gsFieldHotkeyEnabled()) state.armed = false;
+            else state.count = 8;
+            return;
         }
         std::ofstream image(ppm, std::ios::binary);
         writeGsPpm(image, width, height, rgba.first(size_t(width) * height * 4));
@@ -80,17 +129,17 @@ inline void captureGsFields(uint64_t tick, uint64_t latchedMode, uint32_t width,
         std::ofstream log(info);
         const size_t bytes = size_t(width) * height * 4;
         uint64_t changed = 0;
-        const bool comparable = previousWidth == width && previousHeight == height && previousPixels.size() == bytes;
+        const bool comparable = state.previousWidth == width && state.previousHeight == height && state.previousPixels.size() == bytes;
         if (comparable) {
             for (size_t p = 0; p < bytes; p += 4)
-                if (rgba[p] != previousPixels[p] || rgba[p+1] != previousPixels[p+1] ||
-                    rgba[p+2] != previousPixels[p+2]) ++changed;
+                if (rgba[p] != state.previousPixels[p] || rgba[p+1] != state.previousPixels[p+1] ||
+                    rgba[p+2] != state.previousPixels[p+2]) ++changed;
         }
         const bool registersValid = !gsFieldRequestReplaced && gsFieldRegisters.tick == tick;
         const int field = registersValid ? int((gsFieldRegisters.csr >> 13) & 1) : -1;
         const int expected = int(tick & 1);
-        const bool adjacent = previous != UINT64_MAX && tick > previous && tick - previous == 1;
-        log << "tick=" << tick << " previous=" << previous << " adjacent=" << adjacent
+        const bool adjacent = state.previous != UINT64_MAX && tick > state.previous && tick - state.previous == 1;
+        log << "tick=" << tick << " previous=" << state.previous << " adjacent=" << adjacent
             << " request_replaced=" << gsFieldRequestReplaced << " registers_valid=" << registersValid
             << " field_expected=" << expected << " field=" << field
             << " field_mismatch=" << (registersValid ? int(field != expected) : -1)
@@ -125,12 +174,14 @@ inline void captureGsFields(uint64_t tick, uint64_t latchedMode, uint32_t width,
         }
         log.close();
         if (!image || !log) throw std::runtime_error("field capture write failed");
-        previousPixels.assign(rgba.begin(), rgba.begin() + bytes);
-        previousWidth = width; previousHeight = height;
-        previous = tick; ++count;
+        state.previousPixels.assign(rgba.begin(), rgba.begin() + bytes);
+        state.previousWidth = width; state.previousHeight = height;
+        state.previous = tick;
+        if (++state.count == 8 && gsFieldHotkeyEnabled()) state.armed = false;
     } catch (const std::exception& e) {
         std::cerr << "[gs-field] " << e.what() << '\n';
-        count = 8;
+        if (gsFieldHotkeyEnabled()) state.armed = false;
+        else state.count = 8;
     }
 }
 }

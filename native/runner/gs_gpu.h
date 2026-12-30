@@ -6,12 +6,16 @@
 #include "gs_cpu_fastpath.h"
 #include "gs_gpu_shadow.h"
 #include "gs_dispatch_check_policy.h"
+#include "gs_gpu_capture.h"
+#include "gs_geometry_capture.h"
+#include "gs_scene_diagnostic.h"
 #include <stdexcept>
 #include <string>
 #include <chrono>
 #include <bitset>
 #include <cstring>
 #include <iostream>
+#include <sstream>
 #include <cstdlib>
 #include <algorithm>
 #include <vector>
@@ -28,6 +32,14 @@ inline std::vector<Command> cmds=[] {
 }();
 inline constexpr U kProgressiveSnapshotMarker=0xffffffffu;
 inline bool isProgressiveSnapshot(const Command& command) { return command[27]==kProgressiveSnapshotMarker; }
+inline bool sceneStatsEnabled() {
+    static const bool enabled=[] {
+        const char* value=std::getenv("DRAKENGARD_GS_SCENE_STATS");
+        return value&&value[0]=='1';
+    }();
+    return enabled;
+}
+inline gs_scene::Diagnostic sceneStats;
 inline uint8_t* vram{};
 inline uint64_t gpuLastFlushNs{};
 inline uint64_t gpuClockNs() {
@@ -67,6 +79,20 @@ template<class Signature> auto load(const char* name) {
             }
         }
     }
+    void texture(const Command& c) {
+        if(!c[15]||!c[16]){bits.set();return;}
+        auto bounds=[](U mode,U n,U lo,U hi,U& first,U& last){
+            switch(mode){
+            case 0: case 1: first=0;last=n-1;break;
+            case 2: first=lo;last=std::max(lo,hi);break;
+            default: first=hi;last=lo|hi;break;
+            }
+        };
+        U x0,x1,y0,y1;
+        bounds(c[17]&3u,c[15],c[18],c[19],x0,x1);
+        bounds((c[17]>>2)&3u,c[16],c[20],c[21],y0,y1);
+        rectangle(c[12],c[13],c[14],x0,y0,x1,y1);
+    }
     void command(const Command& c,bool dispatchOnly=false,Footprint* writes=nullptr) {
         rectangle(c[2],c[3],c[4],c[0],c[1],c[30],c[31],writes?&writes->bits:nullptr);
         // writePixel reads depth only for ZTST 2/3 and writes it only
@@ -74,12 +100,7 @@ template<class Signature> auto load(const char* name) {
         if(!dispatchOnly||!c[11]||((c[8]>>17)&3u)>=2u)
             rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31],
                 writes&&!c[11]?&writes->bits:nullptr);
-        if(c[26]&1u) {
-            if(!c[15]||!c[16]){bits.set();return;}
-            U x=(c[17]&3u)>=2u?1023u:c[15]-1;
-            U y=((c[17]>>2)&3u)>=2u?1023u:c[16]-1;
-            rectangle(c[12],c[13],c[14],0,0,x,y);
-        }
+        if(c[26]&1u)texture(c);
     }
  };
  inline Footprint pendingFootprint;
@@ -120,8 +141,8 @@ template<class Signature> auto load(const char* name) {
  inline OwnershipProfile ownershipProfile;
  // Conservative page accesses matching writePixel and texel in the shader.
  // Framebuffer reads are unconditional when writePixel reaches the test.
- struct DispatchAccess {
-    Footprint reads, writes;
+  struct DispatchAccess {
+     Footprint reads, writes;
     explicit DispatchAccess(const Command& c) {
         reads.rectangle(c[2],c[3],c[4],c[0],c[1],c[30],c[31]);
         writes.rectangle(c[2],c[3],c[4],c[0],c[1],c[30],c[31]);
@@ -129,15 +150,24 @@ template<class Signature> auto load(const char* name) {
         if(!c[11] || ((c[8]>>17)&3u)>=2u)
             reads.rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);
         if(!c[11]) writes.rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);
-        if(c[26]&1u) {
-            if(!c[15]||!c[16]) reads.bits.set();
-            else reads.rectangle(c[12],c[13],c[14],0,0,
-                (c[17]&3u)>=2u?1023u:c[15]-1,
-                ((c[17]>>2)&3u)>=2u?1023u:c[16]-1);
-        }
-    }
- };
- struct DispatchAccessProfile {
+        if(c[26]&1u)reads.texture(c);
+     }
+  };
+  struct DispatchTargetPages {
+     std::bitset<512> fbRead,fbWrite,depthRead,depthWrite;
+     explicit DispatchTargetPages(const Command& c) {
+         Footprint fb;
+         fb.rectangle(c[2],c[3],c[4],c[0],c[1],c[30],c[31]);
+         fbRead=fb.bits;
+         fbWrite=fbRead;
+         Footprint depth;
+         if(!c[11]||((c[8]>>17)&3u)>=2u)
+             depth.rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);
+         depthRead=depth.bits;
+         if(!c[11])depthWrite=depth.bits;
+     }
+  };
+  struct DispatchAccessProfile {
     std::bitset<512> reads,writes;
     uint64_t readOnly{},raw{},war{},waw{};
     void before(const Command& c,bool barrier) {
@@ -174,6 +204,14 @@ template<class Signature> auto load(const char* name) {
                                 const std::bitset<512>& nextWrites) {
         return (writes & nextTextureReads).any() || (textureReads & nextWrites).any();
     }
+    static bool crossFramebufferDepthConflict(const std::bitset<512>& framebufferWrites,
+                                               const std::bitset<512>& depthReads,
+                                               const std::bitset<512>& nextFramebufferWrites,
+                                               const std::bitset<512>& nextDepthReads) {
+        return (framebufferWrites & nextDepthReads).any() ||
+               (depthReads & nextFramebufferWrites).any();
+    }
+    // shortcut: same-primitive FB/depth aliases remain unmodeled, upgrade if a focused repro needs intra-primitive ordering.
     bool before(const Command& c) {
         if(readWrite) {
             DispatchAccess current(c);
@@ -383,17 +421,9 @@ template<class Signature> auto load(const char* name) {
                 range((base>>5)+y*c[3]+c[0]/64,c[30]/64-c[0]/64+1);
         }
         void texture(const Command& c){
-            const U p=c[14];
-            bool indexed=p==19||p==20;
-            U w=indexed?128:64;
-            U h=p==20?128:(p==19||((p<16||p>=48)&&(p&2)))?64:32;
-            // Region clamp/repeat bounds may exceed the nominal texture size.
-            // Zero extents can yield invalid negative coordinates, so cover all.
-            if(!c[15]||!c[16]){bits.set();return;}
-            U x=(c[17]&2)?1023:c[15]-1;
-            U y=(c[17]&8)?1023:c[16]-1;
-            U pages=(y/h)*(c[13]*64/w)+x/w+1;
-            range(c[12]>>5,pages+((c[12]&31)?1:0));
+            Footprint footprint;
+            footprint.texture(c);
+            bits|=footprint.bits;
         }
         template<class F> U each(F fn,U maxGap=0)const{
             U total=0;
@@ -493,6 +523,7 @@ template<class Signature> auto load(const char* name) {
         stagedUploadBytes=0;
         storageReady=false;
         dispatchNeedsBufferUpdateBarrier=false;
+        drakengard::gsGpuCapture.reset();
         invalidateProgressiveSnapshots();
         gpuNewer.reset();
         gpuNewerColor.reset();
@@ -777,6 +808,11 @@ template<class Signature> auto load(const char* name) {
         tileTable.clear();
         tileIndices.clear();
         tileCounts.clear();
+        drakengard::gsGpuCapture.submit(cmds,uploadEvents,[&](uint8_t* dst){
+            barrier(0x2200);
+            bind(ssbo,buffers[0]);
+            read(ssbo,0,size,dst);
+        });
         int testMode=0;
         static const int testModeOverride=[] {
             const char* value=std::getenv("DRAKENGARD_GS_GPU_TEST_MODE");
@@ -834,7 +870,7 @@ template<class Signature> auto load(const char* name) {
         struct CommandStats {
             uint64_t submits{},cmds{},fastCmds{},generalCmds{},fastSegments{},generalSegments{},segs{},maxSeg{};
             uint64_t clsGeneral{},clsOpaque{},clsTri{},clsSprite{};
-            uint64_t splitUpload{},splitTexture{},splitTarget{},splitClass{},splitWork{};
+            uint64_t splitUpload{},splitTexture{},splitTarget{},splitAlias{},splitClass{},splitWork{};
             uint64_t uploadsApplied{},uploadsHoisted{};
             uint64_t conflictFbRead{},conflictFbWrite{},conflictDepthRead{},conflictDepthWrite{},conflictTexRead{};
              uint64_t dispPixels{},cmdRoundedPixels{},segCmdEvals{},maxSegEvals{},maxSegW{},maxSegH{},hugeBboxCmds{},maxBboxX1{},maxBboxY1{};
@@ -923,12 +959,7 @@ template<class Signature> auto load(const char* name) {
         std::size_t nextUpload=0;
         auto textureReads=[&](const Command& c){
             Footprint texture;
-            if(c[26]&1u){
-                if(!c[15]||!c[16])texture.bits.set();
-                else texture.rectangle(c[12],c[13],c[14],0,0,
-                    (c[17]&3u)>=2u?1023u:c[15]-1,
-                    ((c[17]>>2)&3u)>=2u?1023u:c[16]-1);
-            }
+            if(c[26]&1u)texture.texture(c);
             return texture.bits;
         };
         struct AccessPages {
@@ -936,17 +967,11 @@ template<class Signature> auto load(const char* name) {
         };
         auto commandPages=[&](const Command& c){
             AccessPages pages;
-            Footprint fb;
-            fb.rectangle(c[2],c[3],c[4],c[0],c[1],c[30],c[31]);
-            pages.fbRead=fb.bits;
-            pages.fbWrite=pages.fbRead;
-            Footprint depthRead,depthWrite;
-            if(!c[11]||((c[8]>>17)&3u)>=2u)
-                depthRead.rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);
-            if(!c[11])
-                depthWrite.rectangle(c[6],c[3],c[7],c[0],c[1],c[30],c[31]);
-            pages.depthRead=depthRead.bits;
-            pages.depthWrite=depthWrite.bits;
+            DispatchTargetPages target(c);
+            pages.fbRead=target.fbRead;
+            pages.fbWrite=target.fbWrite;
+            pages.depthRead=target.depthRead;
+            pages.depthWrite=target.depthWrite;
             pages.texRead=textureReads(c);
             return pages;
         };
@@ -958,8 +983,8 @@ template<class Signature> auto load(const char* name) {
             }
             const U paddedW=((seg.maxX-seg.minX+8u)/8u)*8u;
             const U paddedH=((seg.maxY-seg.minY+8u)/8u)*8u;
-            const U gx0=seg.minX>>5,gy0=seg.minY>>5;
-            const U gx1=(seg.minX+paddedW-1u)>>5,gy1=(seg.minY+paddedH-1u)>>5;
+            const U gx0=seg.minX>>4,gy0=seg.minY>>4;
+            const U gx1=(seg.minX+paddedW-1u)>>4,gy1=(seg.minY+paddedH-1u)>>4;
             const U tilesW=gx1-gx0+1u,tilesH=gy1-gy0+1u;
             if(gx0>255u||gy0>255u||gx1<gx0||gy1<gy0||tilesW>255u||tilesH>255u||
                uint64_t(tilesW)*tilesH>4096u||uint64_t(tilesW)*tilesH==1u){
@@ -971,10 +996,10 @@ template<class Signature> auto load(const char* name) {
             const std::size_t cells=std::size_t(tilesW)*tilesH;
             tileCounts.assign(cells,0u);
             auto tileRange=[&](const Command& cmd,int& tx0,int& ty0,int& tx1,int& ty1){
-                tx0=std::max(0,std::min(int(tilesW)-1,int(cmd[0]>>5)-int(gx0)));
-                ty0=std::max(0,std::min(int(tilesH)-1,int(cmd[1]>>5)-int(gy0)));
-                tx1=std::max(0,std::min(int(tilesW)-1,int(cmd[30]>>5)-int(gx0)));
-                ty1=std::max(0,std::min(int(tilesH)-1,int(cmd[31]>>5)-int(gy0)));
+                tx0=std::max(0,std::min(int(tilesW)-1,int(cmd[0]>>4)-int(gx0)));
+                ty0=std::max(0,std::min(int(tilesH)-1,int(cmd[1]>>4)-int(gy0)));
+                tx1=std::max(0,std::min(int(tilesW)-1,int(cmd[30]>>4)-int(gx0)));
+                ty1=std::max(0,std::min(int(tilesH)-1,int(cmd[31]>>4)-int(gy0)));
             };
             for(std::size_t k=seg.i;k<seg.end;++k){
                 int tx0,ty0,tx1,ty1;
@@ -1061,8 +1086,13 @@ template<class Signature> auto load(const char* name) {
                 }
                 const auto candidatePages=commandPages(candidate);
                 if(DispatchHazards::textureConflict(segmentWrites,segmentTexRead,
-                       candidatePages.texRead,candidatePages.fbWrite|candidatePages.depthWrite)){
+                        candidatePages.texRead,candidatePages.fbWrite|candidatePages.depthWrite)){
                     if(cmdStatsEnabled)++cmdStats.splitTexture;
+                    break;
+                }
+                if(DispatchHazards::crossFramebufferDepthConflict(segmentFbWrite,segmentDepthRead,
+                        candidatePages.fbWrite,candidatePages.depthRead)){
+                    if(cmdStatsEnabled)++cmdStats.splitAlias;
                     break;
                 }
                 if(broadClass(candidate)!=segmentType){
@@ -1173,6 +1203,64 @@ template<class Signature> auto load(const char* name) {
                 }
                 applyUploads(seg.uploadFrom,seg.uploadTo);
                 executeProgressiveSnapshot(cmds[seg.i]);
+                if(sceneStatsEnabled()){
+                    const auto completion=sceneStats.complete(cmds[seg.i][6]);
+                    if(completion.report){
+                        std::ostringstream line;
+                        const U sourceFbp=cmds[seg.i][0]>>5u;
+                        const uint64_t frame=uint64_t(cmds[seg.i][4])|
+                            (uint64_t(cmds[seg.i][5])<<32u);
+                        const auto* all=completion.interval;
+                        const auto* source=all?gs_scene::findTarget(*all,sourceFbp):nullptr;
+                        auto difference=[](uint64_t total,uint64_t part){return total>=part?total-part:0;};
+                        line<<"[gs-scene] interval="<<completion.number
+                            <<" frame="<<frame<<" source_fbp="<<sourceFbp;
+                        if(all){
+                            const auto& totalCounts=all->counts;
+                            line<<" tri_in="<<totalCounts.trianglesIn
+                                <<" tri_ok="<<totalCounts.trianglesAccepted
+                                <<" tri_scissor_drop="<<totalCounts.trianglesScissorDropped
+                                <<" tri_tex_in="<<totalCounts.texturedTrianglesIn
+                                <<" tri_tex_ok="<<totalCounts.texturedTrianglesAccepted;
+                        }
+                        if(source||(all&&!all->targetOverflow)){
+                            const gs_scene::Counts emptyCounts{};
+                            const auto& sourceCounts=source?source->counts:emptyCounts;
+                            line<<" source_tri="<<sourceCounts.trianglesAccepted<<"/"<<sourceCounts.trianglesIn
+                                <<" source_tri_drop="<<sourceCounts.trianglesScissorDropped
+                                <<" source_tri_tex="<<sourceCounts.texturedTrianglesAccepted
+                                    <<"/"<<sourceCounts.texturedTrianglesIn
+                                <<" other_tri="<<difference(all->counts.trianglesAccepted,sourceCounts.trianglesAccepted)
+                                <<"/"<<difference(all->counts.trianglesIn,sourceCounts.trianglesIn)
+                                <<" source_sprites="<<sourceCounts.spritesAccepted<<"/"<<sourceCounts.spritesIn
+                                <<" source_sprites_drop="<<sourceCounts.spritesScissorDropped
+                                <<" other_sprites="<<difference(all->counts.spritesAccepted,sourceCounts.spritesAccepted)
+                                <<"/"<<difference(all->counts.spritesIn,sourceCounts.spritesIn)
+                                <<" source_tex_bases="<<(source?source->textureBaseCount:0);
+                            if(source&&source->textureBaseOverflow)line<<" source_tex_overflow=1";
+                            if(source&&source->groupOverflow)line<<" groups_overflow=1";
+                            line<<" source_abe="<<sourceCounts.alphaBlend
+                                <<" source_atest="<<sourceCounts.alphaTest
+                                <<" source_zte="<<sourceCounts.depthTestEnabled
+                                <<" source_z="<<sourceCounts.depthTest[0]<<","<<sourceCounts.depthTest[1]
+                                    <<","<<sourceCounts.depthTest[2]<<","<<sourceCounts.depthTest[3]
+                                <<" source_zmask="<<sourceCounts.depthMasked
+                                <<" source_fog="<<sourceCounts.fogOn<<"/"<<sourceCounts.fogOff;
+                            if(source)for(const auto& group:source->groups)if(group.used)
+                                line<<" group{tbp="<<group.textureBase<<" n="<<group.count
+                                    <<" test="<<group.test<<" zpsm="<<group.depthPsm
+                                    <<" ztst="<<group.depthTest<<" zmask="<<group.depthMasked
+                                    <<" box="<<group.minX<<","<<group.minY<<"-"<<group.maxX<<","<<group.maxY<<"}";
+                        }else{
+                            line<<" source_target=untracked";
+                        }
+                        if(all&&all->targetOverflow)line<<" target_overflow=1";
+                        if(!all)line<<" interval_overflow=1";
+                        line<<" visibility=unknown\n";
+                        const std::string output=line.str();
+                        std::cerr.write(output.data(),static_cast<std::streamsize>(output.size()));
+                    }
+                }
                 activeProgram=0;
                 continue;
             }
@@ -1275,7 +1363,8 @@ template<class Signature> auto load(const char* name) {
                 <<" clsGeneral="<<cmdStats.clsGeneral<<" clsOpaque="<<cmdStats.clsOpaque
                 <<" clsTri="<<cmdStats.clsTri<<" clsSprite="<<cmdStats.clsSprite
                 <<" splitUpload="<<cmdStats.splitUpload<<" splitTexture="<<cmdStats.splitTexture
-                <<" splitTarget="<<cmdStats.splitTarget<<" splitClass="<<cmdStats.splitClass
+                <<" splitTarget="<<cmdStats.splitTarget<<" splitAlias="<<cmdStats.splitAlias
+                <<" splitClass="<<cmdStats.splitClass
                 <<" splitWork="<<cmdStats.splitWork
                 <<" uploadsApplied="<<cmdStats.uploadsApplied<<" uploadsHoisted="<<cmdStats.uploadsHoisted
                 <<" conflictFbRead="<<cmdStats.conflictFbRead<<" conflictFbWrite="<<cmdStats.conflictFbWrite
@@ -1311,13 +1400,20 @@ inline bool queueProgressiveSnapshot(uint64_t frame,U sourceFbp,U sourceFbw,U wi
     marker[3]=height;
     marker[4]=U(frame);
     marker[5]=U(frame>>32u);
+    if(sceneStatsEnabled())marker[6]=sceneStats.freeze();
+    else marker[6]=gs_scene::noRecord;
     marker[27]=kProgressiveSnapshotMarker;
     cmds.push_back(marker);
+    if (gsGeometryCapture.takePairedRequest()) {
+        gsGpuCapture.requestAtMarker(cmds.size()-1);
+        gsGeometryCapture.request();
+    }
     return true;
 }
 }
 inline void gpuDiscard() noexcept {
     gpu_detail::cmds.clear();
+    gpu_detail::sceneStats.reset();
     gpu_detail::pendingFootprint.bits.reset();
     gpu_detail::pendingWriteFootprint.bits.reset();
     gpu_detail::vram=nullptr;
@@ -1337,6 +1433,7 @@ inline void gpuFlush(){
             runGpuTask([&]{ gpu_detail::gpuDevice().submit(); });
         } catch(...) {
             gpu_detail::cmds.clear();
+            gpu_detail::sceneStats.reset();
             gpu_detail::pendingFootprint.bits.reset();
             gpu_detail::pendingWriteFootprint.bits.reset();
             throw;
@@ -1364,6 +1461,7 @@ inline void gpuFlush(){
             runGpuTask([&]{ gpu_detail::gpuDevice().submit(); });
         } catch(...) {
             gpu_detail::cmds.clear();
+            gpu_detail::sceneStats.reset();
             gpu_detail::pendingFootprint.bits.reset();
             gpu_detail::pendingWriteFootprint.bits.reset();
             record(Clock::now());
@@ -1389,6 +1487,7 @@ template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,u
         if(auto* device=gpuDeviceIfCreated()) device->invalidateStorage();
     }
     vram=ram;
+    if(sceneStatsEnabled())sceneStats.observeBacking(ram);
     const auto& s=batch.state;const auto& a=s.context;const auto& t=a.tex0;
     const drakengard::GsCpuPhaseScope cpuBuild(drakengard::GsCpuPhase::GpuCommandBuild);
     Command& c=cmds.emplace_back();
@@ -1403,12 +1502,15 @@ template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,u
     for(U j=0;j<batch.vertexCount&&j<3;j++){
         auto& v=batch.vertices[j];U i=32+8*j;
         float x=v.x-float(a.xyoffset.ofx>>4),y=v.y-float(a.xyoffset.ofy>>4);
-        if(c[27]==0||c[27]==1||c[27]==2||c[27]==6){
+        if(c[27]==6){
+            x=std::ceil(v.x-float(a.xyoffset.ofx)/16.f);
+            y=std::ceil(v.y-float(a.xyoffset.ofy)/16.f);
+        }else if(c[27]==0||c[27]==1||c[27]==2){
             x=float(int(std::trunc(v.x))-int(a.xyoffset.ofx>>4));
             y=float(int(std::trunc(v.y))-int(a.xyoffset.ofy>>4));
         }
         if(c[27]==6){
-            int ix=int(std::trunc(v.x))-int(a.xyoffset.ofx>>4),iy=int(std::trunc(v.y))-int(a.xyoffset.ofy>>4);
+            int ix=int(x),iy=int(y);
             l=std::min(l,ix);top=std::min(top,iy);r=std::max(r,ix);bottom=std::max(bottom,iy);
         }else{
             l=std::min(l,int(std::floor(x)));top=std::min(top,int(std::floor(y)));
@@ -1427,10 +1529,17 @@ template<class Lookup> void gpuDraw(const GSPrimitiveBatch& batch,uint8_t* ram,u
         }
         c[i+4]=std::bit_cast<U>(u);c[i+5]=std::bit_cast<U>(w);c[i+6]=std::bit_cast<U>(q);c[i+7]=v.fog;
     }
-    if(c[27]==6){r=std::max(l,r-1);bottom=std::max(top,bottom-1);}
+    // Sprite endpoints are half-open; leave degenerate intervals empty.
+    if(c[27]==6){--r;--bottom;}
     l=std::max(l,int(a.scissor.x0));r=std::min(r,int(a.scissor.x1));
     top=std::max(top,int(a.scissor.y0));bottom=std::min(bottom,int(a.scissor.y1));
-    if(r<l||bottom<top){cmds.pop_back();return;}
+    const bool clipped=r<l||bottom<top;
+    if(sceneStatsEnabled())
+        sceneStats.draw(a.frame.fbp,c[27]>=3&&c[27]<=5,c[27]==6,s.prim.tme,
+            s.prim.abe,(a.test&1u)!=0,(a.test>>17u)&3u,(a.test&(1u<<16u))!=0,a.zbuf.zmask,
+            s.prim.fge,t.tbp0,a.test,a.zbuf.psm,clipped,
+            clipped?0u:U(l),clipped?0u:U(top),clipped?0u:U(r),clipped?0u:U(bottom));
+    if(clipped){cmds.pop_back();return;}
     c[0]=l;c[1]=top;c[30]=r;c[31]=bottom;
     if(s.prim.tme&&t.psm>=16&&t.psm<48){ const drakengard::GsFeTimeScope feClut(drakengard::GsFeCat::ClutLookup); drakengard::GsFeNotePalettedCmd(); if(palette)std::memcpy(&c[64],palette,256*sizeof(U));else for(U i=0;i<256;i++)c[64+i]=lookup(i); }
     {

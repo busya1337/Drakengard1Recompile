@@ -29,6 +29,7 @@ struct GpuBridge {
     std::atomic<uint64_t> gpuPublishGeneration{};
     const void* profileOwner{}; // Diagnostic lifetime only, protected by queue.
     uint64_t submissions{}, barriers{}, uploadDeferred{}, uploadConflicts;
+    uint64_t deferredColorBytes{}, deferredColorPublishes{};
     std::map<std::string_view, uint64_t> barrierReasons;
     gpu_detail::Footprint pendingUpload;
     const void* pendingUploadBackend{};
@@ -94,18 +95,9 @@ struct GpuBridge {
                     access.depth |= cls.bits;
                 }
                 if (c[26] & 1u) {
-                    if (!c[15] || !c[16]) {
-                        reads.bits.set();
-                        access.textureRead.set();
-                    } else {
-                        reads.rectangle(c[12], c[13], c[14], 0, 0,
-                            (c[17] & 3u) >= 2u ? 1023u : c[15] - 1,
-                            ((c[17] >> 2) & 3u) >= 2u ? 1023u : c[16] - 1);
-                        cls.bits.reset(); cls.rectangle(c[12], c[13], c[14], 0, 0,
-                            (c[17] & 3u) >= 2u ? 1023u : c[15] - 1,
-                            ((c[17] >> 2) & 3u) >= 2u ? 1023u : c[16] - 1);
-                        access.textureRead |= cls.bits;
-                    }
+                    cls.bits.reset(); cls.texture(c);
+                    reads.bits |= cls.bits;
+                    access.textureRead |= cls.bits;
                 }
             }
         }
@@ -180,6 +172,22 @@ struct GpuBridge {
         all.set();
         publishPages(all);
     }
+    uint64_t deferColorPublication() {
+        auto* device = gpu_detail::gpuDeviceIfCreated();
+        if (!device || !gpu_detail::vram) return 0;
+        const auto pages = device->gpuNewer & device->gpuNewerColor;
+        const uint64_t bytes = pages.count() * 8192u;
+        if (bytes) {
+            deferredColorBytes += bytes;
+            ++deferredColorPublishes;
+        }
+        return bytes;
+    }
+    // Flush/Sync wait for queued work; real host readers use full/page barriers.
+    static bool deferrableColorBarrier(const char* reason) {
+        const std::string_view name = reason ? reason : "";
+        return name == "Flush" || name == "Sync";
+    }
     bool clutSourceCacheClean(const void* backend, const std::bitset<512>& pages,
                               uint64_t expectedGeneration) {
         std::lock_guard lock(queue);
@@ -227,12 +235,15 @@ struct GpuBridge {
     }
     void drainColor(const char* reason) {
         flushPending();
-        publishColorPages();
+        if (deferrableColorBarrier(reason)) deferColorPublication();
+        else publishColorPages();
         ++barriers;
         ++barrierReasons[reason];
         if (barriers == 1 || barriers % 256 == 0) {
             std::cerr << "[gs-raster] submitted=" << submissions << " barriers=" << barriers
-                      << " cpu_draws=" << cpuDraws.load(std::memory_order_relaxed) << std::endl;
+                      << " cpu_draws=" << cpuDraws.load(std::memory_order_relaxed)
+                      << " deferred_color_bytes=" << deferredColorBytes
+                      << " deferred_color_publishes=" << deferredColorPublishes << std::endl;
             std::cerr << "[gs-raster] barrier_reasons";
             for (const auto& [name, count] : barrierReasons) std::cerr << " " << name << "=" << count;
             std::cerr << std::endl;
@@ -317,7 +328,8 @@ struct GpuBridge {
         if (!profile) {
             std::lock_guard lock(queue);
             if (owner.load(std::memory_order_relaxed) == backend) drainColor(reason);
-            if (gpu_detail::ownershipProfileEnabled() && profileOwner == backend) {
+            if (!deferrableColorBarrier(reason) &&
+                gpu_detail::ownershipProfileEnabled() && profileOwner == backend) {
                 std::bitset<512> all; all.set();
                 gpu_detail::ownershipProfile.cpuAccess(all,true);
             }
@@ -327,11 +339,12 @@ struct GpuBridge {
         using Clock = std::chrono::steady_clock;
         static std::mutex profileMutex;
         static uint64_t profileCalls{}, lockNs{}, flushNs{}, publishNs{};
+        static uint64_t profileDeferredBytes{}, profileDeferredPublishes{};
         std::unique_lock<std::mutex> lk(queue, std::defer_lock);
         const auto lockStart = Clock::now();
         lk.lock();
         const auto lockEnd = Clock::now();
-        uint64_t flushElapsed = 0, publishElapsed = 0;
+        uint64_t flushElapsed = 0, publishElapsed = 0, deferredBytes = 0;
         const bool didBarrier = owner.load(std::memory_order_relaxed) == backend;
         if (didBarrier) {
             auto started = Clock::now();
@@ -340,7 +353,8 @@ struct GpuBridge {
             flushElapsed = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(finished - started).count());
             started = Clock::now();
-            publishColorPages();
+            if (deferrableColorBarrier(reason)) deferredBytes = deferColorPublication();
+            else publishColorPages();
             finished = Clock::now();
             publishElapsed = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(finished - started).count());
@@ -348,13 +362,16 @@ struct GpuBridge {
             ++barrierReasons[reason];
             if (barriers == 1 || barriers % 256 == 0) {
                 std::cerr << "[gs-raster] submitted=" << submissions << " barriers=" << barriers
-                          << " cpu_draws=" << cpuDraws.load(std::memory_order_relaxed) << std::endl;
+                          << " cpu_draws=" << cpuDraws.load(std::memory_order_relaxed)
+                          << " deferred_color_bytes=" << deferredColorBytes
+                          << " deferred_color_publishes=" << deferredColorPublishes << std::endl;
                 std::cerr << "[gs-raster] barrier_reasons";
                 for (const auto& [name, count] : barrierReasons) std::cerr << " " << name << "=" << count;
                 std::cerr << std::endl;
             }
         }
-        if (gpu_detail::ownershipProfileEnabled() && profileOwner == backend) {
+        if (!deferrableColorBarrier(reason) &&
+            gpu_detail::ownershipProfileEnabled() && profileOwner == backend) {
             std::bitset<512> all; all.set();
             gpu_detail::ownershipProfile.cpuAccess(all,true);
         }
@@ -366,13 +383,18 @@ struct GpuBridge {
             lockNs += lockElapsed;
             flushNs += flushElapsed;
             publishNs += publishElapsed;
+            profileDeferredBytes += deferredBytes;
+            if (deferredBytes) ++profileDeferredPublishes;
             if (++profileCalls == 60u) {
                 std::cerr << "[gs-bridge-profile] calls=" << profileCalls
                           << " lock_ms=" << (lockNs / 1e6)
                           << " flush_ms=" << (flushNs / 1e6)
                           << " publish_ms=" << (publishNs / 1e6)
+                          << " deferred_color_bytes=" << profileDeferredBytes
+                          << " deferred_color_publishes=" << profileDeferredPublishes
                           << " total_ms=" << ((lockNs + flushNs + publishNs) / 1e6) << '\n';
                 profileCalls = lockNs = flushNs = publishNs = 0;
+                profileDeferredBytes = profileDeferredPublishes = 0;
             }
         }
     }

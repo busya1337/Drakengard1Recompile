@@ -8,8 +8,10 @@
 #include "ee_intc_status.h"
 #include "ee_ipu_dma.h"
 #include "pad_rpc.h"
+#include "ezsound_audio.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -52,15 +54,19 @@ public:
     VirtualPadInput lastPad{};
     bool hasPad{};
     std::function<void(std::array<int32_t,2>)> audioSink;
+    std::atomic<bool> audioEnabled{};
+    EzSoundAudioProducer ezSoundAudio;
     EeIntcStatus intcStatus;
     EeIpu ipu;
     EeIpuDma ipuDma;
     uint64_t ipuCommands{};
     uint64_t ipuBPictureTypes{};
     uint64_t ipuMotionCommands{};
-    uint64_t ipuOutputTransfers{};
+    uint64_t ipuInputTransfers{},ipuOutputTransfers{};
     uint64_t ipuLargeOutputTransfers{},ipuCscCommands{};
-    uint32_t ipuFromStart{},ipuFromQwc{};
+    uint32_t ipuToStart{},ipuToQwc{},ipuFromStart{},ipuFromQwc{};
+    uint64_t ipuToMovieFrame{},ipuFromMovieFrame{},ipuMovieTraceLogs{};
+    bool ipuTraceEnabled{eeIpuTraceEnabled()};
 
     Bridge() { sink.owner=this; }
     bool eePhysical(uint32_t address,uint32_t bytes,uint32_t& physical) const {
@@ -83,6 +89,30 @@ public:
         const bool enabled = runtime && runtime->memory().read32(0x1000e000u) & 1u &&
             core.read(0x1000f520u, suspendWord) && !(suspendWord & 0x10000u);
         ipuDma.pump(ipu,eeRam,eeScratchpad,enabled);
+        if (!ipuTraceEnabled) return;
+        IpuMovieStats stats;
+        while (ipu.takeMovieStats(stats)) {
+            if (++ipuMovieTraceLogs>64) continue;
+            std::cerr << "[ipu-movie-frame] id=" << stats.frameId << " command=0x" << std::hex
+                      << stats.command << std::dec << " picture_type=" << stats.pictureType
+                      << " macroblocks=" << stats.macroblocks << " decoded_macroblocks="
+                      << stats.decodedMacroblocks << " decoded_picture_types=0x" << std::hex
+                      << stats.decodedPictureTypes << " decoded_yuv_fnv1a64=0x"
+                      << stats.decoded.fnv1a << std::dec << " decoded_y="
+                      << unsigned(stats.decoded.minimum[0]) << ':' << unsigned(stats.decoded.maximum[0])
+                      << " decoded_cb=" << unsigned(stats.decoded.minimum[1]) << ':'
+                      << unsigned(stats.decoded.maximum[1]) << " decoded_cr="
+                      << unsigned(stats.decoded.minimum[2]) << ':' << unsigned(stats.decoded.maximum[2])
+                      << " csc_yuv_fnv1a64=0x" << std::hex << stats.cscInput.fnv1a
+                      << std::dec << " y=" << unsigned(stats.cscInput.minimum[0]) << ':'
+                      << unsigned(stats.cscInput.maximum[0]) << " cb="
+                      << unsigned(stats.cscInput.minimum[1]) << ':'
+                      << unsigned(stats.cscInput.maximum[1]) << " cr="
+                      << unsigned(stats.cscInput.minimum[2]) << ':'
+                      << unsigned(stats.cscInput.maximum[2]) << " rgba_fnv1a64=0x"
+                      << std::hex << stats.rgbaFnv1a << std::dec << " nonblack_pixels="
+                      << stats.nonBlackPixels << '\n';
+        }
     }
     uint32_t readIntcStatus() const { return intcStatus.read(); }
     void acknowledgeIntcStatus(uint32_t value) {
@@ -102,21 +132,26 @@ public:
         pumpIpu();
         if (EeIpuDma::owns(address)) {
             ipuDma.write(address,value);
+            if (address==0x1000b400u && (value&0x100u)) {
+                ipuToStart=ipuDma.read(0x1000b410u); ipuToQwc=ipuDma.read(0x1000b420u);
+                ipuToMovieFrame=ipu.diagnosticCurrentMovieFrameId();
+            }
             if (address==0x1000b000u && (value&0x100u)) {
                 ipuFromStart=ipuDma.read(0x1000b010u); ipuFromQwc=ipuDma.read(0x1000b020u);
+                ipuFromMovieFrame=ipu.diagnosticCurrentMovieFrameId();
             }
         }
         else ipu.write(address,value);
         pumpIpu();
         if (address==EeIpu::Command) {
             const auto count=++ipuCommands;
-            if (count<=16 || (count&(count-1))==0)
+            if (ipuTraceEnabled && count<=64 && (count<=16 || (count&(count-1))==0))
                 std::cerr << "[ee-ipu-command] value=0x" << std::hex << value
                           << " result=0x" << ipu.diagnosticCommand()
                           << " bp=0x" << ipu.read(EeIpu::Position) << std::dec << " count=" << count << '\n';
             if ((value&0xfc000000u)==0x34000000u && ((ipu.read(EeIpu::Control)>>24)&7u)==3) {
                 const auto bCount=++ipuBPictureTypes;
-                if (bCount<=16 || (bCount&(bCount-1))==0)
+                if (ipuTraceEnabled && bCount<=64 && (bCount<=16 || (bCount&(bCount-1))==0))
                     std::cerr << "[ee-ipu-b-mbt] result=0x" << std::hex << ipu.diagnosticCommand()
                               << " ctrl=0x" << ipu.read(EeIpu::Control)
                               << " bp=0x" << ipu.read(EeIpu::Position) << " top=0x" << ipu.read(EeIpu::Top)
@@ -124,7 +159,7 @@ public:
             }
             if ((value&0xfc000000u)==0x38000000u) {
                 const auto motionCount=++ipuMotionCommands;
-                if (motionCount<=16 || (motionCount&(motionCount-1))==0)
+                if (ipuTraceEnabled && motionCount<=64 && (motionCount<=16 || (motionCount&(motionCount-1))==0))
                     std::cerr << "[ee-ipu-motion] value=0x" << std::hex << value
                               << " result=0x" << ipu.diagnosticCommand()
                               << " ctrl=0x" << ipu.read(EeIpu::Control)
@@ -134,8 +169,9 @@ public:
             }
             if ((value>>28)==7) {
                 const auto cscCount=++ipuCscCommands;
-                if (cscCount<=16 || (cscCount&(cscCount-1))==0)
-                    std::cerr << "[ee-ipu-csc] value=0x" << std::hex << value
+                if (ipuTraceEnabled && cscCount<=64 && (cscCount<=16 || (cscCount&(cscCount-1))==0))
+                    std::cerr << "[ee-ipu-csc] movie_frame=" << std::dec << ipu.diagnosticCurrentMovieFrameId()
+                              << " value=0x" << std::hex << value
                               << " ctrl=0x" << ipu.read(EeIpu::Control)
                               << " bp=0x" << ipu.read(EeIpu::Position)
                               << std::dec << " macroblocks=" << (value&0x7ffu)
@@ -156,11 +192,35 @@ public:
     bool takeIpuInterrupt() { pumpIpu(); return ipu.takeInterrupt(); }
     uint32_t takeIpuDmaCompletions() {
         pumpIpu(); const auto causes=ipuDma.takeCompletions();
+        if ((causes&16u) && ipuTraceEnabled) {
+            const auto count=++ipuInputTransfers;
+            if (count<=64 && (count<=16 || (count&(count-1))==0)) {
+                const uint64_t size=uint64_t(ipuToQwc)*16;
+                const uint64_t offset=ipuToStart&0x1fffffffu;
+                std::cerr << "[ee-ipu-to-complete] movie_frame=";
+                if (ipuToMovieFrame) std::cerr << ipuToMovieFrame;
+                else std::cerr << "unassigned";
+                std::cerr << " start=0x" << std::hex << ipuToStart
+                          << " end=0x" << ipuDma.read(0x1000b410u)
+                          << " qwc=0x" << ipuToQwc;
+                if (!(ipuToStart&0x80000000u) && offset<=eeRam.size() &&
+                    size<=eeRam.size()-offset) {
+                    uint64_t hash=14695981039346656037ull;
+                    for (uint64_t i=0;i<size;++i) hash=(hash^eeRam[offset+i])*1099511628211ull;
+                    std::cerr << " source_fnv1a64=0x" << hash;
+                }
+                std::cerr << std::dec << " count=" << count << '\n';
+            }
+        }
         if (causes&8u) {
             const auto count=++ipuOutputTransfers;
             const auto large=ipuFromQwc>48?++ipuLargeOutputTransfers:0;
-            if (count<=16 || (count&(count-1))==0 || (large && (large<=16 || (large&(large-1))==0))) {
-                std::cerr << "[ee-ipu-from-complete] start=0x" << std::hex << ipuFromStart
+            if (ipuTraceEnabled && count<=64 &&
+                (count<=16 || (count&(count-1))==0 || (large && large<=64 && (large<=16 || (large&(large-1))==0)))) {
+                std::cerr << "[ee-ipu-from-complete] movie_frame=";
+                if (ipuFromMovieFrame) std::cerr << std::dec << ipuFromMovieFrame;
+                else std::cerr << "unassigned";
+                std::cerr << " start=0x" << std::hex << ipuFromStart
                           << " end=0x" << ipuDma.read(0x1000b010u) << " qwc=0x" << ipuFromQwc;
                 if ((ipuFromStart&0x80000000u) && (ipuFromStart&0x7fffffffu)<eeScratchpad.size()) {
                     const auto offset=ipuFromStart&0x7fffffffu;
@@ -243,6 +303,7 @@ void initializeNativeSif(PS2Runtime& runtime) {
         bridge.eeRam={runtime.memory().getRDRAM(),PS2_RAM_SIZE};
         bridge.eeScratchpad={runtime.memory().getScratchpad(),0x4000u};
         bridge.core.reset(); bridge.chainStream.reset(); bridge.lastSinkArmed=false; bridge.pads={};
+        bridge.ezSoundAudio.reset();
         bridge.core.markCommandReceiverReady();
         // Native peer is SIFINIT|CMDINIT|BOOTEND (0x70000), not firmware execution.
         bridge.core.orIopFlags(0x50000u);
@@ -253,7 +314,7 @@ void initializeNativeSif(PS2Runtime& runtime) {
 void resetNativeSifForReboot() {
     std::lock_guard lock(nativeSifBridgeMutex()); bridge.core.reset(); bridge.core.markCommandReceiverReady(); bridge.core.orIopFlags(0x50000u);
     bridge.core.startSifReceive(bridge.sink);
-    bridge.chainStream.reset(); bridge.pads={};
+    bridge.chainStream.reset(); bridge.pads={}; bridge.ezSoundAudio.reset();
 }
 void deliverNativeSif0Reply(uint32_t address,const uint8_t* data,size_t size,bool raiseInterrupt) {
     std::lock_guard lock(nativeSifBridgeMutex());
@@ -298,9 +359,49 @@ bool invokeNativeSifSyscall(uint8_t*, R5900Context* ctx, PS2Runtime* runtime, ui
     return false;
 }
 bool getLastVirtualPadInput(VirtualPadInput& out) { std::lock_guard lock(nativeSifBridgeMutex()); if(!bridge.hasPad) return false; out=bridge.lastPad; return true; }
-void setCooperativeAudioSink(std::function<void(std::array<int32_t,2>)> sink) { std::lock_guard lock(nativeSifBridgeMutex()); bridge.audioSink=std::move(sink); /* Native audio producer is not wired yet. */ }
+void setCooperativeAudioSink(std::function<void(std::array<int32_t,2>)> sink) {
+    std::lock_guard lock(nativeSifBridgeMutex());
+    const char* statsSetting=std::getenv("DRAKENGARD_EZSOUND_AUDIO_STATS");
+    if (!sink && bridge.audioEnabled.load(std::memory_order_relaxed) &&
+        statsSetting && std::strcmp(statsSetting,"1")==0) {
+        const auto& audio = bridge.ezSoundAudio;
+        std::cerr << "[ezsound-audio] calls=" << audio.calls()
+                  << " upload_calls=" << audio.uploadCalls()
+                  << " decoded_frames=" << audio.decodedFrames()
+                  << " decoded_samples=" << audio.decodedSamples()
+                  << " nonzero_samples=" << audio.nonzeroSamples()
+                  << " active_streams=" << audio.activeStreams()
+                  << " dropped_samples=" << audio.droppedSamples()
+                  << " underruns=" << audio.underruns() << '\n';
+    }
+    bridge.audioSink=std::move(sink);
+    bridge.audioEnabled.store(bool(bridge.audioSink),std::memory_order_release);
+}
+void observeEzSoundRpc(uint32_t function, std::span<const uint8_t> request) {
+    if (!bridge.audioEnabled.load(std::memory_order_acquire)) return;
+    std::lock_guard lock(nativeSifBridgeMutex());
+    if (!bridge.audioSink) return;
+    bridge.ezSoundAudio.noteRpcCall();
+    if (function != 0 || request.size() < 0x14 || !bridge.runtime) return;
+    EzSoundUpload upload;
+    if (!parseEzSoundUpload(request,upload) || upload.source>0x02000000u ||
+        upload.size>0x02000000u-upload.source) return;
+    std::array<uint8_t,0x10000> bytes{};
+    if (!bridge.runtime->readIopMemory(upload.source,bytes.data(),upload.size)) return;
+    bridge.ezSoundAudio.upload(upload.state,upload.destination,{bytes.data(),upload.size});
+}
+EzSoundAudioStats getEzSoundAudioStats() {
+    std::lock_guard lock(nativeSifBridgeMutex());
+    const auto& audio=bridge.ezSoundAudio;
+    return {audio.calls(),audio.uploadCalls(),audio.decodedFrames(),audio.decodedSamples(),
+            audio.nonzeroSamples(),audio.droppedSamples(),audio.underruns()};
+}
 bool advanceFirmwareIopWhileEeIdle() { return false; }
-void advanceFirmwareIopForEeCycles(uint64_t) {}
+void advanceFirmwareIopForEeCycles(uint64_t cycles) {
+    if (!bridge.audioEnabled.load(std::memory_order_acquire)) return;
+    std::lock_guard lock(nativeSifBridgeMutex());
+    if (bridge.audioSink) bridge.ezSoundAudio.advance(cycles,bridge.audioSink);
+}
 void firmwareIopVideoEvent(bool start) {
     std::lock_guard lock(nativeSifBridgeMutex()); bridge.lastVideoEvent=start;
     if(start) for(auto& port:bridge.pads) for(auto& slot:port) if(slot.open) bridge.writePadNext(slot);
