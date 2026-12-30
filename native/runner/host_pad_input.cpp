@@ -90,9 +90,9 @@ namespace drakengard {
 ControlKey hostControlKeyFromRaylibKey(int key) { return reverseRaylibKey(key); }
 bool hostControlKeyBound(ControlKey key) {
     const auto& profile=controlSettings.activeProfile();
-    for (const auto& binding:profile.buttons) if (binding.key==key) return true;
+    for (const auto& binding:profile.buttons) if (drakengard::bindingKey(binding)==key) return true;
     for (const auto& direction:profile.directions)
-        for (const auto& binding:direction) if (binding.key==key) return true;
+        for (const auto& binding:direction) if (drakengard::bindingKey(binding)==key) return true;
     return false;
 }
 }
