@@ -491,19 +491,24 @@ void pollVirtualPadInput() {
         drakengard::testMenuApplyMainUiActions();
         return;
     }
-    if (drakengard::gsFieldHotkeyEnabled() && IsWindowFocused() && IsKeyPressed(KEY_F8))
-        drakengard::armGsFieldCapture();
-    if (!IsWindowState(FLAG_WINDOW_HIDDEN) && IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();
     drakengard::testMenuUpdateInput();
-    drakengard::perfOverlayHandleInput();
+    const bool captureNow=drakengard::testMenuBindingCaptureActive();
+    drakengard::ControlProfile profile;
+    {
+        std::lock_guard lock(controlSettingsMutex);
+        profile=controlSettings.activeProfile();
+    }
+    if (!captureNow && drakengard::gsFieldHotkeyEnabled() && IsWindowFocused() && IsKeyPressed(KEY_F8))
+        drakengard::armGsFieldCapture();
+    if (!captureNow && !IsWindowState(FLAG_WINDOW_HIDDEN) && IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();
+    if (!captureNow) drakengard::perfOverlayHandleInput();
     drakengard::testMenuApplyMainUiActions();
     if (!std::getenv("DRAKENGARD_VIRTUAL_PAD")) return;
-    const bool captureNow=drakengard::testMenuBindingCaptureActive();
     if (!drakengard::testMenuEnabled()) captureSuppressed=false;
     else if (captureNow) captureSuppressed=true;
     if (const char* commandPath=std::getenv("DRAKENGARD_PAD_CONTROL")) {
         if (captureSuppressed) {
-            if (!captureNow && physicalControlsReleased(controlSettings.activeProfile())) captureSuppressed=false;
+            if (!captureNow && physicalControlsReleased(profile)) captureSuppressed=false;
             if (captureSuppressed) { publishCaptureNeutral(); return; }
         }
         static bool wasMinimized=false;
@@ -546,7 +551,6 @@ void pollVirtualPadInput() {
         static unsigned traced=0;
         if (traced++<32) std::cerr << "[host-pad-key] raylib_key=" << key << '\n';
     }
-    const auto& profile=controlSettings.activeProfile();
     if (focused) {
         if (drakengard::isKeyboardDevice(profile.device)) {
             for (std::size_t i=0;i<raw.keyDown.size();++i) {
@@ -586,10 +590,10 @@ void pollVirtualPadInput() {
             std::any_of(raw.keyTapped.begin(), raw.keyTapped.end(), [](bool tapped){return tapped;}) ||
             std::any_of(raw.padButtons.begin(), raw.padButtons.end(), [](bool down){return down;}) ||
             std::any_of(raw.padAxes.begin(), raw.padAxes.end(), [](float axis){return std::abs(axis) > .4f;});
-        if (!captureNow && !active && physicalControlsReleased(controlSettings.activeProfile())) captureSuppressed=false;
+        if (!captureNow && !active && physicalControlsReleased(profile)) captureSuppressed=false;
         if (captureSuppressed) { publishCaptureNeutral(); return; }
     }
-    const auto mapped=drakengard::mapInput(controlSettings.activeProfile(),raw);
+    const auto mapped=drakengard::mapInput(profile,raw);
     VirtualPadInput input; input.connected=true; input.cancelPending=!focused;
     input.buttons=mapped.buttons; input.axes=mapped.axes;
     for (std::size_t i=0;i<input.pressure.size();++i) input.pressure[i]=mapped.pressure[i];

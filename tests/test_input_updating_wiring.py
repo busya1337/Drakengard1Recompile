@@ -44,7 +44,7 @@ class InputUpdatingWiringTests(unittest.TestCase):
     def test_render_poll_only_publishes_worker_mode_when_active(self):
         source = (ROOT / "native/runner/host_pad_input.cpp").read_text()
         worker_branch = source.split("void pollVirtualPadInput() {", 1)[1]
-        worker_branch = worker_branch.split("if (!std::getenv(\"DRAKENGARD_VIRTUAL_PAD\"))", 1)[0]
+        worker_branch = worker_branch.split("    }\n    drakengard::testMenuUpdateInput()", 1)[0]
         self.assertIn("testMenuApplyMainUiActions()", worker_branch)
         self.assertNotIn("testMenuBindingCaptureActive()", worker_branch)
         self.assertNotIn("hostPlatformInputSample", worker_branch)
@@ -62,6 +62,20 @@ class InputUpdatingWiringTests(unittest.TestCase):
         for fallback in ("IsKeyPressed(KEY_F8)", "IsKeyPressed(KEY_F11)",
                          "testMenuUpdateInput()", "perfOverlayHandleInput()"):
             self.assertIn(fallback, source)
+        fallback = source.split("void pollVirtualPadInput() {", 1)[1]
+        fallback = fallback.split("\n}\n", 1)[0]
+        update = fallback.index("testMenuUpdateInput()")
+        capture = fallback.index("testMenuBindingCaptureActive()")
+        self.assertLess(update, capture)
+        self.assertEqual(fallback.count("testMenuBindingCaptureActive()"), 1)
+        self.assertIn("!captureNow && drakengard::gsFieldHotkeyEnabled()", fallback)
+        self.assertIn("!captureNow && !IsWindowState(FLAG_WINDOW_HIDDEN)", fallback)
+        self.assertIn("if (!captureNow) drakengard::perfOverlayHandleInput();", fallback)
+        profile_copy = fallback.index("profile=controlSettings.activeProfile()")
+        self.assertIn("std::lock_guard lock(controlSettingsMutex);", fallback[:profile_copy])
+        self.assertNotIn("controlSettings.activeProfile()", fallback[profile_copy + len("profile=controlSettings.activeProfile()"):])
+        self.assertIn("physicalControlsReleased(profile)", fallback)
+        self.assertIn("mapInput(profile,raw)", fallback)
         platform = (ROOT / "native/runner/host_arrow_input.cpp").read_text()
         self.assertIn("if(!(input.data.mouse.usFlags&MOUSE_MOVE_ABSOLUTE))", platform)
         self.assertIn("if(input.data.mouse.usButtonFlags&RI_MOUSE_WHEEL)", platform)
