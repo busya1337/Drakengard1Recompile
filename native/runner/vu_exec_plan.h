@@ -113,7 +113,7 @@ inline uint32_t longest = 0;
 #endif
 
 constexpr bool vuUpperFastBlockOp(VuUpperOpId op) noexcept {
-    return op == VuUpperOpId::Nop2ff || op == VuUpperOpId::Max ||
+    return op == VuUpperOpId::Fmac || op == VuUpperOpId::Nop2ff || op == VuUpperOpId::Max ||
            op == VuUpperOpId::Mini || op == VuUpperOpId::Ftoi ||
            op == VuUpperOpId::Itof || op == VuUpperOpId::Abs ||
            op == VuUpperOpId::NopSpecial;
@@ -334,7 +334,7 @@ constexpr PairExecPlan kVuFastLinearPlanCheck =
     makePairExecPlan(0u, 0x2FFu, false, false, false, false, 0u);
 static_assert((kVuFastLinearPlanCheck.flags & VuPlanFastLinear) != 0u);
 static_assert(vuUpperFastBlockOp(VuUpperOpId::Max) &&
-              !vuUpperFastBlockOp(VuUpperOpId::Fmac) &&
+              vuUpperFastBlockOp(VuUpperOpId::Fmac) &&
               vuLowerFastBlockOp(VuLowerOpId::Iadd) &&
               !vuLowerFastBlockOp(VuLowerOpId::Div));
 static_assert(vuLowerOpId(0x6Cu << 25) == VuLowerOpId::Xgkick);

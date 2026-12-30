@@ -2440,7 +2440,9 @@ function(drakengard_adapt_vu_decode_profile variable)
         auto &plan = m_execPlanCache[i];
         if (buildFastBlocks && (plan.flags & drakengard::VuPlanFastLinear) != 0u &&
             drakengard::vuUpperFastBlockOp(plan.upperOpId) &&
-            drakengard::vuLowerFastBlockOp(plan.lowerOpId))
+            drakengard::vuLowerFastBlockOp(plan.lowerOpId) &&
+            (plan.upperOpId != drakengard::VuUpperOpId::Fmac ||
+             drakengard::vuFastBlockFmacEnabled()))
             plan.flags |= drakengard::VuPlanFastBlock;
     }
     if (planCacheChanged && buildFastBlocks)
@@ -2456,6 +2458,7 @@ function(drakengard_adapt_vu_decode_profile variable)
             uint16_t priorViWrites = 0u;
             uint8_t priorAccWrites = 0u;
             uint8_t length = 0u;
+            uint32_t lengthLimit = 16u;
             for (uint32_t offset = 0; offset < 16u && i + offset < pairCount; ++offset)
             {
                 const DecodedInstructionPair &candidate = m_decodedCodeCache[i + offset];
@@ -2487,6 +2490,10 @@ function(drakengard_adapt_vu_decode_profile variable)
                 priorViWrites |= candidate.lowerUsage.viWrite & 0xFFFEu;
                 priorAccWrites |= candidate.upperUsage.accWrite;
                 ++length;
+                if (candidatePlan.upperOpId == drakengard::VuUpperOpId::Fmac)
+                    lengthLimit = std::min<uint32_t>(lengthLimit, offset + kFmacLatency - 1u);
+                if (length >= lengthLimit)
+                    break;
             }
             m_fastBlockLengthCache[i] = length;
         }
