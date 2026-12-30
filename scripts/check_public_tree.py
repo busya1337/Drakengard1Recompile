@@ -37,6 +37,7 @@ def allowed_path(name):
     return (name in ROOT_FILES or name in EXACT_SOURCE_FILES or name in EXACT_CONFIG_FILES
             or name in EXACT_NATIVE_FILES
             or name in REVIEWED_IMAGES
+            or (len(path.parts) == 2 and path.parts[0] == "plans" and path.suffix == ".md")
             or (len(path.parts) > 1 and path.parts[0] in EXTENSIONS
                 and path.suffix in EXTENSIONS[path.parts[0]])
             or (len(path.parts) > 2 and path.parts[:2] == ("native", "launcher")

@@ -1425,6 +1425,10 @@ void LauncherController::captureKey(int qtKey) {
     default: break;
     }
     if (key == K::None) { fail("Эта клавиша не поддерживается."); return; }
+    if (drakengard::isReservedControlKey(key)) {
+        fail("Клавиши F8, F9, F10 и F11 зарезервированы системными функциями.");
+        return;
+    }
     if (actionScope) {
         auto binding = drakengard::Binding{key};
         if (!actionBindingsData.setBinding(

@@ -91,7 +91,8 @@ MappedPadState mapInput(const ControlProfile& profile, const RawInputState& raw)
         } else if (raw.gamepadConnected) {
             const auto token = bindingPad(binding);
             const int physical = physicalButton(token);
-            active = (physical >= 0 && raw.padButtons[static_cast<std::size_t>(physical)]) ||
+            active = (physical >= 0 && (raw.padButtons[static_cast<std::size_t>(physical)] ||
+                                        raw.padTapped[static_cast<std::size_t>(physical)])) ||
                 (tokenAxis(token) >= 0 && padMagnitude(token, profile, raw) > 0);
         }
         if (active) result.buttons &= static_cast<std::uint16_t>(~(1u << bit));

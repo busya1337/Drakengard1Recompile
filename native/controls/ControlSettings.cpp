@@ -72,6 +72,10 @@ bool parseBindingValue(std::string_view device, std::string_view value, Binding&
     if (isKeyboardDevice(device)) {
         const auto key = parseControlKey(value);
         if (controlKeyName(key) != value) return false;
+        if (isReservedControlKey(key)) {
+            out = Binding{ControlKey::None};
+            return true;
+        }
         out = key;
         return true;
     }
@@ -86,7 +90,7 @@ bool validBindingForDevice(std::string_view device, const Binding& binding) {
     if (isKeyboardDevice(device)) {
         if (!std::holds_alternative<ControlKey>(binding.token)) return false;
         const auto key = std::get<ControlKey>(binding.token);
-        return static_cast<std::size_t>(key) < keyNames.size();
+        return static_cast<std::size_t>(key) < keyNames.size() && !isReservedControlKey(key);
     }
     if (gamepadIndex(device) < 0) return false;
     if (!std::holds_alternative<PadToken>(binding.token)) return false;

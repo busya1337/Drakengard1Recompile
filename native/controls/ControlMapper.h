@@ -11,6 +11,7 @@ struct RawInputState {
     std::array<bool, static_cast<std::size_t>(ControlKey::Count)> keyTapped{};
     bool gamepadConnected{false};
     std::array<bool, 16> padButtons{};
+    std::array<bool, 16> padTapped{};
     std::array<float, 4> padAxes{};
 };
 

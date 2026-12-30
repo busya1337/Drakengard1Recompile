@@ -26,6 +26,13 @@
 namespace drakengard {
 namespace config { bool readActiveLiveScale(int* scale); }
 
+struct GsPresentationSource {
+    bool liveDrawn{}, hostTextureValid{};
+    float width{}, height{};
+    uint64_t liveTick{}, hostUploadRequest{}, hostUploadSource{};
+    bool hostUploadValid{}, hostUploadProgressive{};
+};
+
 // Replay scaling is limited to the explicit CPU reference mode
 // because the primary compute backend already rasterizes the guest draws.
 class GsLivePresenter {
@@ -305,26 +312,30 @@ public:
         hostUploadSource = hostUploadProgressive ? gsFieldSourceFrame : gsLatchedHostTick;
     }
 
-    // Called after EndDrawing on the window thread while the window is alive.
-    void windowPresented(bool liveDrawn, bool hostTextureValid, float width, float height) {
+    GsPresentationSource presentationSource(bool liveDrawn, bool hostTextureValid, float width, float height) const {
+        return {liveDrawn,hostTextureValid,width,height,tick,hostUploadRequest,hostUploadSource,
+                hostUploadValid,hostUploadProgressive};
+    }
+
+    void windowPresented(const GsPresentationSource& source, uint64_t presentedAtNs, const PerfFrameTiming& timing) {
         std::optional<GsPresentRate::Observation> presented;
-        if (width > 0 && height > 0) {
-            if (liveDrawn) presented = GsPresentRate::Observation{GsPresentRate::Mode::Live, tick, tick};
-            else if (hostUploadValid && hostTextureValid) {
-                const auto mode = hostUploadProgressive ? GsPresentRate::Mode::HostProgressive : GsPresentRate::Mode::HostTick;
-                presented = GsPresentRate::Observation{mode, hostUploadRequest, hostUploadSource};
+        if (source.width > 0 && source.height > 0) {
+            if (source.liveDrawn) presented = GsPresentRate::Observation{GsPresentRate::Mode::Live, source.liveTick, source.liveTick};
+            else if (source.hostUploadValid && source.hostTextureValid) {
+                const auto mode = source.hostUploadProgressive ? GsPresentRate::Mode::HostProgressive : GsPresentRate::Mode::HostTick;
+                presented = GsPresentRate::Observation{mode, source.hostUploadRequest, source.hostUploadSource};
             }
         }
         std::optional<uint64_t> tickToCount;
         if (presented) tickToCount = presented->source;
-        perfOverlayObservePresented(tickToCount);
-        const auto report = presentRate.observe(GsPresentRate::Clock::now(), presented);
+        perfOverlayObservePresented(tickToCount,presentedAtNs,timing);
+        const auto report = presentRate.observe(GsPresentRate::Clock::time_point(std::chrono::nanoseconds(presentedAtNs)), presented);
         if (!report) return;
         const auto fps = std::to_string(static_cast<unsigned>(report->sourceFps + 0.5));
         liveFpsValue().store(static_cast<int>(report->sourceFps + 0.5), std::memory_order_relaxed);
         displayedFps = "FPS: " + fps + "  p95: " +
             (report->frameMsP95 ? std::to_string(static_cast<unsigned>(*report->frameMsP95 + 0.5)) + "ms" : "--");
-        SetWindowTitle(("Drakengard PAL RU | " + fps + " FPS").c_str());
+        if (IsWindowReady()) SetWindowTitle(("Drakengard PAL RU | " + fps + " FPS").c_str());
         char p50[32], p95[32], max[32];
         const auto formatMs = [](char* buffer, std::size_t size, std::optional<double> value) {
             if (value) std::snprintf(buffer, size, "%g", *value);
@@ -435,7 +446,7 @@ public:
         totalCaptureMs = 0;
         displayedFps = "FPS: --";
         presentRate = {};
-        SetWindowTitle("Drakengard PAL RU | experimental");
+        if (IsWindowReady()) SetWindowTitle("Drakengard PAL RU | experimental");
         lastPresentedTick = 0;
         lastError.clear();
         tick = 0;

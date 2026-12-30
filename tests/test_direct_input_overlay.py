@@ -66,6 +66,19 @@ class DirectInputOverlayTests(unittest.TestCase):
         self.assertIn("mouseYaw = mousePitch = 0", direct)
         self.assertIn("groundCameraControlActive.store(false", direct)
 
+    def test_mouse_reset_request_is_consumed_on_game_thread_hooks(self):
+        source = (ROOT / "native/runner/direct_input.cpp").read_text()
+        self.assertIn("void directInputRequestMouseLookReset()", source)
+        self.assertIn("mouseLookResetRequested.exchange(false", source)
+        self.assertLess(source.index("consumeMouseLookReset();", source.index("void directInputMouseTick")),
+                        source.index("gameInputTakeMouse(tickDx, tickDy)"))
+        self.assertLess(source.index("consumeMouseLookReset();", source.index("void directInputApplyMouseLook")),
+                        source.index("if (tickPending)", source.index("void directInputApplyMouseLook")))
+        for field in ("tickDx = tickDy = 0", "tickPending = false", "mouseYaw = mousePitch = 0",
+                      "mouseCamera = 0", "mouseTick = lastDecayTick = 0",
+                      "lastGroundCameraApplyNs.store(0", "groundCameraControlActive.store(false"):
+            self.assertIn(field, source)
+
     def test_mouse_settings_are_configured_not_environment_driven(self):
         source = (ROOT / "native/runner/direct_input.cpp").read_text()
         header = (ROOT / "native/runner/direct_input.h").read_text()

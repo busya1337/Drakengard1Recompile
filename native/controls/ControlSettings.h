@@ -19,6 +19,11 @@ enum class ControlKey {
     LeftShift, RightShift, LeftCtrl, RightCtrl, LeftAlt, RightAlt, Count
 };
 
+inline bool isReservedControlKey(ControlKey key) {
+    return key == ControlKey::F8 || key == ControlKey::F9 ||
+           key == ControlKey::F10 || key == ControlKey::F11;
+}
+
 enum class PadToken {
     None, SOUTH, EAST, NORTH, WEST, L1, R1, L2, R2, L3, R3, START, SELECT,
     DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT, LX_NEG, LX_POS, LY_NEG, LY_POS,

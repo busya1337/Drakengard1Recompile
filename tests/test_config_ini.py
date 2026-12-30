@@ -143,6 +143,10 @@ class IniDuplicateSectionTests(unittest.TestCase):
                 candidate.validate()
 
     def test_profile_bindings_must_match_selected_device_type(self):
+        legacy_reserved = TEMPLATE.replace(
+            "[Input.profile.default_keyboard]\ndevice=keyboard\n",
+            "[Input.profile.default_keyboard]\ndevice=keyboard\nselect=F11\n")
+        Ini(legacy_reserved).validate()
         keyboard = TEMPLATE.replace(
             "[Input.profile.default_keyboard]\ndevice=keyboard\n",
             "[Input.profile.default_keyboard]\ndevice=keyboard\nselect=Backspace\nlx.negative=A\n")

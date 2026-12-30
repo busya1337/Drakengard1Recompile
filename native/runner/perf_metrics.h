@@ -7,6 +7,9 @@
 #include <vector>
 
 namespace drakengard {
+struct PerfFrameTiming {
+    uint64_t frameStart{}, uploadEnd{}, drawStart{}, drawEnd{}, presentStart{};
+};
 struct PerfOverlayInstrumentation {
     static constexpr std::size_t CpuCount = 17, LatchCount = 13;
     std::array<double, CpuCount> cpuSelfMs{}, cpuInclMs{};
@@ -42,7 +45,9 @@ public:
     void beginDraw(uint64_t n){if(level_) drawStart=n;}
     void endDraw(uint64_t n){if(level_) drawEnd=n;}
     void beginPresent(uint64_t n){if(level_) presentStart=n;}
-    bool observePresented(uint64_t now,std::optional<uint64_t> tick,const PerfOverlayInstrumentation& sample={}) {
+    PerfFrameTiming timing() const { return {frameStart,uploadEnd,drawStart,drawEnd,presentStart}; }
+    bool observePresented(uint64_t now,std::optional<uint64_t> tick,const PerfOverlayInstrumentation& sample={},
+                          std::optional<PerfFrameTiming> frameTiming=std::nullopt) {
         if(!level_) return false;
         if(tick&&*tick&&(!lastTick||*tick>*lastTick)){++gsInWindow;lastTick=tick;}
         if(!hasPresented){hasPresented=true;lastPresented=windowStart=now;return false;}
@@ -50,7 +55,8 @@ public:
         const double interval=ns/1e6;
         lastPresented=now; graph[graphCount%GraphCapacity]=interval; ++graphCount; ++uiInWindow;
         sumFrame+=interval;maxFrame=std::max(maxFrame,interval);
-        const double up=span(frameStart,uploadEnd),draw=span(drawStart,drawEnd),present=span(presentStart,now);
+        const auto t=frameTiming.value_or(timing());
+        const double up=span(t.frameStart,t.uploadEnd),draw=span(t.drawStart,t.drawEnd),present=span(t.presentStart,now);
         sumUpload+=up;sumDraw+=draw;sumPresent+=present;sumOther+=std::max(0.0,interval-up-draw-present);
         if(now<windowStart||now-windowStart<refreshNs)return false;
         const double sec=(now-windowStart)/1e9;

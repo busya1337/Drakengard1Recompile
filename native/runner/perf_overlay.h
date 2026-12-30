@@ -6,6 +6,7 @@
 #include "native_phase_time.h"
 #include "gs_gpu_context.h"
 #include "perf_bars.h"
+#include "gs_present_rate.h"
 
 #include <raylib.h>
 #include <chrono>
@@ -26,6 +27,15 @@ inline void perfOverlayEndUpload(){if(perfOverlayLevel.load(std::memory_order_re
 inline void perfOverlayBeginDraw(){if(perfOverlayLevel.load(std::memory_order_relaxed)!=PerfOverlayLevel::Off)perfMetrics.beginDraw(perfNow());}
 inline void perfOverlayEndDraw(){if(perfOverlayLevel.load(std::memory_order_relaxed)!=PerfOverlayLevel::Off)perfMetrics.endDraw(perfNow());}
 inline void perfOverlayBeginPresent(){if(perfOverlayLevel.load(std::memory_order_relaxed)!=PerfOverlayLevel::Off)perfMetrics.beginPresent(perfNow());}
+inline PerfFrameTiming perfOverlayTakeFrameTiming(){return perfMetrics.timing();}
+inline void perfOverlayToggleFromMain() {
+    const auto level=cyclePerfOverlayLevel();perfMetrics.setLevel(static_cast<int>(level));perfSeenLevel=level;
+    std::cerr<<"[perf-overlay] level="<<perfOverlayLevelName(level)<<'\n';
+}
+inline void perfOverlayHandleInput() {
+    if(!liveFpsOverlayHidden().load(std::memory_order_relaxed) && IsKeyPressed(KEY_F9)&&
+       !hostControlKeyBound(hostControlKeyFromRaylibKey(KEY_F9))) perfOverlayToggleFromMain();
+}
 
 inline PerfOverlayInstrumentation perfOverlaySample() {
     PerfOverlayInstrumentation out;
@@ -37,18 +47,17 @@ inline PerfOverlayInstrumentation perfOverlaySample() {
         gpu.uploadBytes,gpu.readbackBytes,gpu.uploadCalls,gpu.readbackCalls,gpu.submitCpuNs,gpu.queryDrops};
     out.gpuAvailable=useGpuRaster();return out;
 }
-inline void perfOverlayObservePresented(std::optional<uint64_t> tick) {
+inline void perfOverlayObservePresented(std::optional<uint64_t> tick, uint64_t nowNs=perfNow(),
+                                        std::optional<PerfFrameTiming> timing=std::nullopt) {
     const auto level=perfOverlayLevel.load(std::memory_order_relaxed);if(level==PerfOverlayLevel::Off)return;
     if(level!=perfSeenLevel){perfMetrics.setLevel(static_cast<int>(level));perfSeenLevel=level;}
-    perfMetrics.observePresented(perfNow(),tick,level==PerfOverlayLevel::Profiler?perfOverlaySample():PerfOverlayInstrumentation{});
+    perfMetrics.observePresented(nowNs,tick,level==PerfOverlayLevel::Profiler?perfOverlaySample():PerfOverlayInstrumentation{},timing);
 }
 inline void perfText(const char* fmt,double a,double b=0,double c=0,double d=0){
     char text[256];std::snprintf(text,sizeof(text),fmt,a,b,c,d);DrawText(text,0,0,14,WHITE);
 }
 inline void perfOverlayDraw() {
     auto level=perfOverlayLevel.load(std::memory_order_relaxed);
-    if(IsKeyPressed(KEY_F9)&&!hostControlKeyBound(hostControlKeyFromRaylibKey(KEY_F9))){level=cyclePerfOverlayLevel();perfMetrics.setLevel(static_cast<int>(level));perfSeenLevel=level;
-        std::cerr<<"[perf-overlay] level="<<perfOverlayLevelName(level)<<'\n';}
     if(level==PerfOverlayLevel::Off)return;
     const auto&s=perfMetrics.snapshot();
     const int screenWidth=std::max(1,GetScreenWidth()),screenHeight=std::max(1,GetScreenHeight());
@@ -89,7 +98,7 @@ inline void perfOverlayDraw() {
         const double limits[]={scales.fps,scales.fps,scales.frameMilliseconds,scales.frameMilliseconds};
         summary(w>=760?"PROFILER [F9] GS FPS":"PROF [F9] GS FPS",vals[0],decs[0],kinds[0],limits[0],x+10,y+5,cw-4);
         for(int i=1;i<4;++i)summary(labels[i],vals[i],decs[i],kinds[i],limits[i],x+10+i*cw,y+5,cw-4);
-        const char* labels2[]={"upload ms","draw ms","EndDrawing ms","other ms"};
+    const char* labels2[]={"upload ms","draw ms","present ms","other ms"};
         const double vals2[]={s.uploadMs,s.drawMs,s.presentMs,s.otherMs};
         const PerfBarKind kinds2[]={PerfBarKind::Upload,PerfBarKind::UiDraw,PerfBarKind::Present,PerfBarKind::Other};
         for(int i=0;i<4;++i)summary(labels2[i],vals2[i],2,kinds2[i],scales.framePhaseMilliseconds,x+10+i*cw,y+25,cw-4);
@@ -98,7 +107,7 @@ inline void perfOverlayDraw() {
             s.gsFps,s.uiFps,s.frameAvgMs,s.frameMaxMs);
         if(!s.warmed)std::snprintf(line,sizeof(line),"DETAIL [F9]  GS --  UI --  frame --");
         DrawText(line,x+10,y+8,16,WHITE);
-        std::snprintf(line,sizeof(line),"upload %.2f  draw %.2f  EndDrawing %.2f  other %.2f ms",s.uploadMs,s.drawMs,s.presentMs,s.otherMs);
+        std::snprintf(line,sizeof(line),"upload %.2f  draw %.2f  present %.2f  other %.2f ms",s.uploadMs,s.drawMs,s.presentMs,s.otherMs);
         DrawText(line,x+10,y+29,14,WHITE);
     }
     if(level==PerfOverlayLevel::Detailed){

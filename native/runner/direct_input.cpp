@@ -31,6 +31,19 @@ DirectInputSettings settings;
 std::mutex settingsMutex;
 std::atomic<int64_t> lastGroundCameraApplyNs{};
 std::atomic<bool> groundCameraControlActive{};
+std::atomic<bool> mouseLookResetRequested{};
+
+void consumeMouseLookReset() {
+    if (!mouseLookResetRequested.exchange(false, std::memory_order_acq_rel)) return;
+    gameInputResetMouse();
+    tickDx = tickDy = 0;
+    tickPending = false;
+    mouseYaw = mousePitch = 0;
+    mouseCamera = 0;
+    mouseTick = lastDecayTick = 0;
+    lastGroundCameraApplyNs.store(0, std::memory_order_relaxed);
+    groundCameraControlActive.store(false, std::memory_order_relaxed);
+}
 
 float decayMouseOffset(float value, float rate, uint64_t ticks) {
     return value * std::pow(1.0f - rate, static_cast<float>(ticks));
@@ -72,14 +85,12 @@ void directInputResetMouseAccumulation() {
 }
 
 void directInputResetMouseLook() {
+    directInputRequestMouseLookReset();
+}
+
+void directInputRequestMouseLookReset() {
     gameInputResetMouse();
-    tickDx = tickDy = 0;
-    tickPending = false;
-    mouseYaw = mousePitch = 0;
-    mouseCamera = 0;
-    mouseTick = lastDecayTick = 0;
-    lastGroundCameraApplyNs.store(0, std::memory_order_relaxed);
-    groundCameraControlActive.store(false, std::memory_order_relaxed);
+    mouseLookResetRequested.store(true, std::memory_order_release);
 }
 
 bool directInputCameraControlActive() {
@@ -90,6 +101,7 @@ bool directInputCameraControlActive() {
 }
 
 void directInputMouseTick(uint8_t* rdram, R5900Context* ctx) {
+    consumeMouseLookReset();
     if (!enabled() || !rdram || !ctx) return;
     gameInputTakeMouse(tickDx, tickDy);
     tickPending = true;
@@ -97,6 +109,7 @@ void directInputMouseTick(uint8_t* rdram, R5900Context* ctx) {
 }
 
 void directInputApplyMouseLook(uint8_t* rdram, R5900Context* ctx) {
+    consumeMouseLookReset();
     if (!enabled() || !rdram || !ctx) return;
     DirectInputSettings current;
     { std::lock_guard lock(settingsMutex); current = settings; }

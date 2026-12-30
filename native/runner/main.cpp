@@ -387,7 +387,7 @@ int main(int argc, char** argv) {
                                           cfg.mouse.invertY, cfg.mouse.centerRate});
         refreshActionBindings(actionBindings, configDir, cfg.controls.active, cfg.controls.activeProfile().device);
         if (previousDevice != cfg.controls.activeProfile().device)
-            drakengard::directInputResetMouseLook();
+            drakengard::testMenuQueueUiAction(drakengard::HostUiAction::ResetDirectInputMouseLook);
         applyHostPadControls(effectiveControls(cfg, actionBindings));
     });
     drakengard::configureDirectInput({config.mouse.sensitivity, config.mouse.invertX,
@@ -417,6 +417,9 @@ int main(int argc, char** argv) {
             if (error) error->clear();
             return true;
         });
+    struct TestMenuShutdownGuard {
+        ~TestMenuShutdownGuard() { drakengard::testMenuShutdown(); }
+    } testMenuShutdownGuard;
     setDefaultEnvironment(iniMode);
     if (!nativeSaveDir)
         nativeSaveDir = iniMode ? (base / "saves") : (std::filesystem::current_path() / "saves");
@@ -465,8 +468,6 @@ int main(int argc, char** argv) {
             [](PS2Runtime& rt, void* data) {
                 auto& state = *static_cast<Diagnostics*>(data);
                 drakengard::testMenuDrawOverlay();
-                pollVirtualPadInput();
-                pollDirectMouseCapture();
                 state.capture.observe(rt.gs());
                 drakengard::pollGsProductionMetrics();
                 auto& ticks = state.frames;
@@ -484,7 +485,9 @@ int main(int argc, char** argv) {
                               << " wait=" << static_cast<int>(thread.waitReason);
                 }
                 std::cerr << std::endl;
-            }, nullptr, &diagnostics);
+            },
+            [](PS2Runtime&, void*) { stopHostInputThread(); },
+            &diagnostics);
         runtime->setMissingFunctionPolicy(PS2Runtime::MissingFunctionPolicy::Stop);
         const bool controlled = configureHostPadWindow();
         const char* audioProbeSetting=std::getenv("DRAKENGARD_AUDIO_PROBE");
@@ -527,23 +530,30 @@ int main(int argc, char** argv) {
         loadedPaths.mcRoot = nativeSaves->stagingRoot();
         PS2Runtime::setIoPaths(loadedPaths);
         drakengard::trace::checkpoint(2);
+        startHostInputThread();
         try { runtime->run(); }
         catch (...) {
+            stopHostInputThread();
             releaseDirectMouseCapture();
+            drakengard::testMenuShutdown();
             drakengard::trace::checkpoint(6);
             drakengard::dumpEeWatchedWrites();
             try { diagnostics.capture.saveFinal(runtime->gs()); }
             catch (const std::exception& error) { std::cerr << "Final frame diagnostic failed: " << error.what() << '\n'; }
             throw;
         }
+        stopHostInputThread();
         releaseDirectMouseCapture();
+        drakengard::testMenuShutdown();
         drakengard::trace::checkpoint(7);
         drakengard::dumpEeWatchedWrites();
         diagnostics.capture.saveFinal(runtime->gs());
         std::cerr << "Diagnostic run ended; this is not a playable-port acceptance result\n";
         return 5;
     } catch (const std::exception& error) {
+        stopHostInputThread();
         releaseDirectMouseCapture();
+        drakengard::testMenuShutdown();
         std::cerr << "Native blocker: " << error.what() << '\n';
         return 6;
     }
