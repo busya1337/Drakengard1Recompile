@@ -5,6 +5,7 @@
 #include "vu_exec_plan.h"
 #include "vu_upper_operands.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdlib>
@@ -360,6 +361,141 @@ void checkFmacFlagDeadlines(VU1Interpreter::Unit unit)
     }
 }
 
+FmacScheduleResult runIndependentFmacs(VU1Interpreter::Unit unit, bool optimized,
+                                       unsigned budget, bool split, uint32_t* firstBlockLength = nullptr)
+{
+    PS2Memory memory;
+    GS gs;
+    const bool vu1 = unit == VU1Interpreter::Unit::VU1;
+    const unsigned dataSize = vu1 ? 16384 : 4096;
+    auto* code = vu1 ? memory.getVU1Code() : memory.getVU0Code();
+    auto* data = vu1 ? memory.getVU1Data() : memory.getVU0Data();
+    Program program = makeProgram(0);
+    const auto fmac = [](unsigned fd) {
+        return (0xfu << 21) | (3u << 16) | (2u << 11) | (fd << 6) | 0x2au;
+    };
+    for (unsigned pair = 0; pair < 2; ++pair)
+        program[pair * 2 + 1] = fmac(4u + (pair % 12u));
+    constexpr uint32_t clip = (3u << 16) | (2u << 11) | 0x3fu | (0x1fu << 4);
+    for (unsigned pair = 4; pair < pairCount; ++pair)
+        program[pair * 2 + 1] = clip;
+    std::memcpy(code, program.data(), sizeof(program));
+
+    auto storage = std::make_unique<VU1Interpreter>(unit);
+    auto& vu = *storage;
+    const std::array<float, 4> lhs{-2, 0, 3, 0.5f}, ones{1, 1, 1, 1};
+    std::memcpy(vu.state().vf[2], lhs.data(), sizeof(lhs));
+    std::memcpy(vu.state().vf[3], ones.data(), sizeof(ones));
+    drakengard::vuFastBlockTest::enabled = optimized;
+    vu.execute(code, sizeof(program), data, dataSize, gs, &memory, 0, 7, 9, budget);
+    if (firstBlockLength)
+        *firstBlockLength = drakengard::vuFastBlockTest::longest;
+    constexpr unsigned targetCycles = pairCount + 8;
+    for (unsigned resume = 0; resume < 64 && vu.state().cycles < targetCycles; ++resume)
+    {
+        const unsigned remaining = targetCycles - static_cast<unsigned>(vu.state().cycles);
+        vu.resume(code, sizeof(program), data, dataSize, gs, &memory, 7, 9,
+                  split ? std::min(budget, remaining) : remaining);
+    }
+    drakengard::vuFastBlockTest::enabled = true;
+    require(vu.state().cycles >= targetCycles, "Independent FMAC sequence did not reach comparison point");
+    FmacScheduleResult result{};
+    result.state = vu.state();
+    result.dataSize = dataSize;
+    std::memcpy(result.data.data(), data, dataSize);
+    return result;
+}
+
+void checkIndependentFmacFastBlocks(VU1Interpreter::Unit unit)
+{
+    const auto same = [](const FmacScheduleResult& a, const FmacScheduleResult& b) {
+        return sameState(a.state, b.state) && a.dataSize == b.dataSize &&
+               std::memcmp(a.data.data(), b.data.data(), a.dataSize) == 0;
+    };
+    for (unsigned budget : {2u, 3u, 4u, 8u, 16u, 64u}) {
+        const auto entries = drakengard::vuFastBlockTest::entries;
+        drakengard::vuFastBlockTest::longest = 0;
+        uint32_t firstBlockLength = 0;
+        const auto fastWhole = runIndependentFmacs(unit, true, budget, false, &firstBlockLength);
+        require(drakengard::vuFastBlockTest::entries > entries,
+                "Independent FMAC sequence did not enter FastBlock");
+        require(firstBlockLength == std::min(budget, 3u),
+                "FMAC FastBlock crossed the flag-ready boundary");
+        const auto referenceWhole = runIndependentFmacs(unit, false, budget, false);
+        require(same(fastWhole, referenceWhole), "Independent FMAC state differs from reference");
+        const auto fastSplit = runIndependentFmacs(unit, true, budget, true);
+        const auto referenceSplit = runIndependentFmacs(unit, false, budget, true);
+        require(same(fastWhole, fastSplit) && same(referenceWhole, referenceSplit) &&
+                same(fastSplit, referenceSplit), "Independent FMAC split/resume differs from reference");
+    }
+}
+
+FmacScheduleResult runFmacFlagReadBoundary(VU1Interpreter::Unit unit, bool optimized,
+                                           unsigned budget, bool split)
+{
+    PS2Memory memory;
+    GS gs;
+    const bool vu1 = unit == VU1Interpreter::Unit::VU1;
+    const unsigned dataSize = vu1 ? 16384 : 4096;
+    auto* code = vu1 ? memory.getVU1Code() : memory.getVU0Code();
+    auto* data = vu1 ? memory.getVU1Data() : memory.getVU0Data();
+    Program program = makeProgram(0);
+    const auto fmac = [](unsigned fd) {
+        return (0xfu << 21) | (3u << 16) | (2u << 11) | (fd << 6) | 0x2au;
+    };
+    const auto fseq = [](unsigned it, uint32_t immediate) {
+        return (0x14u << 25) | (it << 16) | (immediate & 0x7FFu);
+    };
+    program[1] = fmac(4);
+    program[3 * 2] = fseq(1, 0x001u);
+    program[4 * 2] = fseq(2, 0x3fDu);
+    program[5 * 2] = fseq(3, 0x000u);
+    std::memcpy(code, program.data(), sizeof(program));
+
+    auto storage = std::make_unique<VU1Interpreter>(unit);
+    auto& vu = *storage;
+    const std::array<float, 4> lhs{-2, 0, 3, 0.5f}, ones{1, 1, 1, 1};
+    std::memcpy(vu.state().vf[2], lhs.data(), sizeof(lhs));
+    std::memcpy(vu.state().vf[3], ones.data(), sizeof(ones));
+    vu.state().status = 0x20u;
+    drakengard::vuFastBlockTest::enabled = optimized;
+    vu.execute(code, sizeof(program), data, dataSize, gs, &memory, 0, 7, 9, budget);
+    constexpr unsigned targetCycles = pairCount + 8;
+    for (unsigned resume = 0; resume < 64 && vu.state().cycles < targetCycles; ++resume)
+    {
+        const unsigned remaining = targetCycles - static_cast<unsigned>(vu.state().cycles);
+        vu.resume(code, sizeof(program), data, dataSize, gs, &memory, 7, 9,
+                  split ? std::min(budget, remaining) : remaining);
+    }
+    drakengard::vuFastBlockTest::enabled = true;
+    require(vu.state().cycles >= targetCycles, "FMAC flag-read sequence did not reach comparison point");
+    FmacScheduleResult result{};
+    result.state = vu.state();
+    result.dataSize = dataSize;
+    std::memcpy(result.data.data(), data, dataSize);
+    return result;
+}
+
+void checkFmacFlagReadBoundary(VU1Interpreter::Unit unit)
+{
+    const auto same = [](const FmacScheduleResult& a, const FmacScheduleResult& b) {
+        return sameState(a.state, b.state) && a.dataSize == b.dataSize &&
+               std::memcmp(a.data.data(), b.data.data(), a.dataSize) == 0;
+    };
+    for (unsigned budget : {1u, 2u, 3u, 4u, 5u, 8u, 16u}) {
+        const auto entries = drakengard::vuFastBlockTest::entries;
+        const auto fastWhole = runFmacFlagReadBoundary(unit, true, budget, false);
+        require(drakengard::vuFastBlockTest::entries > entries,
+                "FMAC flag-read sequence did not enter FastBlock");
+        const auto referenceWhole = runFmacFlagReadBoundary(unit, false, budget, false);
+        require(same(fastWhole, referenceWhole), "FMAC flag-read state differs from reference");
+        const auto fastSplit = runFmacFlagReadBoundary(unit, true, budget, true);
+        const auto referenceSplit = runFmacFlagReadBoundary(unit, false, budget, true);
+        require(same(fastWhole, fastSplit) && same(referenceWhole, referenceSplit) &&
+                same(fastSplit, referenceSplit), "FMAC flag-read split/resume differs from reference");
+    }
+}
+
 using WordLanes = std::array<uint32_t, 4>;
 
 int64_t rawMinMaxKey(uint32_t bits) noexcept
@@ -515,6 +651,8 @@ int main()
     checkRawUpperHelpers();
     for (auto unit : {VU1Interpreter::Unit::VU0, VU1Interpreter::Unit::VU1}) {
         checkFmacFlagDeadlines(unit);
+        checkIndependentFmacFastBlocks(unit);
+        checkFmacFlagReadBoundary(unit);
         checkRawUpperOps(unit);
         checkCodeInvalidation(unit);
         for (unsigned budget = 2; budget <= 8; ++budget)

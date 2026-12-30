@@ -21,6 +21,17 @@ inline bool vuFastBlockEnabled() noexcept {
     return enabled;
 #endif
 }
+inline bool vuFastBlockFmacEnabled() noexcept {
+#ifdef DRAKENGARD_VU_FAST_BLOCK_TEST
+    return true;
+#else
+    static const bool enabled = [] {
+        const char* value = std::getenv("DRAKENGARD_VU_FAST_BLOCK_FMAC");
+        return !value || std::strcmp(value, "0") != 0;
+    }();
+    return enabled;
+#endif
+}
 struct VuDecodeStats {
     // changed counts differences in comparable cached pairs. cold counts
     // pairs without a comparable cache. Time includes the comparisons and
