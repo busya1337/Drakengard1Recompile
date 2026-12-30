@@ -18,6 +18,8 @@ struct HostPlatformSample {
     float mouseCenterX{}, mouseCenterY{};
     bool mouseRelativeValid{};
     float mouseRelDx{}, mouseRelDy{};
+    bool mouseLeft{};
+    float mouseWheel{};
 };
 
 struct HostMouseDelta {

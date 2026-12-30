@@ -15,7 +15,7 @@ class PerfOverlayWiringTests(unittest.TestCase):
                      "perfOverlayEndDraw", "perfOverlayBeginPresent"):
             self.assertIn(hook, dispatch)
         self.assertIn("perfOverlayObservePresented(tickToCount,presentedAtNs,timing)", presenter)
-        self.assertIn("perfOverlayHandleInput()", overlay)
+        self.assertIn("perfOverlayToggleFromMain()", overlay)
         self.assertIn("perfOverlayTakeFrameTiming()", overlay)
         self.assertIn("liveFpsOverlayHidden().load(std::memory_order_relaxed)", presenter)
         self.assertIn("perfOverlayDraw();", presenter)

@@ -7,6 +7,9 @@
 #include "gs_present_rate.h"
 #include "ControlMapper.h"
 #include "IniFile.h"
+#include "gs_field_diagnostic.h"
+#include "direct_input.h"
+#include "perf_overlay.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -16,6 +19,7 @@
 #include <limits>
 #include <mutex>
 #include <atomic>
+#include <deque>
 #include <sstream>
 #include <fstream>
 #include <system_error>
@@ -32,6 +36,12 @@ struct Snapshot {
     bool paused{};
 };
 std::mutex mutex;
+std::recursive_mutex uiMutex;
+TestMenuNativeInput nativeInput{};
+bool nativeInputActive{};
+std::atomic<float> pointerX{}, pointerY{};
+std::mutex uiActionMutex;
+std::deque<HostUiAction> queuedUiActions;
 Snapshot latest;
 std::atomic<bool> enabled{};
 config::ConfigManager* configManager{};
@@ -85,13 +95,15 @@ std::string hex(const uint8_t* data, size_t size) {
     return s.str();
 }
 bool button(Rectangle r, const char* label) {
-    const bool hover = CheckCollisionPointRec(GetMousePosition(), r);
+    const Vector2 pointer = inputPass && nativeInputActive ? Vector2{nativeInput.mouseX,nativeInput.mouseY} :
+        drawPass ? Vector2{pointerX.load(std::memory_order_relaxed),pointerY.load(std::memory_order_relaxed)} : GetMousePosition();
+    const bool hover = CheckCollisionPointRec(pointer, r);
     if (drawPass) {
         DrawRectangleRec(r, hover ? DARKBLUE : BLUE);
         DrawRectangleLinesEx(r, 1, SKYBLUE);
         DrawText(label, static_cast<int>(r.x) + 6, static_cast<int>(r.y) + 5, 14, RAYWHITE);
     }
-    return inputPass && hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    return inputPass && hover && (nativeInputActive ? nativeInput.mouseLeftTapped : IsMouseButtonPressed(MOUSE_BUTTON_LEFT));
 }
 std::filesystem::path bindingsPath(const std::string& profile) {
     return actionBindingsPath(bindingsDir, profile);
@@ -197,6 +209,7 @@ bool testMenuEnabled() {
 }
 
 bool testMenuBindingCaptureActive() {
+    std::lock_guard lock(uiMutex);
     const bool completed = bindingCaptureCompleted;
     bindingCaptureCompleted = false;
     return testMenuEnabled() && (captureType >= 0 || completed);
@@ -239,31 +252,72 @@ bool testMenuGameTick(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
 
 void testMenuLayout();
 
-void testMenuUpdateInput() {
+void testMenuQueueUiAction(HostUiAction action) {
+    std::lock_guard lock(uiActionMutex);
+    queuedUiActions.push_back(action);
+}
+
+void testMenuApplyMainUiActions() {
     if (!IsWindowReady()) return;
+    std::deque<HostUiAction> actions;
+    {
+        std::lock_guard lock(uiActionMutex);
+        actions.swap(queuedUiActions);
+    }
+    for (const auto action : actions) switch (action) {
+    case HostUiAction::EnableCursor: EnableCursor(); SetExitKey(KEY_NULL); break;
+    case HostUiAction::RestoreExitKey: restoreHostPadExitKey(); break;
+    case HostUiAction::ToggleBorderless:
+        if (!IsWindowState(FLAG_WINDOW_HIDDEN)) ToggleBorderlessWindowed();
+        break;
+    case HostUiAction::ArmFieldCapture:
+        if (gsFieldHotkeyEnabled()) armGsFieldCapture();
+        break;
+    case HostUiAction::TogglePerfOverlay: perfOverlayToggleFromMain(); break;
+    case HostUiAction::ResetDirectInputMouseLook: directInputResetMouseLook(); break;
+    }
+}
+
+void testMenuApplyNativeInput(const TestMenuNativeInput& frame) {
+    static bool nativeMenuUiOpen{};
+    std::lock_guard lock(uiMutex);
+    nativeInput=frame; nativeInputActive=true;
+    pointerX.store(frame.mouseX,std::memory_order_relaxed); pointerY.store(frame.mouseY,std::memory_order_relaxed);
+    if (frame.focused && frame.keyTapped[static_cast<std::size_t>(ControlKey::F10)]) {
+        const bool open=!testMenuEnabled(); configureTestMenu(open);
+        captureType=captureIndex=-1; bindingCaptureCompleted=false;
+        if (!open) resume();
+    }
+    if (testMenuEnabled() && !nativeMenuUiOpen) {
+        testMenuQueueUiAction(HostUiAction::EnableCursor); nativeMenuUiOpen=true;
+    } else if (!testMenuEnabled() && nativeMenuUiOpen) {
+        testMenuQueueUiAction(HostUiAction::RestoreExitKey); nativeMenuUiOpen=false;
+    }
+    if (!testMenuEnabled()) return;
+    inputPass=true; drawPass=false; testMenuLayout(); inputPass=false;
+}
+
+void testMenuUpdateInput() {
+    std::lock_guard lock(uiMutex);
+    if (!IsWindowReady()) return;
+    nativeInputActive=false;
+    pointerX.store(GetMousePosition().x,std::memory_order_relaxed);
+    pointerY.store(GetMousePosition().y,std::memory_order_relaxed);
     if (IsKeyPressed(KEY_F10)) {
-        const bool open = !testMenuEnabled();
-        configureTestMenu(open);
-        captureType = captureIndex = -1;
-        bindingCaptureCompleted = false;
-        if (open) EnableCursor();
-        else { resume(); restoreHostPadExitKey(); }
+        const bool open = !testMenuEnabled(); configureTestMenu(open);
+        captureType = captureIndex = -1; bindingCaptureCompleted = false;
+        if (open) EnableCursor(); else { resume(); restoreHostPadExitKey(); }
     }
     if (!testMenuEnabled()) return;
     static bool exitKeyDisabled;
     if (!exitKeyDisabled) { SetExitKey(KEY_NULL); exitKeyDisabled = true; }
-    inputPass = true;
-    drawPass = false;
-    testMenuLayout();
-    inputPass = false;
+    inputPass = true; drawPass = false; testMenuLayout(); inputPass = false;
 }
 
 void testMenuDrawOverlay() {
+    std::lock_guard lock(uiMutex);
     if (!IsWindowReady() || !testMenuEnabled()) return;
-    inputPass = false;
-    drawPass = true;
-    testMenuLayout();
-    drawPass = false;
+    inputPass = false; drawPass = true; testMenuLayout(); drawPass = false;
 }
 
 void testMenuLayout() {
@@ -409,7 +463,7 @@ void testMenuLayout() {
                     }
                     const std::string context = contexts[contextIndex];
                     text(118, 108, context);
-                    if (inputPass) bindingScroll -= static_cast<int>(GetMouseWheelMove());
+                    if (inputPass) bindingScroll -= static_cast<int>(nativeInputActive ? nativeInput.mouseWheel : GetMouseWheelMove());
                     std::vector<const ActionDescriptor*> actions;
                     for (const auto& action : actionCatalog()) if (action.context == context) actions.push_back(&action);
                     if (inputPass) bindingScroll = std::clamp(bindingScroll, 0, std::max(0, static_cast<int>(actions.size()) - 12));
@@ -453,12 +507,17 @@ void testMenuLayout() {
                         return action->context == context ? action : nullptr;
                     };
                     if (inputPass && captureType == 0 && captureIndex >= 0 && captureIndex < static_cast<int>(actions.size())) {
-                        for (int key = GetKeyPressed(); key; key = GetKeyPressed()) if (key != KEY_F10) {
+                        if (nativeInputActive) {
+                            for (std::size_t key=1; key<static_cast<std::size_t>(ControlKey::Count); ++key) if (nativeInput.keyTapped[key] && key!=static_cast<std::size_t>(ControlKey::F10)) {
+                                commit(captureAt(captureIndex), Binding{static_cast<ControlKey>(key)});
+                                bindingCaptureCompleted=true; captureType=captureIndex=-1; break;
+                            }
+                        } else for (int key = GetKeyPressed(); key; key = GetKeyPressed()) if (key != KEY_F10) {
                             const auto mapped = hostControlKeyFromRaylibKey(key);
                             if (mapped != ControlKey::None) { commit(captureAt(captureIndex), Binding{mapped}); bindingCaptureCompleted = true; captureType = captureIndex = -1; break; }
                         }
                     } else if (inputPass && captureType == 1 && captureIndex >= 0 && captureIndex < static_cast<int>(actions.size()) &&
-                               gamepad >= 0 && IsGamepadAvailable(gamepad)) {
+                               (nativeInputActive ? nativeInput.focused && nativeInput.gamepadConnected : gamepad >= 0 && IsGamepadAvailable(gamepad))) {
                         constexpr int buttons[]{GAMEPAD_BUTTON_RIGHT_FACE_DOWN,GAMEPAD_BUTTON_RIGHT_FACE_RIGHT,
                             GAMEPAD_BUTTON_RIGHT_FACE_UP,GAMEPAD_BUTTON_RIGHT_FACE_LEFT,GAMEPAD_BUTTON_LEFT_FACE_UP,
                             GAMEPAD_BUTTON_LEFT_FACE_DOWN,GAMEPAD_BUTTON_LEFT_FACE_LEFT,GAMEPAD_BUTTON_LEFT_FACE_RIGHT,
@@ -469,7 +528,7 @@ void testMenuLayout() {
                             PadToken::DPAD_UP,PadToken::DPAD_DOWN,PadToken::DPAD_LEFT,PadToken::DPAD_RIGHT,
                             PadToken::START,PadToken::SELECT,PadToken::L1,PadToken::R1,PadToken::L2,PadToken::R2,
                             PadToken::L3,PadToken::R3};
-                        for (int i = 0; i < 16; ++i) if (IsGamepadButtonPressed(gamepad, buttons[i])) {
+                        for (int i = 0; i < 16; ++i) if (nativeInputActive ? nativeInput.padTapped[i] : IsGamepadButtonPressed(gamepad, buttons[i])) {
                             commit(captureAt(captureIndex), Binding{tokens[i]});
                             bindingCaptureCompleted = true; captureType = captureIndex = -1; break;
                         }
@@ -559,11 +618,12 @@ void testMenuLayout() {
             }
         }
     } else {
-    if (inputPass && (IsKeyPressed(KEY_P) || IsKeyPressed(KEY_F1))) togglePause();
-    if (inputPass && IsKeyPressed(KEY_SPACE)) requestStep();
-    if (inputPass && IsKeyPressed(KEY_R)) resume();
-    if (inputPass && IsKeyPressed(KEY_PAGE_UP)) debugPage = (debugPage + 4) % 5;
-    if (inputPass && IsKeyPressed(KEY_PAGE_DOWN)) debugPage = (debugPage + 1) % 5;
+    const auto tapped=[&](ControlKey key,int fallback) { return nativeInputActive ? nativeInput.focused && nativeInput.keyTapped[static_cast<std::size_t>(key)] : IsKeyPressed(fallback); };
+    if (inputPass && (tapped(ControlKey::P,KEY_P) || tapped(ControlKey::F1,KEY_F1))) togglePause();
+    if (inputPass && tapped(ControlKey::Space,KEY_SPACE)) requestStep();
+    if (inputPass && tapped(ControlKey::R,KEY_R)) resume();
+    if (inputPass && tapped(ControlKey::PageUp,KEY_PAGE_UP)) debugPage = (debugPage + 4) % 5;
+    if (inputPass && tapped(ControlKey::PageDown,KEY_PAGE_DOWN)) debugPage = (debugPage + 1) % 5;
     if (button({620, 54, 78, 26}, s.paused ? "Resume" : "Pause")) togglePause();
     if (button({704, 54, 78, 26}, "Run")) resume();
     if (s.paused && button({620, 84, 162, 26}, "Step once")) requestStep();

@@ -387,7 +387,7 @@ int main(int argc, char** argv) {
                                           cfg.mouse.invertY, cfg.mouse.centerRate});
         refreshActionBindings(actionBindings, configDir, cfg.controls.active, cfg.controls.activeProfile().device);
         if (previousDevice != cfg.controls.activeProfile().device)
-            drakengard::directInputResetMouseLook();
+            drakengard::testMenuQueueUiAction(drakengard::HostUiAction::ResetDirectInputMouseLook);
         applyHostPadControls(effectiveControls(cfg, actionBindings));
     });
     drakengard::configureDirectInput({config.mouse.sensitivity, config.mouse.invertX,

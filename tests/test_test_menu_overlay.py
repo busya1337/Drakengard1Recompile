@@ -42,7 +42,10 @@ class TestMenuOverlayTests(unittest.TestCase):
         self.assertIn("captureSuppressed", host)
         self.assertIn("axisCaptureArmed", source)
         self.assertIn("SetExitKey(hostPadWindowHiddenRequested() || escapeBound() ? KEY_NULL : KEY_ESCAPE)", host)
-        self.assertEqual(source.count("EnableCursor()"), 1)
+        self.assertIn("testMenuQueueUiAction(HostUiAction::EnableCursor)", source)
+        self.assertIn("queuedUiActions.push_back(action)", source)
+        self.assertIn("actions.swap(queuedUiActions)", source)
+        self.assertIn("for (const auto action : actions) switch (action)", source)
         self.assertNotIn("DRAKENGARD_TEST_MENU", source)
         for label in ('"Profiles"', '"Actions"', '"Axes"', '"Mouse"'):
             self.assertIn(label, source)

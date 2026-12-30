@@ -28,13 +28,13 @@ inline void perfOverlayBeginDraw(){if(perfOverlayLevel.load(std::memory_order_re
 inline void perfOverlayEndDraw(){if(perfOverlayLevel.load(std::memory_order_relaxed)!=PerfOverlayLevel::Off)perfMetrics.endDraw(perfNow());}
 inline void perfOverlayBeginPresent(){if(perfOverlayLevel.load(std::memory_order_relaxed)!=PerfOverlayLevel::Off)perfMetrics.beginPresent(perfNow());}
 inline PerfFrameTiming perfOverlayTakeFrameTiming(){return perfMetrics.timing();}
+inline void perfOverlayToggleFromMain() {
+    const auto level=cyclePerfOverlayLevel();perfMetrics.setLevel(static_cast<int>(level));perfSeenLevel=level;
+    std::cerr<<"[perf-overlay] level="<<perfOverlayLevelName(level)<<'\n';
+}
 inline void perfOverlayHandleInput() {
-    auto level=perfOverlayLevel.load(std::memory_order_relaxed);
     if(!liveFpsOverlayHidden().load(std::memory_order_relaxed) && IsKeyPressed(KEY_F9)&&
-       !hostControlKeyBound(hostControlKeyFromRaylibKey(KEY_F9))) {
-        level=cyclePerfOverlayLevel();perfMetrics.setLevel(static_cast<int>(level));perfSeenLevel=level;
-        std::cerr<<"[perf-overlay] level="<<perfOverlayLevelName(level)<<'\n';
-    }
+       !hostControlKeyBound(hostControlKeyFromRaylibKey(KEY_F9))) perfOverlayToggleFromMain();
 }
 
 inline PerfOverlayInstrumentation perfOverlaySample() {

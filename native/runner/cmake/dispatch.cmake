@@ -161,11 +161,6 @@ set(runtime_loop [=[    using Clock = std::chrono::steady_clock;
                 requestStop();
                 break;
             }
-            if (drakengard::gsFieldHotkeyEnabled() && IsWindowFocused() && IsKeyPressed(KEY_F8))
-                drakengard::armGsFieldCapture();
-            if (!IsWindowState(FLAG_WINDOW_HIDDEN) && IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();
-            drakengard::testMenuUpdateInput();
-            drakengard::perfOverlayHandleInput();
             pollVirtualPadInput();
             pollDirectMouseCapture();
             int fbWidth = GetRenderWidth(), fbHeight = GetRenderHeight();

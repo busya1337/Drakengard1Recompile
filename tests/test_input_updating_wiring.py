@@ -11,8 +11,9 @@ class InputUpdatingWiringTests(unittest.TestCase):
         self.assertIn("WindowPresentation presentation", dispatch)
         self.assertIn("presentation.start()", dispatch)
         self.assertIn("presentation.pollCompletion(completed)", dispatch)
-        self.assertIn("testMenuUpdateInput()", dispatch)
-        self.assertIn("perfOverlayHandleInput()", dispatch)
+        self.assertNotIn("testMenuUpdateInput()", dispatch)
+        self.assertNotIn("perfOverlayHandleInput()", dispatch)
+        self.assertIn("pollVirtualPadInput()", dispatch)
         self.assertIn("PollInputEvents()", dispatch)
         self.assertNotIn("EndDrawing();", dispatch)
         self.assertIn("window_presentation.cpp", overlay)
@@ -43,8 +44,28 @@ class InputUpdatingWiringTests(unittest.TestCase):
     def test_render_poll_only_publishes_worker_mode_when_active(self):
         source = (ROOT / "native/runner/host_pad_input.cpp").read_text()
         worker_branch = source.split("void pollVirtualPadInput() {", 1)[1]
-        self.assertIn("menuInputMode.store(mode,std::memory_order_release)", worker_branch)
+        worker_branch = worker_branch.split("if (!std::getenv(\"DRAKENGARD_VIRTUAL_PAD\"))", 1)[0]
+        self.assertIn("testMenuApplyMainUiActions()", worker_branch)
+        self.assertNotIn("testMenuBindingCaptureActive()", worker_branch)
         self.assertNotIn("hostPlatformInputSample", worker_branch)
+        worker = source.split("void inputWorkerMain() {", 1)[1].split("\nvoid startHostInputThread()", 1)[0]
+        start = source.split("void startHostInputThread() {", 1)[1].split("\nvoid stopHostInputThread()", 1)[0]
+        self.assertIn("const bool virtualPadEnabled=std::getenv(\"DRAKENGARD_VIRTUAL_PAD\")!=nullptr;", worker)
+        self.assertIn("if (virtualPadEnabled && commandPath)", worker)
+        self.assertIn("else if (virtualPadEnabled)", worker)
+        self.assertNotIn("DRAKENGARD_VIRTUAL_PAD", start)
+        self.assertIn("previousKeys=physical.keyDown", worker)
+        self.assertIn("previousPad=physical.padButtons", worker)
+        self.assertIn("previousMouseLeft=physical.mouseLeft", worker)
+        self.assertIn("mouseWheelRemainder=0.f", worker)
+        self.assertIn("return workerActive.load(std::memory_order_acquire);", source)
+        for fallback in ("IsKeyPressed(KEY_F8)", "IsKeyPressed(KEY_F11)",
+                         "testMenuUpdateInput()", "perfOverlayHandleInput()"):
+            self.assertIn(fallback, source)
+        platform = (ROOT / "native/runner/host_arrow_input.cpp").read_text()
+        self.assertIn("if(!(input.data.mouse.usFlags&MOUSE_MOVE_ABSOLUTE))", platform)
+        self.assertIn("if(input.data.mouse.usButtonFlags&RI_MOUSE_WHEEL)", platform)
+        self.assertIn("int mouseWheel{}", (ROOT / "native/runner/test_menu.h").read_text())
 
 
 if __name__ == "__main__":

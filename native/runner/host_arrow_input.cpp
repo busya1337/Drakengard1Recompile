@@ -38,17 +38,19 @@ XInputGetStateFn getXInputState{};
 HWND rawMouseWindow{};
 HINSTANCE rawMouseInstance{};
 bool rawMouseClassRegistered{},rawMouseEnabled{};
-float rawMouseDx{},rawMouseDy{};
+float rawMouseDx{},rawMouseDy{},rawMouseWheel{};
 LRESULT CALLBACK rawMouseWindowProc(HWND window,UINT message,WPARAM wParam,LPARAM lParam) {
     if(message==WM_INPUT) {
         RAWINPUT input{};
         UINT size=sizeof(input);
         if(GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam),RID_INPUT,&input,&size,
-                           sizeof(RAWINPUTHEADER))==size &&
-           input.header.dwType==RIM_TYPEMOUSE &&
-           !(input.data.mouse.usFlags&MOUSE_MOVE_ABSOLUTE)) {
-            rawMouseDx+=static_cast<float>(input.data.mouse.lLastX);
-            rawMouseDy+=static_cast<float>(input.data.mouse.lLastY);
+                           sizeof(RAWINPUTHEADER))==size && input.header.dwType==RIM_TYPEMOUSE) {
+            if(!(input.data.mouse.usFlags&MOUSE_MOVE_ABSOLUTE)) {
+                rawMouseDx+=static_cast<float>(input.data.mouse.lLastX);
+                rawMouseDy+=static_cast<float>(input.data.mouse.lLastY);
+            }
+            if(input.data.mouse.usButtonFlags&RI_MOUSE_WHEEL)
+                rawMouseWheel+=static_cast<SHORT>(input.data.mouse.usButtonData)/120.f;
         }
     }
     return DefWindowProcW(window,message,wParam,lParam);
@@ -78,6 +80,8 @@ XIQueryVersionFn xiQueryVersion{};
 XISelectEventsFn xiSelectEvents{};
 int xiOpcode=-1;
 bool xiRawMotion{};
+std::array<bool,3> rawMouseButtons{};
+float rawMouseWheel{};
 
 void setKey(drakengard::ControlKey key, KeySym sym) {
     keycodes[static_cast<std::size_t>(key)]=XKeysymToKeycode(inputDisplay,sym);
@@ -277,6 +281,8 @@ void openRawMouse() {
        major<2||(major==2&&minor<1))return;
     unsigned char maskBytes[XIMaskLen(XI_LASTEVENT)]{};
     XISetMask(maskBytes,XI_RawMotion);
+    XISetMask(maskBytes,XI_RawButtonPress);
+    XISetMask(maskBytes,XI_RawButtonRelease);
     XIEventMask mask{XIAllMasterDevices,static_cast<int>(sizeof(maskBytes)),maskBytes};
     if(xiSelectEvents(inputDisplay,rootWindow,&mask,1)!=Success)return;
     XFlush(inputDisplay);
@@ -369,13 +375,14 @@ bool hostPlatformInputSample(int gamepadIndex,HostPlatformSample& out) {
     RECT client{};
     if(GetCursorPos(&point) && GetClientRect(inputWindow,&client)) {
         center.x=(client.left+client.right)/2;center.y=(client.top+client.bottom)/2;
-        if(ClientToScreen(inputWindow,&center)) {
+        if(ScreenToClient(inputWindow,&point)) {
             out.mouseValid=true;out.mouseX=float(point.x);out.mouseY=float(point.y);
             out.mouseCenterX=float(center.x);out.mouseCenterY=float(center.y);
         }
     }
+    out.mouseLeft=(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0;
     if(rawMouseEnabled) {
-        rawMouseDx=rawMouseDy=0;
+        rawMouseDx=rawMouseDy=rawMouseWheel=0;
         MSG message{};
         while(PeekMessageW(&message,rawMouseWindow,0,0,PM_REMOVE)) {
             TranslateMessage(&message);
@@ -383,6 +390,7 @@ bool hostPlatformInputSample(int gamepadIndex,HostPlatformSample& out) {
         }
         out.mouseRelativeValid=true;
         out.mouseRelDx=rawMouseDx;out.mouseRelDy=rawMouseDy;
+        out.mouseWheel=rawMouseWheel;
     }
     if(gamepadIndex>=0&&gamepadIndex<4&&getXInputState) {
         XINPUT_STATE state{};
@@ -406,16 +414,16 @@ bool hostPlatformInputSample(int gamepadIndex,HostPlatformSample& out) {
         const auto code=keycodes[i];
         if(code)out.keyDown[i]=(keys[code>>3]&(1<<(code&7)))!=0;
     }
-    ::Window root{},child{},translatedChild{};int rx{},ry{},wx{},wy{},centerX{},centerY{};unsigned mask{};
+    ::Window root{},child{};int rx{},ry{},wx{},wy{};unsigned mask{};
     XWindowAttributes attributes{};
-    const bool havePointer=XQueryPointer(inputDisplay,rootWindow,&root,&child,&rx,&ry,&wx,&wy,&mask);
+    const bool havePointer=XQueryPointer(inputDisplay,inputWindow,&root,&child,&rx,&ry,&wx,&wy,&mask);
     const bool haveWindow=XGetWindowAttributes(inputDisplay,inputWindow,&attributes);
-    const bool haveCenter=haveWindow&&XTranslateCoordinates(inputDisplay,inputWindow,rootWindow,0,0,
-                                                            &centerX,&centerY,&translatedChild);
-    if(havePointer&&haveCenter) {
-        out.mouseValid=true;out.mouseX=float(rx);out.mouseY=float(ry);
-        out.mouseCenterX=float(centerX+attributes.width/2);
-        out.mouseCenterY=float(centerY+attributes.height/2);
+    if(havePointer&&haveWindow) {
+        out.mouseValid=true;out.mouseX=float(wx);out.mouseY=float(wy);
+        out.mouseCenterX=float(attributes.width/2);
+        out.mouseCenterY=float(attributes.height/2);
+        out.mouseLeft=(mask&Button1Mask)!=0;
+        rawMouseButtons[0]=out.mouseLeft;
     }
     if(xiRawMotion) {
         double dx=0,dy=0;
@@ -424,7 +432,13 @@ bool hostPlatformInputSample(int gamepadIndex,HostPlatformSample& out) {
             XNextEvent(inputDisplay,&event);
             if(event.type!=GenericEvent||event.xcookie.extension!=xiOpcode||
                !XGetEventData(inputDisplay,&event.xcookie))continue;
-            if(event.xcookie.evtype==XI_RawMotion) {
+            if(event.xcookie.evtype==XI_RawButtonPress||event.xcookie.evtype==XI_RawButtonRelease) {
+                const auto* button=static_cast<const XIRawEvent*>(event.xcookie.data);
+                const bool down=event.xcookie.evtype==XI_RawButtonPress;
+                if(button->detail==1) rawMouseButtons[0]=down;
+                if(event.xcookie.evtype==XI_RawButtonPress&&button->detail==4) rawMouseWheel+=1.f;
+                if(event.xcookie.evtype==XI_RawButtonPress&&button->detail==5) rawMouseWheel-=1.f;
+            } else if(event.xcookie.evtype==XI_RawMotion) {
                 const auto* motion=static_cast<const XIRawEvent*>(event.xcookie.data);
                 const double* values=motion->raw_values?motion->raw_values:motion->valuators.values;
                 if(values) {
@@ -441,6 +455,7 @@ bool hostPlatformInputSample(int gamepadIndex,HostPlatformSample& out) {
         }
         out.mouseRelativeValid=true;
         out.mouseRelDx=static_cast<float>(dx);out.mouseRelDy=static_cast<float>(dy);
+        out.mouseLeft=rawMouseButtons[0];out.mouseWheel=rawMouseWheel;rawMouseWheel=0;
     }
     const auto now=std::chrono::steady_clock::now();
     if(gamepadIndex!=padTarget) {
