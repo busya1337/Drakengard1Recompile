@@ -1,4 +1,4 @@
-"""Local documents and unreviewed binary artifacts stay outside the public tree."""
+"""Unapproved documents and unreviewed binary artifacts stay outside the public tree."""
 from pathlib import Path
 import hashlib
 import sys
@@ -11,6 +11,13 @@ from check_public_tree import allowed_path, content_errors, REVIEWED_IMAGES
 
 
 class SourceOnlyPublicTree(unittest.TestCase):
+    def test_only_top_level_markdown_plans_are_allowed(self):
+        self.assertTrue(allowed_path("plans/input-update.md"))
+        for name in ("plans/notes.txt", "plans/sub/nested.md", "plans/../README.md",
+                     "/plans/absolute.md"):
+            with self.subTest(name=name):
+                self.assertFalse(allowed_path(name))
+
     def test_documentation_and_former_image_exceptions_are_closed(self):
         for name in ("docs/NEXT_MODEL_PROMPT.md", "docs/CONTINUE.md",
                      "docs/images/native-frame-before.png",
