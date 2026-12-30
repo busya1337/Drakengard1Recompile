@@ -166,6 +166,44 @@ int main() {
 }
 ''', ("native/runner/game_input.cpp",))
 
+    def test_disconnect_and_focus_cancel_pending_raw_and_canonical_edges(self):
+        self.compile_and_run("game_input_source_cancel_test", r'''
+#include "game_input.h"
+#include <cassert>
+int main() {
+    using namespace drakengard;
+    VirtualPadInput input{}; input.connected=true; input.buttons=0xbfff;
+    gameInputPublish(0,input); // raw 0x4000 -> canonical 0x10
+    input.buttons=0xffff; input.cancelPending=true; // physical disconnect/focus loss
+    gameInputPublish(0,input);
+    input.cancelPending=false;
+    gameInputAdvance(0);
+    assert(gameInputRead(GameInputView::Raw,0,GameInputSelector::Pressed)==0);
+    assert(gameInputRead(GameInputView::Canonical,0,GameInputSelector::Pressed)==0);
+}
+''', ("native/runner/game_input.cpp",))
+
+    def test_pad_tap_survives_release_through_mapping_and_advance(self):
+        self.compile_and_run("pad_tap_publication_test", r'''
+#include "ControlMapper.h"
+#include "game_input.h"
+#include <cassert>
+int main() {
+    using namespace drakengard;
+    auto profile=ControlSettings::defaultProfile("gamepad0");
+    profile.buttons[14]=Binding{PadToken::SOUTH};
+    RawInputState raw{}; raw.gamepadConnected=true; raw.padTapped[0]=true;
+    auto mapped=mapInput(profile,raw);
+    assert((mapped.buttons&(1u<<14))==0);
+    VirtualPadInput sample{}; sample.connected=true; sample.buttons=mapped.buttons; sample.axes=mapped.axes;
+    gameInputPublish(0,sample);
+    sample.buttons=0xffff; sample.axes={127,127,127,127};
+    gameInputPublish(0,sample);
+    gameInputAdvance(0);
+    assert(gameInputRead(GameInputView::Raw,0,GameInputSelector::Pressed)==(1u<<14));
+}
+''', ("native/controls/ControlMapper.cpp", "native/controls/ControlSettings.cpp", "native/runner/game_input.cpp"))
+
     def test_worker_mouse_recenter_and_analog_trigger_helpers(self):
         self.compile_and_run("host_input_math_test", r'''
 #include "host_pad_input.h"

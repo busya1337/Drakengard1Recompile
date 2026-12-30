@@ -20,9 +20,15 @@
 #include <mutex>
 #include <atomic>
 #include <deque>
+#include <thread>
 #include <sstream>
 #include <fstream>
 #include <system_error>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <cstdarg>
+#include <cstdio>
 
 namespace drakengard {
 namespace {
@@ -37,7 +43,28 @@ struct Snapshot {
 };
 std::mutex mutex;
 std::recursive_mutex uiMutex;
+struct MenuDrawCommand {
+    enum class Kind { Text, Rect, RectLines } kind{};
+    Rectangle rect{};
+    std::string value;
+    int x{}, y{}, size{};
+    Color color{};
+    bool hover{};
+};
+using MenuDrawList = std::vector<MenuDrawCommand>;
+std::mutex drawMutex;
+std::shared_ptr<const MenuDrawList> publishedDrawList;
+MenuDrawList buildingDrawList;
+std::mutex persistenceMutex;
+std::condition_variable persistenceCv;
+std::deque<std::function<void()>> persistenceQueue;
+std::thread persistenceThread;
+bool persistenceStopping{}, persistenceAccepting{true};
+config::DrakengardConfig cachedConfig{};
+config::DrakengardConfig persistedConfig{};
+bool cachedConfigAvailable{};
 TestMenuNativeInput nativeInput{};
+TestMenuNativeInput queuedNativeInput{};
 bool nativeInputActive{};
 std::atomic<float> pointerX{}, pointerY{};
 std::mutex uiActionMutex;
@@ -49,6 +76,9 @@ std::filesystem::path bindingsDir;
 ActionBindingsRefresh applyBindings;
 int captureType{-1}, captureIndex{-1};
 bool bindingCaptureCompleted{};
+std::atomic<bool> publishedCaptureActive{}, publishedCaptureCompleted{};
+bool nativeInputPending{};
+bool nativeMenuUiOpen{};
 bool paused;
 unsigned steps;
 bool loggedEntry;
@@ -58,6 +88,10 @@ static std::array<bool, 4> axisCaptureArmed{};
 static int view{}, page{}, debugPage{}, bindingScroll{}, contextIndex{};
 static std::string error, loadedProfile, loadedDevice;
 static ActionBindings bindings;
+static ActionBindings persistedBindings;
+static uint64_t controlsRevision{}, mouseRevision{}, bindingsRevision{}, loadToken{};
+static bool bindingsReady{};
+static bool deviceChangePending{};
 static std::vector<std::string> contexts;
 bool read(uint8_t* ram, uint32_t address, void* out, size_t size) {
     if (!ram || address > PS2_RAM_SIZE || size > PS2_RAM_SIZE - address) return false;
@@ -83,7 +117,7 @@ void resume() {
     steps = 0;
 }
 void text(int x, int y, const std::string& value, int size = 16) {
-    if (drawPass) DrawText(value.c_str(), x, y, size, RAYWHITE);
+    if (drawPass) buildingDrawList.push_back({MenuDrawCommand::Kind::Text, {}, value, x, y, size, RAYWHITE});
 }
 std::string hex(const uint8_t* data, size_t size) {
     std::ostringstream s;
@@ -94,16 +128,29 @@ std::string hex(const uint8_t* data, size_t size) {
     }
     return s.str();
 }
+std::string formatText(const char* format, ...) {
+    char buffer[2048];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(buffer, sizeof(buffer), format, args);
+    va_end(args);
+    return buffer;
+}
 bool button(Rectangle r, const char* label) {
-    const Vector2 pointer = inputPass && nativeInputActive ? Vector2{nativeInput.mouseX,nativeInput.mouseY} :
-        drawPass ? Vector2{pointerX.load(std::memory_order_relaxed),pointerY.load(std::memory_order_relaxed)} : GetMousePosition();
-    const bool hover = CheckCollisionPointRec(pointer, r);
+    const Vector2 pointer = nativeInputActive ? Vector2{nativeInput.mouseX,nativeInput.mouseY} :
+        Vector2{pointerX.load(std::memory_order_relaxed),pointerY.load(std::memory_order_relaxed)};
+    const bool hover = pointer.x >= r.x && pointer.x <= r.x + r.width &&
+                       pointer.y >= r.y && pointer.y <= r.y + r.height;
     if (drawPass) {
-        DrawRectangleRec(r, hover ? DARKBLUE : BLUE);
-        DrawRectangleLinesEx(r, 1, SKYBLUE);
-        DrawText(label, static_cast<int>(r.x) + 6, static_cast<int>(r.y) + 5, 14, RAYWHITE);
+        buildingDrawList.push_back({MenuDrawCommand::Kind::Rect, r, {}, 0, 0, 0, hover ? DARKBLUE : BLUE, hover});
+        buildingDrawList.push_back({MenuDrawCommand::Kind::RectLines, r, {}, 0, 0, 0, SKYBLUE, hover});
+        buildingDrawList.push_back({MenuDrawCommand::Kind::Text, {}, label, static_cast<int>(r.x) + 6, static_cast<int>(r.y) + 5, 14, RAYWHITE, hover});
     }
     return inputPass && hover && (nativeInputActive ? nativeInput.mouseLeftTapped : IsMouseButtonPressed(MOUSE_BUTTON_LEFT));
+}
+bool editableButton(Rectangle r, const char* label) {
+    const bool pressed = button(r, label);
+    return pressed && !deviceChangePending;
 }
 std::filesystem::path bindingsPath(const std::string& profile) {
     return actionBindingsPath(bindingsDir, profile);
@@ -165,8 +212,54 @@ bool restoreBindingsFile(const std::filesystem::path& path, bool existed, const 
         return true;
     }
 }
-bool updateSettings(config::DrakengardConfig& snapshot, std::string* error) {
-    return configManager && configManager->updateControls(snapshot.controls, error);
+void startPersistenceLocked() {
+    if (persistenceThread.joinable()) return;
+    persistenceThread = std::thread([] {
+        for (;;) {
+            std::function<void()> task;
+            {
+                std::unique_lock lock(persistenceMutex);
+                persistenceCv.wait(lock, [] { return persistenceStopping || !persistenceQueue.empty(); });
+                if (persistenceQueue.empty() && persistenceStopping) return;
+                task = std::move(persistenceQueue.front());
+                persistenceQueue.pop_front();
+            }
+            if (const char* delay = std::getenv("DRAKENGARD_MENU_SAVE_DELAY_MS"))
+                std::this_thread::sleep_for(std::chrono::milliseconds(std::clamp(std::atoi(delay), 0, 10000)));
+            task();
+        }
+    });
+}
+bool queuePersistence(std::function<void()> task) {
+    {
+        std::lock_guard lock(persistenceMutex);
+        if (!persistenceAccepting) return false;
+        persistenceQueue.push_back(std::move(task));
+        startPersistenceLocked();
+    }
+    persistenceCv.notify_one();
+    return true;
+}
+bool updateSettings(config::DrakengardConfig& snapshot, std::string* operationError) {
+    if (!cachedConfigAvailable) { if (operationError) *operationError = "Configuration unavailable"; return false; }
+    const auto candidate = snapshot;
+    const auto revision = ++controlsRevision;
+    cachedConfig = candidate;
+    if (!queuePersistence([candidate, revision] {
+        std::string why;
+        const bool ok = configManager && configManager->updateControls(candidate.controls, &why);
+        std::lock_guard lock(uiMutex);
+        if (ok) persistedConfig.controls = candidate.controls;
+        if (revision == controlsRevision) {
+            if (!ok) { cachedConfig.controls = persistedConfig.controls; error = why; }
+            else { error.clear(); }
+        }
+    })) {
+        cachedConfig.controls = persistedConfig.controls;
+        if (operationError) *operationError = "Menu persistence is stopped";
+        return false;
+    }
+    return true;
 }
 std::string tokenText(const ActionBinding& binding) {
     return std::string(bindingName(binding));
@@ -191,6 +284,69 @@ bool setBindingWithSwap(ActionBindings& candidate, const ActionDescriptor& targe
     }
     return true;
 }
+void queueDeviceChange(config::DrakengardConfig snapshot, std::string profileName, std::string next) {
+    if (deviceChangePending) return;
+    auto& profile = snapshot.controls.profiles[profileName];
+    const auto axes = profile.axes;
+    profile = ControlSettings::defaultProfile(next);
+    profile.axes = axes;
+    auto bindingsCandidate = ActionBindings::defaults(profileName, next);
+    bindingsCandidate.profile = profileName;
+    bindingsCandidate.device = next;
+    const auto previousConfig = cachedConfig;
+    const auto previousBindings = bindings;
+    const bool previousBindingsReady = bindingsReady;
+    const auto controlsRev = ++controlsRevision;
+    const auto bindingRev = ++bindingsRevision;
+    ++loadToken;
+    cachedConfig = snapshot;
+    bindings = bindingsCandidate;
+    loadedProfile.clear();
+    loadedDevice = next;
+    bindingsReady = true;
+    deviceChangePending = true;
+    if (!queuePersistence([snapshot = std::move(snapshot), bindingsCandidate = std::move(bindingsCandidate),
+                           profileName = std::move(profileName), previousConfig, previousBindings,
+                           controlsRev, bindingRev]() mutable {
+        std::string operationError;
+        const auto oldBindingsPath = bindingsPath(profileName);
+        bool existed{};
+        bool ok = safeExistingFile(oldBindingsPath, existed, &operationError);
+        std::string oldBytes;
+        if (ok && existed) ok = readFileBytes(oldBindingsPath, oldBytes, &operationError);
+        if (ok) ok = bindingsCandidate.saveFile(oldBindingsPath, &operationError);
+        if (ok) {
+            ok = configManager && configManager->updateControls(snapshot.controls, &operationError);
+            if (!ok) {
+                std::string rollbackError;
+                if (!restoreBindingsFile(oldBindingsPath, existed, oldBytes, &rollbackError))
+                    operationError += "; bindings rollback failed: " + rollbackError;
+            }
+        }
+        std::lock_guard lock(uiMutex);
+        if (ok) {
+            persistedConfig.controls = snapshot.controls;
+            persistedBindings = bindingsCandidate;
+        }
+        if (!ok) {
+            if (controlsRev == controlsRevision) cachedConfig.controls = previousConfig.controls;
+            if (bindingRev == bindingsRevision) {
+                bindings = previousBindings;
+                bindingsReady = true;
+            }
+            error = operationError;
+        } else if (controlsRev == controlsRevision || bindingRev == bindingsRevision) {
+            error.clear();
+        }
+        deviceChangePending = false;
+    })) {
+        cachedConfig = previousConfig;
+        bindings = previousBindings;
+        bindingsReady = previousBindingsReady;
+        deviceChangePending = false;
+        error = "Menu persistence is stopped";
+    }
+}
 }
 
 void configureTestMenu(bool value, config::ConfigManager* config) {
@@ -202,6 +358,16 @@ void configureTestMenu(bool value, config::ConfigManager* config) {
 void configureTestMenuControls(const std::filesystem::path& configDir, ActionBindingsRefresh callback) {
     bindingsDir = configDir;
     applyBindings = std::move(callback);
+    cachedConfigAvailable = configManager != nullptr;
+    if (configManager) cachedConfig = persistedConfig = configManager->snapshot();
+    persistenceStopping = false;
+    persistenceAccepting = true;
+    controlsRevision = mouseRevision = bindingsRevision = loadToken = 0;
+    deviceChangePending = false;
+    const auto active = cachedConfig.controls.profiles.find(cachedConfig.controls.active);
+    if (active != cachedConfig.controls.profiles.end())
+        bindings = persistedBindings = ActionBindings::fromProfile(cachedConfig.controls.active, active->second);
+    bindingsReady = false;
 }
 
 bool testMenuEnabled() {
@@ -209,10 +375,8 @@ bool testMenuEnabled() {
 }
 
 bool testMenuBindingCaptureActive() {
-    std::lock_guard lock(uiMutex);
-    const bool completed = bindingCaptureCompleted;
-    bindingCaptureCompleted = false;
-    return testMenuEnabled() && (captureType >= 0 || completed);
+    return testMenuEnabled() && (publishedCaptureActive.load(std::memory_order_acquire) ||
+        publishedCaptureCompleted.exchange(false, std::memory_order_acq_rel));
 }
 
 bool testMenuGameTick(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
@@ -274,30 +438,40 @@ void testMenuApplyMainUiActions() {
         if (gsFieldHotkeyEnabled()) armGsFieldCapture();
         break;
     case HostUiAction::TogglePerfOverlay: perfOverlayToggleFromMain(); break;
-    case HostUiAction::ResetDirectInputMouseLook: directInputResetMouseLook(); break;
+    case HostUiAction::ResetDirectInputMouseLook: directInputRequestMouseLookReset(); break;
     }
 }
 
 void testMenuApplyNativeInput(const TestMenuNativeInput& frame) {
-    static bool nativeMenuUiOpen{};
     std::lock_guard lock(uiMutex);
-    nativeInput=frame; nativeInputActive=true;
+    nativeInput = frame; nativeInputActive = true;
     pointerX.store(frame.mouseX,std::memory_order_relaxed); pointerY.store(frame.mouseY,std::memory_order_relaxed);
     if (frame.focused && frame.keyTapped[static_cast<std::size_t>(ControlKey::F10)]) {
-        const bool open=!testMenuEnabled(); configureTestMenu(open);
-        captureType=captureIndex=-1; bindingCaptureCompleted=false;
-        if (!open) resume();
+        const bool open = !testMenuEnabled(); configureTestMenu(open);
+        captureType = captureIndex = -1; bindingCaptureCompleted = false;
+        publishedCaptureActive.store(false, std::memory_order_release);
+        if (open) testMenuQueueUiAction(HostUiAction::EnableCursor);
+        else { resume(); testMenuQueueUiAction(HostUiAction::RestoreExitKey); }
+        nativeMenuUiOpen = open;
     }
-    if (testMenuEnabled() && !nativeMenuUiOpen) {
-        testMenuQueueUiAction(HostUiAction::EnableCursor); nativeMenuUiOpen=true;
-    } else if (!testMenuEnabled() && nativeMenuUiOpen) {
-        testMenuQueueUiAction(HostUiAction::RestoreExitKey); nativeMenuUiOpen=false;
+    if (!testMenuEnabled()) {
+        std::lock_guard drawLock(drawMutex);
+        publishedDrawList.reset();
+        return;
     }
-    if (!testMenuEnabled()) return;
-    inputPass=true; drawPass=false; testMenuLayout(); inputPass=false;
+    inputPass = true; drawPass = true;
+    buildingDrawList.clear();
+    testMenuLayout();
+    inputPass = drawPass = false;
+    {
+        std::lock_guard drawLock(drawMutex);
+        publishedDrawList = std::make_shared<const MenuDrawList>(std::move(buildingDrawList));
+        buildingDrawList.clear();
+    }
 }
 
 void testMenuUpdateInput() {
+    if (hostInputThreadActive()) return;
     std::lock_guard lock(uiMutex);
     if (!IsWindowReady()) return;
     nativeInputActive=false;
@@ -308,24 +482,50 @@ void testMenuUpdateInput() {
         captureType = captureIndex = -1; bindingCaptureCompleted = false;
         if (open) EnableCursor(); else { resume(); restoreHostPadExitKey(); }
     }
-    if (!testMenuEnabled()) return;
+    if (!testMenuEnabled()) {
+        std::lock_guard drawLock(drawMutex);
+        publishedDrawList.reset();
+        return;
+    }
     static bool exitKeyDisabled;
     if (!exitKeyDisabled) { SetExitKey(KEY_NULL); exitKeyDisabled = true; }
-    inputPass = true; drawPass = false; testMenuLayout(); inputPass = false;
+    inputPass = true; drawPass = true; buildingDrawList.clear(); testMenuLayout(); inputPass = drawPass = false;
+    std::lock_guard drawLock(drawMutex);
+    publishedDrawList = std::make_shared<const MenuDrawList>(std::move(buildingDrawList));
+    buildingDrawList.clear();
 }
 
 void testMenuDrawOverlay() {
-    std::lock_guard lock(uiMutex);
-    if (!IsWindowReady() || !testMenuEnabled()) return;
-    inputPass = false; drawPass = true; testMenuLayout(); drawPass = false;
+    if (!IsWindowReady()) return;
+    std::shared_ptr<const MenuDrawList> list;
+    { std::lock_guard lock(drawMutex); list = publishedDrawList; }
+    if (!list) return;
+    if(const char* delay=std::getenv("DRAKENGARD_MENU_DRAW_DELAY_MS"))
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::clamp(std::atoi(delay),0,10000)));
+    for (const auto& command : *list) switch (command.kind) {
+    case MenuDrawCommand::Kind::Text:
+        DrawText(command.value.c_str(), command.x, command.y, command.size, command.color); break;
+    case MenuDrawCommand::Kind::Rect: DrawRectangleRec(command.rect, command.color); break;
+    case MenuDrawCommand::Kind::RectLines: DrawRectangleLinesEx(command.rect, 1, command.color); break;
+    }
+}
+
+void testMenuShutdown() {
+    {
+        std::lock_guard lock(persistenceMutex);
+        persistenceAccepting = false;
+        persistenceStopping = true;
+    }
+    persistenceCv.notify_all();
+    if (persistenceThread.joinable()) persistenceThread.join();
 }
 
 void testMenuLayout() {
     Snapshot s;
     { std::lock_guard lock(mutex); s = latest; }
     if (drawPass) {
-        DrawRectangle(18, 18, 780, 500, Fade(BLACK, 0.88f));
-        DrawRectangleLines(18, 18, 780, 500, SKYBLUE);
+        buildingDrawList.push_back({MenuDrawCommand::Kind::Rect, {18, 18, 780, 500}, {}, 0, 0, 0, Color{0, 0, 0, 224}});
+        buildingDrawList.push_back({MenuDrawCommand::Kind::RectLines, {18, 18, 780, 500}, {}, 0, 0, 0, SKYBLUE});
     }
     text(32, 24, "TEST MENU  |  F10 close", 18);
     const int fps = liveFpsValue().load(std::memory_order_relaxed);
@@ -339,9 +539,9 @@ void testMenuLayout() {
                 if (page != i) captureType = captureIndex = -1;
                 page = i;
             }
-        if (!configManager) text(32, 104, "Configuration unavailable");
+        if (!cachedConfigAvailable) text(32, 104, "Configuration unavailable");
         else {
-            auto snapshot = configManager->snapshot();
+            auto snapshot = cachedConfig;
             auto& controls = snapshot.controls;
             auto profileIt = controls.profiles.find(controls.active);
             if (profileIt == controls.profiles.end()) text(32, 104, "Control profile unavailable");
@@ -351,83 +551,33 @@ void testMenuLayout() {
                 for (const auto& [name, unused] : controls.profiles) { (void)unused; names.push_back(name); }
                 auto selected = std::find(names.begin(), names.end(), controls.active);
                 int index = selected == names.end() ? 0 : static_cast<int>(selected - names.begin());
-                if (button({32, 110, 42, 28}, "<") && names.size() > 1) {
+                if (editableButton({32, 110, 42, 28}, "<") && names.size() > 1) {
                     captureType = captureIndex = -1;
                     controls.active = names[(index + static_cast<int>(names.size()) - 1) % names.size()];
                     if (updateSettings(snapshot, &error)) error.clear();
                 }
-                if (button({78, 110, 42, 28}, ">") && names.size() > 1) {
+                if (editableButton({78, 110, 42, 28}, ">") && names.size() > 1) {
                     captureType = captureIndex = -1;
                     controls.active = names[(index + 1) % names.size()];
                     if (updateSettings(snapshot, &error)) error.clear();
                 }
-                text(132, 116, TextFormat("Profile: %s", controls.active.c_str()));
-                if (button({32, 150, 42, 28}, "-")) {
+                text(132, 116, formatText("Profile: %s", controls.active.c_str()));
+                if (editableButton({32, 150, 42, 28}, "-")) {
                     captureType = captureIndex = -1;
                     std::string next = profile.device;
                     if (isKeyboardDevice(next)) next = "keyboard";
                     else { const int n = gamepadIndex(next); next = n <= 0 ? "keyboard" : "gamepad" + std::to_string(n - 1); }
                     if (next != profile.device) {
-                        const auto oldProfile = profile;
-                        const auto oldBindingsPath = bindingsPath(controls.active);
-                        bool hadFile{};
-                        std::string operationError;
-                        if (!safeExistingFile(oldBindingsPath, hadFile, &operationError)) error = operationError;
-                        else {
-                            std::string oldBytes;
-                            bool previousRead = !hadFile;
-                            if (hadFile) previousRead = readFileBytes(oldBindingsPath, oldBytes, &operationError);
-                            auto newBindings = ActionBindings::defaults(controls.active, next);
-                            newBindings.profile = controls.active;
-                            newBindings.device = next;
-                            if (!previousRead) error = operationError;
-                            else if (!newBindings.saveFile(oldBindingsPath, &operationError)) error = operationError;
-                            else {
-                                profile = ControlSettings::defaultProfile(next);
-                                profile.axes = oldProfile.axes;
-                                if (!updateSettings(snapshot, &operationError)) {
-                                    if (previousRead) {
-                                        std::string rollbackError;
-                                        if (!restoreBindingsFile(oldBindingsPath, hadFile, oldBytes, &rollbackError))
-                                            operationError += "; bindings rollback failed: " + rollbackError;
-                                    }
-                                    error = operationError;
-                                } else { error.clear(); loadedProfile.clear(); }
-                            }
-                        }
+                        queueDeviceChange(snapshot, controls.active, next);
                     }
                 }
-                if (button({78, 150, 42, 28}, "+")) {
+                if (editableButton({78, 150, 42, 28}, "+")) {
                     captureType = captureIndex = -1;
                     std::string next = isKeyboardDevice(profile.device) ? "gamepad0" :
                         "gamepad" + std::to_string(std::min<long long>(std::numeric_limits<int>::max(), static_cast<long long>(gamepadIndex(profile.device)) + 1));
-                    const auto path = bindingsPath(controls.active);
-                    bool hadFile{}; std::string operationError;
-                    if (!safeExistingFile(path, hadFile, &operationError)) error = operationError;
-                    else {
-                        std::string oldBytes;
-                        bool previousRead = !hadFile;
-                        if (hadFile) previousRead = readFileBytes(path, oldBytes, &operationError);
-                        auto newBindings = ActionBindings::defaults(controls.active, next);
-                        newBindings.profile = controls.active;
-                        newBindings.device = next;
-                        if (!previousRead) error = operationError;
-                        else if (!newBindings.saveFile(path, &operationError)) error = operationError;
-                        else {
-                            const auto axes = profile.axes;
-                            profile = ControlSettings::defaultProfile(next); profile.axes = axes;
-                            if (!updateSettings(snapshot, &operationError)) {
-                                if (previousRead) {
-                                    std::string rollbackError;
-                                    if (!restoreBindingsFile(path, hadFile, oldBytes, &rollbackError))
-                                        operationError += "; bindings rollback failed: " + rollbackError;
-                                }
-                                error = operationError;
-                            } else { error.clear(); loadedProfile.clear(); }
-                        }
-                    }
+                    queueDeviceChange(snapshot, controls.active, next);
                 }
-                text(132, 156, TextFormat("Device: %s", profile.device.c_str()));
+                text(132, 156, formatText("Device: %s", profile.device.c_str()));
                 if (!error.empty()) text(32, 274, error, 13);
             } else if (page == 1) {
                 const auto profileName = controls.active;
@@ -436,12 +586,24 @@ void testMenuLayout() {
                     captureType = captureIndex = -1;
                     loadedProfile = profileName; loadedDevice = device;
                     bindings = ActionBindings::fromProfile(profileName, profileIt->second);
-                    const auto path = bindingsPath(profileName);
-                    bool exists{}; std::string why;
-                    if (!safeExistingFile(path, exists, &why)) error = why;
-                    else if (exists && !bindings.loadFile(path, profileName, device, &why)) error = "Bindings load failed: " + why;
-                    else if (!exists) error = "Bindings file missing; using control profile";
-                    else error.clear();
+                    bindingsReady = false;
+                    const auto token = ++loadToken;
+                    const auto profile = profileIt->second;
+                    queuePersistence([profileName, device, profile, token] {
+                        auto loaded = ActionBindings::fromProfile(profileName, profile);
+                        const auto path = bindingsPath(profileName);
+                        bool exists{}; std::string why;
+                        if (!safeExistingFile(path, exists, &why)) {}
+                        else if (exists && !loaded.loadFile(path, profileName, device, &why)) why = "Bindings load failed: " + why;
+                        else if (!exists) why = "Bindings file missing; using control profile";
+                        std::lock_guard lock(uiMutex);
+                        if (token == loadToken && loadedProfile == profileName && loadedDevice == device) {
+                            bindings = std::move(loaded);
+                            persistedBindings = bindings;
+                            bindingsReady = true;
+                            error = why;
+                        }
+                    });
                 }
                 if (inputPass) {
                     contexts.clear();
@@ -472,9 +634,10 @@ void testMenuLayout() {
                         const auto* action = actions[i]; const int y = 136 + row * 24;
                         const auto current = bindings.binding(action->context, action->id);
                         text(32, y + 4, std::string(action->id));
-                    if (button({300, float(y), 330, 22}, captureType >= 0 && captureIndex == i ?
+                        if (editableButton({300, float(y), 330, 22}, captureType >= 0 && captureIndex == i ?
                                 (isKeyboardDevice(device) ? "Press key..." : "Press pad button...") :
-                                TextFormat("%s", tokenText(current).c_str()))) {
+                                formatText("%s", tokenText(current).c_str()).c_str())) {
+                            if (!bindingsReady) { error = "Bindings are still loading"; continue; }
                             captureType = isKeyboardDevice(device) ? 0 : 1;
                             captureIndex = i;
                         }
@@ -482,24 +645,47 @@ void testMenuLayout() {
                     if (captureType >= 0 && button({644, 102, 86, 24}, "Cancel")) captureType = captureIndex = -1;
                     const int gamepad = gamepadIndex(device);
                     auto commit = [&](const ActionDescriptor* action, Binding binding) {
+                        if (!bindingsReady || deviceChangePending) return;
                         if (!action) { error = "Captured action is no longer available"; return; }
                         auto candidate = bindings;
                         std::string why;
                         if (!setBindingWithSwap(candidate, *action, binding, &why)) { error = why; return; }
                         const auto validation = candidate.validate(); const auto conflicts = candidate.findConflicts();
                         if (!validation.empty() || !conflicts.empty()) { error = !validation.empty() ? validation.front() : conflicts.front(); return; }
-                        const auto path = bindingsPath(profileName);
-                        bool existed{};
-                        if (!safeExistingFile(path, existed, &why)) { error = why; return; }
-                        std::string previous;
-                        if (existed && !readFileBytes(path, previous, &why)) { error = why; return; }
-                        if (!candidate.saveFile(path, &why)) { error = why; return; }
-                        if (!applyBindings || !applyBindings(candidate, &why)) {
-                            error = why.empty() ? "Runtime rejected bindings" : why;
-                            std::string rollbackError;
-                            if (!restoreBindingsFile(path, existed, previous, &rollbackError))
-                                error += "; bindings rollback failed: " + rollbackError;
-                        } else { bindings = std::move(candidate); error.clear(); }
+                        const auto revision = ++bindingsRevision;
+                        ++loadToken;
+                        bindings = candidate;
+                        if (!queuePersistence([candidate = std::move(candidate), profileName, revision]() mutable {
+                            std::string why;
+                            const auto path = bindingsPath(profileName);
+                            bool existed{};
+                            if (!safeExistingFile(path, existed, &why)) {}
+                            else {
+                                std::string previous;
+                                if (existed && !readFileBytes(path, previous, &why)) {}
+                                else if (!candidate.saveFile(path, &why)) {}
+                                else if (!applyBindings || !applyBindings(candidate, &why)) {
+                                    if (why.empty()) why = "Runtime rejected bindings";
+                                    std::string rollbackError;
+                                    if (!restoreBindingsFile(path, existed, previous, &rollbackError))
+                                        why += "; bindings rollback failed: " + rollbackError;
+                                } else {
+                                    std::lock_guard lock(uiMutex);
+                                    persistedBindings = candidate;
+                                    if (revision == bindingsRevision) error.clear();
+                                    return;
+                                }
+                            }
+                            std::lock_guard lock(uiMutex);
+                            if (revision == bindingsRevision) {
+                                bindings = persistedBindings;
+                                error = why;
+                                bindingsReady = true;
+                            }
+                        })) {
+                            bindings = persistedBindings;
+                            error = "Menu persistence is stopped";
+                        }
                     };
                     const auto captureAt = [&](int selected) -> const ActionDescriptor* {
                         if (selected < 0 || selected >= static_cast<int>(actions.size())) return nullptr;
@@ -533,30 +719,56 @@ void testMenuLayout() {
                             bindingCaptureCompleted = true; captureType = captureIndex = -1; break;
                         }
                     }
-                    if (button({32, 456, 120, 24}, "Reset layout")) {
-                        captureType = captureIndex = -1;
-                        auto defaultsBindings = ActionBindings::defaults(profileName, device);
-                        std::string why;
-                        const auto path = bindingsPath(profileName);
-                        bool existed{};
-                        std::string previous;
-                        if (!safeExistingFile(path, existed, &why)) error = why;
+                    if (editableButton({32, 456, 120, 24}, "Reset layout")) {
+                        if (!bindingsReady) { error = "Bindings are still loading"; }
                         else {
-                            bool previousRead = !existed;
-                            if (existed) previousRead = readFileBytes(path, previous, &why);
-                            if (previousRead && defaultsBindings.profile == profileName &&
-                                defaultsBindings.device == device && defaultsBindings.validate().empty() &&
-                                defaultsBindings.findConflicts().empty() &&
-                                defaultsBindings.saveFile(path, &why) && applyBindings && applyBindings(defaultsBindings, &why)) {
-                                bindings = std::move(defaultsBindings); error.clear();
-                            } else {
-                                error = why.empty() ? "Could not apply default bindings" : why;
+                        captureType = captureIndex = -1;
+                        const auto previousBindings = bindings;
+                        const bool previousBindingsReady = bindingsReady;
+                        auto defaultsBindings = ActionBindings::defaults(profileName, device);
+                        const auto revision = ++bindingsRevision;
+                        ++loadToken;
+                        bindings = defaultsBindings;
+                        bindingsReady = true;
+                        if (!queuePersistence([defaultsBindings = std::move(defaultsBindings), previousBindings,
+                                               previousBindingsReady, profileName, device, revision]() mutable {
+                            std::string why;
+                            const auto path = bindingsPath(profileName);
+                            bool existed{};
+                            std::string previous;
+                            bool previousRead = false;
+                            if (!safeExistingFile(path, existed, &why)) {}
+                            else {
+                                previousRead = !existed || readFileBytes(path, previous, &why);
+                                if (previousRead && defaultsBindings.profile == profileName &&
+                                    defaultsBindings.device == device && defaultsBindings.validate().empty() &&
+                                    defaultsBindings.findConflicts().empty() &&
+                                    defaultsBindings.saveFile(path, &why) && applyBindings && applyBindings(defaultsBindings, &why)) {
+                                    std::lock_guard lock(uiMutex);
+                                    persistedBindings = defaultsBindings;
+                                    if (revision == bindingsRevision) { bindingsReady = true; error.clear(); }
+                                    return;
+                                }
+                                if (why.empty()) why = "Could not apply default bindings";
                                 if (previousRead) {
                                     std::string rollbackError;
                                     if (!restoreBindingsFile(path, existed, previous, &rollbackError))
-                                        error += "; bindings rollback failed: " + rollbackError;
+                                        why += "; bindings rollback failed: " + rollbackError;
                                 }
                             }
+                            std::lock_guard lock(uiMutex);
+                            if (revision == bindingsRevision) {
+                                bindings = previousBindings;
+                                bindingsReady = previousBindingsReady;
+                                error = why;
+                                bindingsReady = true;
+                            }
+                        })) {
+                            bindings = previousBindings;
+                            bindingsReady = previousBindingsReady;
+                            error = "Menu persistence is stopped";
+                            bindingsReady = true;
+                        }
                         }
                     }
                 }
@@ -567,35 +779,35 @@ void testMenuLayout() {
                 for (int i = 0; i < 4; ++i) {
                     auto& axis = profileIt->second.axes[i]; const int y = 110 + i * 78;
                     text(32, y + 5, axisNames[i]);
-                    if (button({88, float(y), 30, 28}, "-")) {
+                    if (editableButton({88, float(y), 30, 28}, "-")) {
                         const auto previous = axis.deadzone;
                         axis.deadzone = std::clamp(axis.deadzone - .05, 0., 1.);
                         changed |= axis.deadzone != previous;
                     }
-                    text(126, y + 5, TextFormat("Deadzone %.2f", axis.deadzone));
-                    if (button({242, float(y), 30, 28}, "+")) {
+                    text(126, y + 5, formatText("Deadzone %.2f", axis.deadzone));
+                    if (editableButton({242, float(y), 30, 28}, "+")) {
                         const auto previous = axis.deadzone;
                         axis.deadzone = std::clamp(axis.deadzone + .05, 0., 1.);
                         changed |= axis.deadzone != previous;
                     }
-                    if (button({286, float(y), 30, 28}, "-")) {
+                    if (editableButton({286, float(y), 30, 28}, "-")) {
                         const auto previous = axis.sensitivity;
                         axis.sensitivity = std::clamp(axis.sensitivity - .1, .1, 4.);
                         changed |= axis.sensitivity != previous;
                     }
-                    text(324, y + 5, TextFormat("Sensitivity %.1f", axis.sensitivity));
-                    if (button({438, float(y), 30, 28}, "+")) {
+                    text(324, y + 5, formatText("Sensitivity %.1f", axis.sensitivity));
+                    if (editableButton({438, float(y), 30, 28}, "+")) {
                         const auto previous = axis.sensitivity;
                         axis.sensitivity = std::clamp(axis.sensitivity + .1, .1, 4.);
                         changed |= axis.sensitivity != previous;
                     }
-                    if (button({484, float(y), 120, 28}, axis.invert ? "Invert: on" : "Invert: off")) {
+                    if (editableButton({484, float(y), 120, 28}, axis.invert ? "Invert: on" : "Invert: off")) {
                         axis.invert = !axis.invert;
                         changed = true;
                     }
                 }
                 if (changed && updateSettings(snapshot, &error)) error.clear();
-                if (button({32, 414, 112, 28}, "Reset axes")) {
+                if (editableButton({32, 414, 112, 28}, "Reset axes")) {
                     const auto defaults = ControlSettings::defaultProfile(profileIt->second.device).axes;
                     if (profileIt->second.axes != defaults) {
                         profileIt->second.axes = defaults;
@@ -605,15 +817,33 @@ void testMenuLayout() {
                 if (!error.empty()) text(32, 458, error, 13);
             } else {
                 auto mouse = snapshot.mouse; bool changed = false;
-                if (button({32, 112, 34, 28}, "-")) { mouse.sensitivity = std::clamp(mouse.sensitivity - .0005f, .0001f, 1.f); changed = true; }
-                text(74, 117, TextFormat("Sensitivity %.4f", mouse.sensitivity));
-                if (button({270, 112, 34, 28}, "+")) { mouse.sensitivity = std::clamp(mouse.sensitivity + .0005f, .0001f, 1.f); changed = true; }
-                if (button({32, 154, 150, 28}, mouse.invertX ? "Invert X: on" : "Invert X: off")) { mouse.invertX = !mouse.invertX; changed = true; }
-                if (button({190, 154, 150, 28}, mouse.invertY ? "Invert Y: on" : "Invert Y: off")) { mouse.invertY = !mouse.invertY; changed = true; }
-                if (button({32, 196, 34, 28}, "-")) { mouse.centerRate = std::clamp(mouse.centerRate - .01f, 0.f, 1.f); changed = true; }
-                text(74, 201, TextFormat("Center rate %.2f", mouse.centerRate));
-                if (button({270, 196, 34, 28}, "+")) { mouse.centerRate = std::clamp(mouse.centerRate + .01f, 0.f, 1.f); changed = true; }
-                if (changed && configManager->updateMouse(mouse, &error)) error.clear();
+                if (editableButton({32, 112, 34, 28}, "-")) { mouse.sensitivity = std::clamp(mouse.sensitivity - .0005f, .0001f, 1.f); changed = true; }
+                text(74, 117, formatText("Sensitivity %.4f", mouse.sensitivity));
+                if (editableButton({270, 112, 34, 28}, "+")) { mouse.sensitivity = std::clamp(mouse.sensitivity + .0005f, .0001f, 1.f); changed = true; }
+                if (editableButton({32, 154, 150, 28}, mouse.invertX ? "Invert X: on" : "Invert X: off")) { mouse.invertX = !mouse.invertX; changed = true; }
+                if (editableButton({190, 154, 150, 28}, mouse.invertY ? "Invert Y: on" : "Invert Y: off")) { mouse.invertY = !mouse.invertY; changed = true; }
+                if (editableButton({32, 196, 34, 28}, "-")) { mouse.centerRate = std::clamp(mouse.centerRate - .01f, 0.f, 1.f); changed = true; }
+                text(74, 201, formatText("Center rate %.2f", mouse.centerRate));
+                if (editableButton({270, 196, 34, 28}, "+")) { mouse.centerRate = std::clamp(mouse.centerRate + .01f, 0.f, 1.f); changed = true; }
+                if (changed) {
+                    snapshot.mouse = mouse;
+                    const auto candidate = mouse;
+                    const auto revision = ++mouseRevision;
+                    cachedConfig = snapshot;
+                    if (!queuePersistence([candidate, revision] {
+                            std::string why;
+                            const bool ok = configManager && configManager->updateMouse(candidate, &why);
+                            std::lock_guard lock(uiMutex);
+                            if (ok) persistedConfig.mouse = candidate;
+                            if (revision == mouseRevision) {
+                                if (!ok) { cachedConfig.mouse = persistedConfig.mouse; error = why; }
+                                else error.clear();
+                            }
+                        })) {
+                        cachedConfig.mouse = persistedConfig.mouse;
+                        error = "Menu persistence is stopped";
+                    }
+                }
                 if (!error.empty()) text(32, 244, error, 14);
             }
         }
@@ -627,7 +857,7 @@ void testMenuLayout() {
     if (button({620, 54, 78, 26}, s.paused ? "Resume" : "Pause")) togglePause();
     if (button({704, 54, 78, 26}, "Run")) resume();
     if (s.paused && button({620, 84, 162, 26}, "Step once")) requestStep();
-    text(32, 110, TextFormat("tick %llu  %s  [P/F1] pause [SPACE] step [R] run [PageUp/PageDown] page",
+    text(32, 110, formatText("tick %llu  %s  [P/F1] pause [SPACE] step [R] run [PageUp/PageDown] page",
          static_cast<unsigned long long>(s.entries), s.paused ? "PAUSED" : "RUNNING"));
     const char* tabs[] = {"Gameplay", "Embedded", "Camera", "Generic", "Manager"};
     for (int i = 0; i < 5; ++i)
@@ -636,27 +866,32 @@ void testMenuLayout() {
     const uint8_t* records[] = {s.gameplay.data(), s.embedded.data(), s.camera.data(), s.generic.data()};
     const size_t sizes[] = {s.gameplay.size(), s.embedded.size(), s.camera.size(), s.generic.size()};
     if (page < 4) {
-        text(32, 136, TextFormat("record @ %08X", page == 0 ? 0x3aa100 : page == 1 ? 0x3b0c54 : page == 2 ? 0x346f80 : 0x346850));
+        text(32, 136, formatText("record @ %08X", page == 0 ? 0x3aa100 : page == 1 ? 0x3b0c54 : page == 2 ? 0x346f80 : 0x346850));
         int lines = (static_cast<int>(sizes[page]) + 15) / 16;
         for (int i = 0; i < lines; ++i)
-            text(32, 160 + i * 20, TextFormat("+%02X  %s", i * 16, hex(records[page] + i * 16, std::min<size_t>(16, sizes[page] - i * 16)).c_str()));
+            text(32, 160 + i * 20, formatText("+%02X  %s", i * 16, hex(records[page] + i * 16, std::min<size_t>(16, sizes[page] - i * 16)).c_str()));
         if (page == 2) {
             float a{}, b{}; std::memcpy(&a, s.camera.data() + 8, 4); std::memcpy(&b, s.camera.data() + 12, 4);
             uint32_t flag{}; std::memcpy(&flag, s.camera.data() + 0x10, 4);
-            text(32, 180, TextFormat("camera floats: %.4f  %.4f  flag +10=%08X", a, b, flag));
+            text(32, 180, formatText("camera floats: %.4f  %.4f  flag +10=%08X", a, b, flag));
         }
         if (page == 3) {
             uint32_t priorityA{}, priorityB{};
             std::memcpy(&priorityA, s.generic.data() + 0x7c, 4); std::memcpy(&priorityB, s.generic.data() + 0x80, 4);
-            text(32, 326, TextFormat("mode=%02X", s.generic[0x11]));
-            text(32, 348, TextFormat("state words=%s", hex(s.generic.data() + 0x30, 0x30).c_str()));
-            text(32, 370, TextFormat("priority +7C=%08X +80=%08X", priorityA, priorityB));
+            text(32, 326, formatText("mode=%02X", s.generic[0x11]));
+            text(32, 348, formatText("state words=%s", hex(s.generic.data() + 0x30, 0x30).c_str()));
+            text(32, 370, formatText("priority +7C=%08X +80=%08X", priorityA, priorityB));
         }
     } else {
         for (int i = 0; i < 48; ++i)
-            text(32 + (i / 24) * 370, 140 + (i % 24) * 14, TextFormat("%08X: %08X", 0x3b4c20 + i * 4, s.manager[i]), 14);
-        text(32, 480, TextFormat("flags @ 003B4C9C = %08X (highlight=%u)", s.flags, (s.flags >> 4) & 1));
+            text(32 + (i / 24) * 370, 140 + (i % 24) * 14, formatText("%08X: %08X", 0x3b4c20 + i * 4, s.manager[i]), 14);
+        text(32, 480, formatText("flags @ 003B4C9C = %08X (highlight=%u)", s.flags, (s.flags >> 4) & 1));
     }
+    }
+    publishedCaptureActive.store(testMenuEnabled() && captureType>=0,std::memory_order_release);
+    if(bindingCaptureCompleted) {
+        publishedCaptureCompleted.store(true,std::memory_order_release);
+        bindingCaptureCompleted=false;
     }
 }
 }

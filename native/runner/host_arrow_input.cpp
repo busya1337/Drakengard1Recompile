@@ -39,12 +39,78 @@ HWND rawMouseWindow{};
 HINSTANCE rawMouseInstance{};
 bool rawMouseClassRegistered{},rawMouseEnabled{};
 float rawMouseDx{},rawMouseDy{},rawMouseWheel{};
+std::array<bool,static_cast<std::size_t>(drakengard::ControlKey::Count)> rawKeyEdges{};
+std::array<bool,static_cast<std::size_t>(drakengard::ControlKey::Count)> rawKeyDown{};
+int rawVirtualKey(drakengard::ControlKey control) {
+    using drakengard::ControlKey;
+    const auto index=static_cast<std::size_t>(control);
+    if(control>=ControlKey::A&&control<=ControlKey::Z)return 'A'+index-static_cast<std::size_t>(ControlKey::A);
+    if(control>=ControlKey::Num0&&control<=ControlKey::Num9)return '0'+index-static_cast<std::size_t>(ControlKey::Num0);
+    if(control>=ControlKey::F1&&control<=ControlKey::F12)return VK_F1+index-static_cast<std::size_t>(ControlKey::F1);
+    switch(control) {
+    case ControlKey::Up:return VK_UP;case ControlKey::Down:return VK_DOWN;
+    case ControlKey::Left:return VK_LEFT;case ControlKey::Right:return VK_RIGHT;
+    case ControlKey::Enter:return VK_RETURN;case ControlKey::Backspace:return VK_BACK;
+    case ControlKey::Tab:return VK_TAB;case ControlKey::Space:return VK_SPACE;
+    case ControlKey::Escape:return VK_ESCAPE;case ControlKey::Insert:return VK_INSERT;
+    case ControlKey::Delete:return VK_DELETE;case ControlKey::Home:return VK_HOME;
+    case ControlKey::End:return VK_END;case ControlKey::PageUp:return VK_PRIOR;
+    case ControlKey::PageDown:return VK_NEXT;case ControlKey::Minus:return VK_OEM_MINUS;
+    case ControlKey::Equal:return VK_OEM_PLUS;case ControlKey::LeftBracket:return VK_OEM_4;
+    case ControlKey::RightBracket:return VK_OEM_6;case ControlKey::Backslash:return VK_OEM_5;
+    case ControlKey::Semicolon:return VK_OEM_1;case ControlKey::Apostrophe:return VK_OEM_7;
+    case ControlKey::Comma:return VK_OEM_COMMA;case ControlKey::Period:return VK_OEM_PERIOD;
+    case ControlKey::Slash:return VK_OEM_2;case ControlKey::Grave:return VK_OEM_3;
+    case ControlKey::LeftShift:return VK_LSHIFT;case ControlKey::RightShift:return VK_RSHIFT;
+    case ControlKey::LeftCtrl:return VK_LCONTROL;case ControlKey::RightCtrl:return VK_RCONTROL;
+    case ControlKey::LeftAlt:return VK_LMENU;case ControlKey::RightAlt:return VK_RMENU;
+    default:return 0;
+    }
+}
 LRESULT CALLBACK rawMouseWindowProc(HWND window,UINT message,WPARAM wParam,LPARAM lParam) {
     if(message==WM_INPUT) {
         RAWINPUT input{};
         UINT size=sizeof(input);
         if(GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam),RID_INPUT,&input,&size,
-                           sizeof(RAWINPUTHEADER))==size && input.header.dwType==RIM_TYPEMOUSE) {
+                           sizeof(RAWINPUTHEADER))==size && input.header.dwType==RIM_TYPEKEYBOARD) {
+            {
+                auto vk=input.data.keyboard.VKey;
+                const auto flags=input.data.keyboard.Flags;
+                if(vk==VK_SHIFT)vk=MapVirtualKeyW(input.data.keyboard.MakeCode,MAPVK_VSC_TO_VK_EX);
+                else if(vk==VK_CONTROL)vk=(flags&RI_KEY_E0)?VK_RCONTROL:VK_LCONTROL;
+                else if(vk==VK_MENU)vk=(flags&RI_KEY_E0)?VK_RMENU:VK_LMENU;
+                drakengard::ControlKey key=drakengard::ControlKey::None;
+                if(vk>='A'&&vk<='Z')key=static_cast<drakengard::ControlKey>(static_cast<int>(drakengard::ControlKey::A)+vk-'A');
+                else if(vk>='0'&&vk<='9')key=static_cast<drakengard::ControlKey>(static_cast<int>(drakengard::ControlKey::Num0)+vk-'0');
+                else if(vk>=VK_F1&&vk<=VK_F12)key=static_cast<drakengard::ControlKey>(static_cast<int>(drakengard::ControlKey::F1)+vk-VK_F1);
+                else if(vk==VK_UP)key=drakengard::ControlKey::Up;else if(vk==VK_DOWN)key=drakengard::ControlKey::Down;
+                else if(vk==VK_LEFT)key=drakengard::ControlKey::Left;else if(vk==VK_RIGHT)key=drakengard::ControlKey::Right;
+                else {
+                    constexpr std::pair<WORD,drakengard::ControlKey> map[]{
+                        {VK_RETURN,drakengard::ControlKey::Enter},{VK_BACK,drakengard::ControlKey::Backspace},
+                        {VK_TAB,drakengard::ControlKey::Tab},{VK_SPACE,drakengard::ControlKey::Space},
+                        {VK_ESCAPE,drakengard::ControlKey::Escape},{VK_INSERT,drakengard::ControlKey::Insert},
+                        {VK_DELETE,drakengard::ControlKey::Delete},{VK_HOME,drakengard::ControlKey::Home},
+                        {VK_END,drakengard::ControlKey::End},{VK_PRIOR,drakengard::ControlKey::PageUp},
+                        {VK_NEXT,drakengard::ControlKey::PageDown},{VK_OEM_MINUS,drakengard::ControlKey::Minus},
+                        {VK_OEM_PLUS,drakengard::ControlKey::Equal},{VK_OEM_4,drakengard::ControlKey::LeftBracket},
+                        {VK_OEM_6,drakengard::ControlKey::RightBracket},{VK_OEM_5,drakengard::ControlKey::Backslash},
+                        {VK_OEM_1,drakengard::ControlKey::Semicolon},{VK_OEM_7,drakengard::ControlKey::Apostrophe},
+                        {VK_OEM_COMMA,drakengard::ControlKey::Comma},{VK_OEM_PERIOD,drakengard::ControlKey::Period},
+                        {VK_OEM_2,drakengard::ControlKey::Slash},{VK_OEM_3,drakengard::ControlKey::Grave},
+                        {VK_LSHIFT,drakengard::ControlKey::LeftShift},{VK_RSHIFT,drakengard::ControlKey::RightShift},
+                        {VK_LCONTROL,drakengard::ControlKey::LeftCtrl},{VK_RCONTROL,drakengard::ControlKey::RightCtrl},
+                        {VK_LMENU,drakengard::ControlKey::LeftAlt},{VK_RMENU,drakengard::ControlKey::RightAlt}};
+                    for(const auto& [code,control]:map)if(code==vk){key=control;break;}
+                }
+                if(key!=drakengard::ControlKey::None) {
+                    const auto index=static_cast<std::size_t>(key);
+                    const bool down=(flags&RI_KEY_BREAK)==0;
+                    if(down&&!rawKeyDown[index])rawKeyEdges[index]=true;
+                    rawKeyDown[index]=down;
+                }
+            }
+        } else if(input.header.dwType==RIM_TYPEMOUSE) {
             if(!(input.data.mouse.usFlags&MOUSE_MOVE_ABSOLUTE)) {
                 rawMouseDx+=static_cast<float>(input.data.mouse.lLastX);
                 rawMouseDy+=static_cast<float>(input.data.mouse.lLastY);
@@ -61,8 +127,10 @@ const bool xlibThreadingInitialized=XInitThreads()!=0;
 Window inputWindow{};
 ::Window rootWindow{};
 std::array<KeyCode,static_cast<std::size_t>(drakengard::ControlKey::Count)> keycodes{};
+std::array<bool,static_cast<std::size_t>(drakengard::ControlKey::Count)> rawKeyDown{};
 int padFd=-1, padTarget=-1;
 std::array<bool,16> padButtons{};
+std::array<bool,16> padEdges{};
 std::array<float,4> padAxes{};
 std::array<input_absinfo,4> padAbs{};
 std::array<bool,4> padAbsValid{};
@@ -182,13 +250,16 @@ bool openPad(int target) {
     return false;
 }
 void updateDpad() {
+    const std::array<bool,4> old{padButtons[4],padButtons[5],padButtons[6],padButtons[7]};
     padButtons[4]=padKeyDpad[0]||hatY<0;
     padButtons[5]=padKeyDpad[1]||hatY>0;
     padButtons[6]=padKeyDpad[2]||hatX<0;
     padButtons[7]=padKeyDpad[3]||hatX>0;
+    for(std::size_t i=0;i<4;++i)padEdges[4+i]|=!old[i]&&padButtons[4+i];
 }
 void clearPadState() {
     padButtons.fill(false);padAxes.fill(0);padKeyDpad.fill(false);
+    padEdges.fill(false);
     hatX=hatY=0;padAbsValid.fill(false);
     triggerAbsValid.fill(false);
     for(auto& trigger:triggers)trigger.clear();
@@ -210,16 +281,16 @@ void readPadEvents() {
             }
             if(e.type==EV_KEY) {
                 switch(e.code) {
-                case BTN_SOUTH: padButtons[0]=e.value!=0; break; case BTN_EAST: padButtons[1]=e.value!=0; break;
-                case BTN_NORTH: padButtons[xboxLayout?3:2]=e.value!=0; break;
-                case BTN_WEST: padButtons[xboxLayout?2:3]=e.value!=0; break;
-                case BTN_DPAD_UP: padKeyDpad[0]=e.value!=0; break; case BTN_DPAD_DOWN: padKeyDpad[1]=e.value!=0; break;
-                case BTN_DPAD_LEFT: padKeyDpad[2]=e.value!=0; break; case BTN_DPAD_RIGHT: padKeyDpad[3]=e.value!=0; break;
-                case BTN_START:padButtons[8]=e.value!=0;break; case BTN_SELECT:case BTN_BACK:padButtons[9]=e.value!=0;break;
-                case BTN_TL:padButtons[10]=e.value!=0;break;case BTN_TR:padButtons[11]=e.value!=0;break;
-                case BTN_TL2:triggers[0].digitalDown=e.value!=0;padButtons[12]=triggers[0].down();break;
-                case BTN_TR2:triggers[1].digitalDown=e.value!=0;padButtons[13]=triggers[1].down();break;
-                case BTN_THUMBL:padButtons[14]=e.value!=0;break;case BTN_THUMBR:padButtons[15]=e.value!=0;break;
+                case BTN_SOUTH: padEdges[0]|=e.value==1;padButtons[0]=e.value!=0; break; case BTN_EAST: padEdges[1]|=e.value==1;padButtons[1]=e.value!=0; break;
+                case BTN_NORTH: padEdges[xboxLayout?3:2]|=e.value==1;padButtons[xboxLayout?3:2]=e.value!=0; break;
+                case BTN_WEST: padEdges[xboxLayout?2:3]|=e.value==1;padButtons[xboxLayout?2:3]=e.value!=0; break;
+                case BTN_DPAD_UP: padEdges[4]|=e.value==1;padKeyDpad[0]=e.value!=0; break; case BTN_DPAD_DOWN: padEdges[5]|=e.value==1;padKeyDpad[1]=e.value!=0; break;
+                case BTN_DPAD_LEFT: padEdges[6]|=e.value==1;padKeyDpad[2]=e.value!=0; break; case BTN_DPAD_RIGHT: padEdges[7]|=e.value==1;padKeyDpad[3]=e.value!=0; break;
+                case BTN_START:padEdges[8]|=e.value==1;padButtons[8]=e.value!=0;break; case BTN_SELECT:case BTN_BACK:padEdges[9]|=e.value==1;padButtons[9]=e.value!=0;break;
+                case BTN_TL:padEdges[10]|=e.value==1;padButtons[10]=e.value!=0;break;case BTN_TR:padEdges[11]|=e.value==1;padButtons[11]=e.value!=0;break;
+                case BTN_TL2:padEdges[12]|=e.value==1;triggers[0].digitalDown=e.value!=0;padButtons[12]=triggers[0].down();break;
+                case BTN_TR2:padEdges[13]|=e.value==1;triggers[1].digitalDown=e.value!=0;padButtons[13]=triggers[1].down();break;
+                case BTN_THUMBL:padEdges[14]|=e.value==1;padButtons[14]=e.value!=0;break;case BTN_THUMBR:padEdges[15]|=e.value==1;padButtons[15]=e.value!=0;break;
                 }
                 updateDpad();
             } else if(e.type==EV_ABS) {
@@ -229,9 +300,11 @@ void readPadEvents() {
                 }
                 constexpr unsigned triggerCodes[]{ABS_Z,ABS_RZ};
                 for(std::size_t j=0;j<2;++j) if(e.code==triggerCodes[j]&&triggerAbsValid[j]) {
+                    const bool wasDown=triggers[j].down();
                     triggerAbs[j].value=e.value;
                     triggers[j].analogFraction=hostAnalogTriggerFraction(e.value,triggerAbs[j].minimum,triggerAbs[j].maximum);
                     padButtons[12+j]=triggers[j].down();
+                    padEdges[12+j]|=!wasDown&&padButtons[12+j];
                 }
                 if(e.code==ABS_HAT0X)hatX=e.value;
                 if(e.code==ABS_HAT0Y)hatY=e.value;
@@ -253,15 +326,23 @@ void openRawMouse() {
     if(!rawMouseClassRegistered&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return;
     rawMouseWindow=CreateWindowExW(0,className,L"",0,0,0,0,0,HWND_MESSAGE,nullptr,rawMouseInstance,nullptr);
     if(!rawMouseWindow)return;
-    RAWINPUTDEVICE device{0x01,0x02,RIDEV_INPUTSINK,rawMouseWindow};
-    rawMouseEnabled=RegisterRawInputDevices(&device,1,sizeof(device))!=FALSE;
+    RAWINPUTDEVICE devices[]{{0x01,0x02,RIDEV_INPUTSINK,rawMouseWindow},
+                             {0x01,0x06,RIDEV_INPUTSINK,rawMouseWindow}};
+    rawMouseEnabled=RegisterRawInputDevices(devices,2,sizeof(RAWINPUTDEVICE))!=FALSE;
+    if(rawMouseEnabled)for(std::size_t i=1;i<rawKeyDown.size();++i) {
+        const int key=rawVirtualKey(static_cast<drakengard::ControlKey>(i));
+        rawKeyDown[i]=key&&(GetAsyncKeyState(key)&0x8000)!=0;
+    }
 }
 void closeRawMouse() {
     if(rawMouseEnabled) {
-        RAWINPUTDEVICE device{0x01,0x02,RIDEV_REMOVE,nullptr};
-        RegisterRawInputDevices(&device,1,sizeof(device));
+        RAWINPUTDEVICE devices[]{{0x01,0x02,RIDEV_REMOVE,nullptr},
+                                 {0x01,0x06,RIDEV_REMOVE,nullptr}};
+        RegisterRawInputDevices(devices,2,sizeof(RAWINPUTDEVICE));
     }
     rawMouseEnabled=false;
+    rawKeyEdges.fill(false);
+    rawKeyDown.fill(false);
     if(rawMouseWindow)DestroyWindow(rawMouseWindow);
     rawMouseWindow=nullptr;
     if(rawMouseClassRegistered)UnregisterClassW(L"DrakengardHostInputWorkerRawMouse",rawMouseInstance);
@@ -281,15 +362,24 @@ void openRawMouse() {
        major<2||(major==2&&minor<1))return;
     unsigned char maskBytes[XIMaskLen(XI_LASTEVENT)]{};
     XISetMask(maskBytes,XI_RawMotion);
+    XISetMask(maskBytes,XI_RawKeyPress);
+    XISetMask(maskBytes,XI_RawKeyRelease);
     XISetMask(maskBytes,XI_RawButtonPress);
     XISetMask(maskBytes,XI_RawButtonRelease);
     XIEventMask mask{XIAllMasterDevices,static_cast<int>(sizeof(maskBytes)),maskBytes};
     if(xiSelectEvents(inputDisplay,rootWindow,&mask,1)!=Success)return;
     XFlush(inputDisplay);
     xiRawMotion=true;
+    char keys[32]{};
+    XQueryKeymap(inputDisplay,keys);
+    for(std::size_t i=1;i<keycodes.size();++i) {
+        const auto code=keycodes[i];
+        if(code)rawKeyDown[i]=(keys[code>>3]&(1<<(code&7)))!=0;
+    }
 }
 void closeRawMouse() {
     xiRawMotion=false;xiQueryVersion=nullptr;xiSelectEvents=nullptr;xiOpcode=-1;
+    rawKeyDown.fill(false);
     if(xiLibrary)dlclose(xiLibrary);
     xiLibrary=nullptr;
 }
@@ -345,32 +435,10 @@ bool hostPlatformInputSample(int gamepadIndex,HostPlatformSample& out) {
 #ifdef _WIN32
     out.focused=GetForegroundWindow()==inputWindow;
     for(std::size_t i=1;i<out.keyDown.size();++i) {
-        int key=0;
-        const auto control=static_cast<drakengard::ControlKey>(i);
-        if(control>=drakengard::ControlKey::A&&control<=drakengard::ControlKey::Z)key='A'+i-static_cast<std::size_t>(drakengard::ControlKey::A);
-        else if(control>=drakengard::ControlKey::Num0&&control<=drakengard::ControlKey::Num9)key='0'+i-static_cast<std::size_t>(drakengard::ControlKey::Num0);
-        else if(control>=drakengard::ControlKey::F1&&control<=drakengard::ControlKey::F12)key=VK_F1+i-static_cast<std::size_t>(drakengard::ControlKey::F1);
-        else switch(control) {
-        case drakengard::ControlKey::Up:key=VK_UP;break;case drakengard::ControlKey::Down:key=VK_DOWN;break;
-        case drakengard::ControlKey::Left:key=VK_LEFT;break;case drakengard::ControlKey::Right:key=VK_RIGHT;break;
-        case drakengard::ControlKey::Enter:key=VK_RETURN;break;case drakengard::ControlKey::Backspace:key=VK_BACK;break;
-        case drakengard::ControlKey::Tab:key=VK_TAB;break;case drakengard::ControlKey::Space:key=VK_SPACE;break;
-        case drakengard::ControlKey::Escape:key=VK_ESCAPE;break;case drakengard::ControlKey::Insert:key=VK_INSERT;break;
-        case drakengard::ControlKey::Delete:key=VK_DELETE;break;case drakengard::ControlKey::Home:key=VK_HOME;break;
-        case drakengard::ControlKey::End:key=VK_END;break;case drakengard::ControlKey::PageUp:key=VK_PRIOR;break;
-        case drakengard::ControlKey::PageDown:key=VK_NEXT;break;case drakengard::ControlKey::Minus:key=VK_OEM_MINUS;break;
-        case drakengard::ControlKey::Equal:key=VK_OEM_PLUS;break;case drakengard::ControlKey::LeftBracket:key=VK_OEM_4;break;
-        case drakengard::ControlKey::RightBracket:key=VK_OEM_6;break;case drakengard::ControlKey::Backslash:key=VK_OEM_5;break;
-        case drakengard::ControlKey::Semicolon:key=VK_OEM_1;break;case drakengard::ControlKey::Apostrophe:key=VK_OEM_7;break;
-        case drakengard::ControlKey::Comma:key=VK_OEM_COMMA;break;case drakengard::ControlKey::Period:key=VK_OEM_PERIOD;break;
-        case drakengard::ControlKey::Slash:key=VK_OEM_2;break;case drakengard::ControlKey::Grave:key=VK_OEM_3;break;
-        case drakengard::ControlKey::LeftShift:key=VK_LSHIFT;break;case drakengard::ControlKey::RightShift:key=VK_RSHIFT;break;
-        case drakengard::ControlKey::LeftCtrl:key=VK_LCONTROL;break;case drakengard::ControlKey::RightCtrl:key=VK_RCONTROL;break;
-        case drakengard::ControlKey::LeftAlt:key=VK_LMENU;break;case drakengard::ControlKey::RightAlt:key=VK_RMENU;break;
-        default:break;
-        }
+        const int key=rawVirtualKey(static_cast<drakengard::ControlKey>(i));
         if(key)out.keyDown[i]=(GetAsyncKeyState(key)&0x8000)!=0;
     }
+    // GetAsyncKeyState is state-only; taps between polls are unavailable when Raw Input cannot open.
     POINT point{},center{};
     RECT client{};
     if(GetCursorPos(&point) && GetClientRect(inputWindow,&client)) {
@@ -388,6 +456,9 @@ bool hostPlatformInputSample(int gamepadIndex,HostPlatformSample& out) {
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
+        out.keyDown=rawKeyDown;
+        out.keyPressedEdges=rawKeyEdges;
+        rawKeyEdges.fill(false);
         out.mouseRelativeValid=true;
         out.mouseRelDx=rawMouseDx;out.mouseRelDy=rawMouseDy;
         out.mouseWheel=rawMouseWheel;
@@ -438,6 +509,13 @@ bool hostPlatformInputSample(int gamepadIndex,HostPlatformSample& out) {
                 if(button->detail==1) rawMouseButtons[0]=down;
                 if(event.xcookie.evtype==XI_RawButtonPress&&button->detail==4) rawMouseWheel+=1.f;
                 if(event.xcookie.evtype==XI_RawButtonPress&&button->detail==5) rawMouseWheel-=1.f;
+            } else if(event.xcookie.evtype==XI_RawKeyPress||event.xcookie.evtype==XI_RawKeyRelease) {
+                const auto* key=static_cast<const XIRawEvent*>(event.xcookie.data);
+                const bool down=event.xcookie.evtype==XI_RawKeyPress;
+                for(std::size_t i=1;i<keycodes.size();++i)if(keycodes[i]==key->detail) {
+                    if(down&&!rawKeyDown[i])out.keyPressedEdges[i]=true;
+                    rawKeyDown[i]=down;
+                }
             } else if(event.xcookie.evtype==XI_RawMotion) {
                 const auto* motion=static_cast<const XIRawEvent*>(event.xcookie.data);
                 const double* values=motion->raw_values?motion->raw_values:motion->valuators.values;
@@ -453,9 +531,14 @@ bool hostPlatformInputSample(int gamepadIndex,HostPlatformSample& out) {
             }
             XFreeEventData(inputDisplay,&event.xcookie);
         }
+        out.keyDown=rawKeyDown;
         out.mouseRelativeValid=true;
         out.mouseRelDx=static_cast<float>(dx);out.mouseRelDy=static_cast<float>(dy);
         out.mouseLeft=rawMouseButtons[0];out.mouseWheel=rawMouseWheel;rawMouseWheel=0;
+    }
+    if(xiRawMotion) {
+        // XQueryKeymap reports held state; raw edges retain taps within this poll batch.
+        // raw events are drained above, after state sampling.
     }
     const auto now=std::chrono::steady_clock::now();
     if(gamepadIndex!=padTarget) {
@@ -465,10 +548,11 @@ bool hostPlatformInputSample(int gamepadIndex,HostPlatformSample& out) {
     if(gamepadIndex>=0&&padFd<0&&now>=nextScan) {
         nextScan=now+std::chrono::seconds(1);openPad(gamepadIndex);
     }
+    padEdges.fill(false);
     if(padFd>=0) {
         readPadEvents();
         if(padFd>=0) {
-            out.gamepadConnected=true;out.padButtons=padButtons;out.padAxes=padAxes;
+            out.gamepadConnected=true;out.padButtons=padButtons;out.padPressedEdges=padEdges;out.padAxes=padAxes;
         }
     }
 #endif

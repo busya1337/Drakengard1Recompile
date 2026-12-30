@@ -417,6 +417,9 @@ int main(int argc, char** argv) {
             if (error) error->clear();
             return true;
         });
+    struct TestMenuShutdownGuard {
+        ~TestMenuShutdownGuard() { drakengard::testMenuShutdown(); }
+    } testMenuShutdownGuard;
     setDefaultEnvironment(iniMode);
     if (!nativeSaveDir)
         nativeSaveDir = iniMode ? (base / "saves") : (std::filesystem::current_path() / "saves");
@@ -532,6 +535,7 @@ int main(int argc, char** argv) {
         catch (...) {
             stopHostInputThread();
             releaseDirectMouseCapture();
+            drakengard::testMenuShutdown();
             drakengard::trace::checkpoint(6);
             drakengard::dumpEeWatchedWrites();
             try { diagnostics.capture.saveFinal(runtime->gs()); }
@@ -540,6 +544,7 @@ int main(int argc, char** argv) {
         }
         stopHostInputThread();
         releaseDirectMouseCapture();
+        drakengard::testMenuShutdown();
         drakengard::trace::checkpoint(7);
         drakengard::dumpEeWatchedWrites();
         diagnostics.capture.saveFinal(runtime->gs());
@@ -548,6 +553,7 @@ int main(int argc, char** argv) {
     } catch (const std::exception& error) {
         stopHostInputThread();
         releaseDirectMouseCapture();
+        drakengard::testMenuShutdown();
         std::cerr << "Native blocker: " << error.what() << '\n';
         return 6;
     }

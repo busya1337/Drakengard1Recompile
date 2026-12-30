@@ -10,8 +10,10 @@
 struct HostPlatformSample {
     bool focused{};
     std::array<bool, static_cast<std::size_t>(drakengard::ControlKey::Count)> keyDown{};
+    std::array<bool, static_cast<std::size_t>(drakengard::ControlKey::Count)> keyPressedEdges{};
     bool gamepadConnected{};
     std::array<bool, 16> padButtons{};
+    std::array<bool, 16> padPressedEdges{};
     std::array<float, 4> padAxes{};
     bool mouseValid{};
     float mouseX{}, mouseY{};

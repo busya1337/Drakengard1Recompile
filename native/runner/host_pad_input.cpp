@@ -23,6 +23,7 @@
 namespace {
 drakengard::ControlSettings controlSettings = drakengard::ControlSettings::defaults();
 std::recursive_mutex controlSettingsMutex;
+std::atomic<uint64_t> controlSettingsGeneration{};
 
 int raylibKey(drakengard::ControlKey key) {
     using drakengard::ControlKey;
@@ -111,6 +112,7 @@ bool hostControlKeyBound(ControlKey key) {
 void applyHostPadControls(const drakengard::ControlSettings& controls) {
     std::lock_guard lock(controlSettingsMutex);
     controlSettings = controls;
+    controlSettingsGeneration.fetch_add(1, std::memory_order_release);
 }
 
 bool configureHostPadWindow() {
@@ -199,15 +201,18 @@ void inputWorkerMain() {
         return;
     }
     drakengard::ControlSettings settings;
+    uint64_t lastPublishedGeneration{};
     {
         std::lock_guard lock(controlSettingsMutex);
         settings=controlSettings;
+        lastPublishedGeneration=controlSettingsGeneration.load(std::memory_order_relaxed);
     }
     std::array<bool,static_cast<std::size_t>(drakengard::ControlKey::Count)> previousKeys{};
     std::array<bool,16> previousPad{};
     bool previousMouseLeft=false;
     float mouseWheelRemainder{};
     bool suppressed=false, mouseWasActive=false, mouseHadSample=false, previousMouseRelative=false;
+    bool previousPhysicalPadConnected=false, previousFocused=true;
     float previousMouseX{},previousMouseY{};
     uint16_t previousButtons=0xffff;
     drakengard::PadControl controller;
@@ -224,9 +229,11 @@ void inputWorkerMain() {
         if(samples)maxGap=std::max(maxGap,now-lastSample);
         lastSample=now;
         ++samples;
+        uint64_t settingsGeneration{};
         {
             std::lock_guard lock(controlSettingsMutex);
             settings=controlSettings;
+            settingsGeneration=controlSettingsGeneration.load(std::memory_order_relaxed);
         }
         const auto& profile=settings.activeProfile();
         HostPlatformSample physical;
@@ -242,7 +249,8 @@ void inputWorkerMain() {
             for(std::size_t i=0;i<physical.keyDown.size();++i) ui.keyDown[i]=physical.keyDown[i];
         }
         if (physical.focused) {
-            for (std::size_t i=1;i<physical.keyDown.size();++i) ui.keyTapped[i]=physical.keyDown[i]&&!previousKeys[i];
+            for (std::size_t i=1;i<physical.keyDown.size();++i)
+                ui.keyTapped[i]=physical.keyPressedEdges[i]||(physical.keyDown[i]&&!previousKeys[i]);
             ui.mouseX=physical.mouseX; ui.mouseY=physical.mouseY; ui.mouseLeftDown=physical.mouseLeft;
             ui.mouseLeftTapped=physical.mouseLeft&&!previousMouseLeft;
             const float wheel=mouseWheelRemainder+physical.mouseWheel;
@@ -250,7 +258,8 @@ void inputWorkerMain() {
             mouseWheelRemainder=wheel-ui.mouseWheel;
             ui.gamepadConnected=physical.gamepadConnected;
             for(std::size_t i=0;i<16;++i) ui.padDown[i]=physical.padButtons[i];
-            for(std::size_t i=0;i<16;++i) ui.padTapped[i]=physical.padButtons[i]&&!previousPad[i];
+            for(std::size_t i=0;i<16;++i)
+                ui.padTapped[i]=physical.padPressedEdges[i]||(physical.padButtons[i]&&!previousPad[i]);
         } else {
             mouseWheelRemainder=0.f;
         }
@@ -260,16 +269,24 @@ void inputWorkerMain() {
         drakengard::testMenuApplyNativeInput(ui);
         const bool menu=drakengard::testMenuEnabled();
         const bool captureNow=drakengard::testMenuBindingCaptureActive();
-        if (physical.focused && ui.keyTapped[static_cast<std::size_t>(drakengard::ControlKey::F8)] && drakengard::gsFieldHotkeyEnabled())
+        const bool consumedByCapture=captureNow;
+        if (!consumedByCapture && physical.focused && ui.keyTapped[static_cast<std::size_t>(drakengard::ControlKey::F8)] && drakengard::gsFieldHotkeyEnabled())
             drakengard::testMenuQueueUiAction(drakengard::HostUiAction::ArmFieldCapture);
-        if (physical.focused && ui.keyTapped[static_cast<std::size_t>(drakengard::ControlKey::F11)])
+        if (!consumedByCapture && physical.focused && ui.keyTapped[static_cast<std::size_t>(drakengard::ControlKey::F11)])
             drakengard::testMenuQueueUiAction(drakengard::HostUiAction::ToggleBorderless);
-        if (physical.focused && ui.keyTapped[static_cast<std::size_t>(drakengard::ControlKey::F9)] &&
+        if (!consumedByCapture && physical.focused && ui.keyTapped[static_cast<std::size_t>(drakengard::ControlKey::F9)] &&
             !drakengard::liveFpsOverlayHidden().load(std::memory_order_relaxed) &&
             !drakengard::hostControlKeyBound(drakengard::ControlKey::F9))
             drakengard::testMenuQueueUiAction(drakengard::HostUiAction::TogglePerfOverlay);
+        std::unique_lock settingsPublishLock(controlSettingsMutex);
+        const uint64_t currentSettingsGeneration=controlSettingsGeneration.load(std::memory_order_relaxed);
+        const bool settingsChanged=settingsGeneration!=lastPublishedGeneration ||
+            currentSettingsGeneration!=settingsGeneration;
+        if (settingsChanged) lastPublishedGeneration=currentSettingsGeneration;
         if (virtualPadEnabled && captureNow) suppressed=true;
-        if (virtualPadEnabled && commandPath) {
+        if (virtualPadEnabled && settingsChanged) {
+            publishCaptureNeutral();
+        } else if (virtualPadEnabled && commandPath) {
             const bool physicalActive=std::any_of(physical.keyDown.begin(),physical.keyDown.end(),[](bool v){return v;}) ||
                 std::any_of(physical.padButtons.begin(),physical.padButtons.end(),[](bool v){return v;}) ||
                 std::any_of(physical.padAxes.begin(),physical.padAxes.end(),[](float v){return std::abs(v)>.4f;});
@@ -302,6 +319,7 @@ void inputWorkerMain() {
             } else if (sample.focused) {
                 raw.gamepadConnected=sample.gamepadConnected;
                 raw.padButtons=sample.padButtons;
+                raw.padTapped=sample.padPressedEdges;
                 raw.padAxes=sample.padAxes;
             }
             if (suppressed) {
@@ -318,9 +336,17 @@ void inputWorkerMain() {
             if (suppressed) publishCaptureNeutral();
             else {
                 const auto mapped=drakengard::mapInput(profile,raw);
-                VirtualPadInput input; input.connected=true; input.cancelPending=!sample.focused;
+                VirtualPadInput input; input.connected=true;
+                input.cancelPending=!sample.focused ||
+                    (!drakengard::isKeyboardDevice(profile.device) &&
+                     ((previousPhysicalPadConnected && !sample.gamepadConnected) ||
+                      (previousFocused && !sample.focused)));
+                if (!sample.focused || (!drakengard::isKeyboardDevice(profile.device) && !sample.gamepadConnected)) {
+                    input.buttons=0xffff; input.axes={127,127,127,127}; input.pressure.fill(255);
+                } else {
                 input.buttons=mapped.buttons; input.axes=mapped.axes;
                 for (std::size_t i=0;i<input.pressure.size();++i) input.pressure[i]=mapped.pressure[i];
+                }
                 if (input.buttons!=previousButtons) {
                     std::cerr << "[host-pad-input] buttons=0x" << std::hex << input.buttons << std::dec
                               << " focused=" << sample.focused << '\n';
@@ -330,6 +356,9 @@ void inputWorkerMain() {
                 drakengard::gameInputPublish(0,input);
             }
         }
+        settingsPublishLock.unlock();
+        previousPhysicalPadConnected=physical.gamepadConnected;
+        previousFocused=physical.focused;
         const auto& sample=physical;
         const char* legacy=std::getenv("DRAKENGARD_LEGACY_PAD");
         const char* hidden=std::getenv("DRAKENGARD_DIAGNOSTIC_HIDDEN");

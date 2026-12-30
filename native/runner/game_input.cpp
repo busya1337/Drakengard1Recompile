@@ -73,6 +73,7 @@ void gameInputPublish(uint32_t port, const VirtualPadInput& input) {
     if (input.cancelPending || !input.connected) {
         p.pendingRaw = p.pendingCanonical = 0;
     } else {
+        // The game-step latch is a bitmask: repeated presses merge, not queue.
         p.pendingRaw |= rawDown & ~p.publishedRaw;
         p.pendingCanonical |= canonicalDown & ~p.publishedCanonical;
     }
