@@ -54,6 +54,17 @@ inline bool hostMouseRelativeDiscardFirst(bool wasActive,bool hadSample,bool pre
     return !wasActive || !hadSample || !previousRelative;
 }
 
+inline bool hostFallbackPadDisconnected(bool gamepadProfile, bool focused,
+                                        bool& previousConnected, bool connected) {
+    if (!gamepadProfile || !focused) {
+        previousConnected=false;
+        return false;
+    }
+    const bool disconnected=previousConnected && !connected;
+    previousConnected=connected;
+    return disconnected;
+}
+
 struct HostTriggerState {
     bool digitalDown{};
     float analogFraction{};

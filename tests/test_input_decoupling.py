@@ -168,20 +168,44 @@ int main() {
 
     def test_disconnect_and_focus_cancel_pending_raw_and_canonical_edges(self):
         self.compile_and_run("game_input_source_cancel_test", r'''
+#include "ControlMapper.h"
 #include "game_input.h"
+#include "host_pad_input.h"
 #include <cassert>
 int main() {
     using namespace drakengard;
-    VirtualPadInput input{}; input.connected=true; input.buttons=0xbfff;
+    auto profile=ControlSettings::defaultProfile("gamepad0");
+    profile.buttons[14]=Binding{PadToken::SOUTH};
+    bool previousConnected=false;
+    RawInputState raw{}; raw.gamepadConnected=true; raw.padButtons[0]=true;
+    assert(!hostFallbackPadDisconnected(true,true,previousConnected,raw.gamepadConnected));
+    auto mapped=mapInput(profile,raw);
+    VirtualPadInput input{}; input.connected=true; input.buttons=mapped.buttons;
+    assert(input.buttons==0xbfff);
     gameInputPublish(0,input); // raw 0x4000 -> canonical 0x10
-    input.buttons=0xffff; input.cancelPending=true; // physical disconnect/focus loss
+
+    raw.padButtons[0]=false; raw.gamepadConnected=false;
+    mapped=mapInput(profile,raw);
+    input.buttons=mapped.buttons;
+    input.cancelPending=hostFallbackPadDisconnected(true,true,previousConnected,raw.gamepadConnected);
+    assert(input.cancelPending);
     gameInputPublish(0,input);
     input.cancelPending=false;
     gameInputAdvance(0);
     assert(gameInputRead(GameInputView::Raw,0,GameInputSelector::Pressed)==0);
     assert(gameInputRead(GameInputView::Canonical,0,GameInputSelector::Pressed)==0);
+
+    // A connected sample does not cancel; keyboard and unfocused polling reset the baseline.
+    assert(!hostFallbackPadDisconnected(true,true,previousConnected,true));
+    assert(!hostFallbackPadDisconnected(true,true,previousConnected,true));
+    assert(hostFallbackPadDisconnected(true,true,previousConnected,false));
+    assert(!hostFallbackPadDisconnected(false,true,previousConnected,false));
+    assert(!hostFallbackPadDisconnected(true,true,previousConnected,false));
+    assert(!hostFallbackPadDisconnected(true,false,previousConnected,false));
+    assert(!hostFallbackPadDisconnected(true,true,previousConnected,false));
 }
-''', ("native/runner/game_input.cpp",))
+''', ("native/controls/ControlMapper.cpp", "native/controls/ControlSettings.cpp",
+      "native/runner/game_input.cpp"))
 
     def test_pad_tap_survives_release_through_mapping_and_advance(self):
         self.compile_and_run("pad_tap_publication_test", r'''

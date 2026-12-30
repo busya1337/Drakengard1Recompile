@@ -594,7 +594,11 @@ void pollVirtualPadInput() {
         if (captureSuppressed) { publishCaptureNeutral(); return; }
     }
     const auto mapped=drakengard::mapInput(profile,raw);
-    VirtualPadInput input; input.connected=true; input.cancelPending=!focused;
+    static bool previousPadConnected=false;
+    const bool gamepadProfile=!drakengard::isKeyboardDevice(profile.device);
+    const bool disconnected=hostFallbackPadDisconnected(
+        gamepadProfile,focused,previousPadConnected,raw.gamepadConnected);
+    VirtualPadInput input; input.connected=true; input.cancelPending=!focused || disconnected;
     input.buttons=mapped.buttons; input.axes=mapped.axes;
     for (std::size_t i=0;i<input.pressure.size();++i) input.pressure[i]=mapped.pressure[i];
     static uint16_t previous=0xffff;
