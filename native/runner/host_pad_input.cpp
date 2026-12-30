@@ -71,10 +71,10 @@ drakengard::ControlKey reverseRaylibKey(int key) {
 bool escapeBound() {
     const auto& profile=controlSettings.activeProfile();
     for (const auto& binding:profile.buttons)
-        if (binding.key==drakengard::ControlKey::Escape) return true;
+        if (drakengard::bindingKey(binding)==drakengard::ControlKey::Escape) return true;
     for (const auto& direction:profile.directions)
         for (const auto& binding:direction)
-            if (binding.key==drakengard::ControlKey::Escape) return true;
+            if (drakengard::bindingKey(binding)==drakengard::ControlKey::Escape) return true;
     return false;
 }
 
@@ -123,22 +123,26 @@ bool mouseCaptured{};
 bool discardMouseSample{};
 bool captureSuppressed{};
 bool physicalControlsReleased(const drakengard::ControlProfile& profile) {
-    for (int i=1;i<static_cast<int>(drakengard::ControlKey::Count);++i) {
-        const int key=raylibKey(static_cast<drakengard::ControlKey>(i));
-        if (key!=KEY_NULL && IsKeyDown(key)) return false;
+    if (drakengard::isKeyboardDevice(profile.device)) {
+        for (int i=1;i<static_cast<int>(drakengard::ControlKey::Count);++i) {
+            const int key=raylibKey(static_cast<drakengard::ControlKey>(i));
+            if (key!=KEY_NULL && IsKeyDown(key)) return false;
+        }
+        for (int key=GetKeyPressed();key;key=GetKeyPressed())
+            if (reverseRaylibKey(key)!=drakengard::ControlKey::None) return false;
+        return true;
     }
-    for (int key=GetKeyPressed();key;key=GetKeyPressed())
-        if (reverseRaylibKey(key)!=drakengard::ControlKey::None) return false;
-    if (!IsGamepadAvailable(profile.device)) return true;
+    const int device=drakengard::gamepadIndex(profile.device);
+    if (device<0 || !IsGamepadAvailable(device)) return true;
     constexpr int buttons[]{GAMEPAD_BUTTON_RIGHT_FACE_DOWN,GAMEPAD_BUTTON_RIGHT_FACE_RIGHT,
         GAMEPAD_BUTTON_RIGHT_FACE_UP,GAMEPAD_BUTTON_RIGHT_FACE_LEFT,GAMEPAD_BUTTON_LEFT_FACE_UP,
         GAMEPAD_BUTTON_LEFT_FACE_DOWN,GAMEPAD_BUTTON_LEFT_FACE_LEFT,GAMEPAD_BUTTON_LEFT_FACE_RIGHT,
         GAMEPAD_BUTTON_MIDDLE_RIGHT,GAMEPAD_BUTTON_MIDDLE_LEFT,GAMEPAD_BUTTON_LEFT_TRIGGER_1,
         GAMEPAD_BUTTON_RIGHT_TRIGGER_1,GAMEPAD_BUTTON_LEFT_TRIGGER_2,GAMEPAD_BUTTON_RIGHT_TRIGGER_2,
         GAMEPAD_BUTTON_LEFT_THUMB,GAMEPAD_BUTTON_RIGHT_THUMB};
-    for (int button : buttons) if (IsGamepadButtonDown(profile.device, button)) return false;
+    for (int button : buttons) if (IsGamepadButtonDown(device, button)) return false;
     constexpr int axes[]{GAMEPAD_AXIS_LEFT_X,GAMEPAD_AXIS_LEFT_Y,GAMEPAD_AXIS_RIGHT_X,GAMEPAD_AXIS_RIGHT_Y};
-    for (int axis : axes) if (std::abs(GetGamepadAxisMovement(profile.device, axis)) > .4f) return false;
+    for (int axis : axes) if (std::abs(GetGamepadAxisMovement(device, axis)) > .4f) return false;
     return true;
 }
 void publishCaptureNeutral() {
@@ -153,7 +157,8 @@ void publishCaptureNeutral() {
 bool directMouseAllowed() {
     const char* legacy=std::getenv("DRAKENGARD_LEGACY_PAD");
     const char* hidden=std::getenv("DRAKENGARD_DIAGNOSTIC_HIDDEN");
-    return !(legacy && legacy[0]=='1' && legacy[1]=='\0') &&
+    return drakengard::isKeyboardDevice(controlSettings.activeProfile().device) &&
+        !(legacy && legacy[0]=='1' && legacy[1]=='\0') &&
         !std::getenv("DRAKENGARD_PAD_CONTROL") &&
         !(hidden && std::strcmp(hidden,"1")==0) &&
         !drakengard::testMenuEnabled();
@@ -163,7 +168,7 @@ void releaseDirectMouseCapture() {
     if (mouseCaptured && IsWindowReady()) EnableCursor();
     mouseCaptured=false;
     discardMouseSample=false;
-    drakengard::directInputResetMouseAccumulation();
+    drakengard::directInputResetMouseLook();
 }
 void pollDirectMouseCapture() {
     if (!IsWindowReady()) return;
@@ -237,37 +242,39 @@ void pollVirtualPadInput() {
         static unsigned traced=0;
         if (traced++<32) std::cerr << "[host-pad-key] raylib_key=" << key << '\n';
     }
+    const auto& profile=controlSettings.activeProfile();
     if (focused) {
-        for (std::size_t i=0;i<raw.keyDown.size();++i) {
-            const auto code=raylibKey(static_cast<drakengard::ControlKey>(i));
-            if (code==KEY_NULL) continue;
-            raw.keyDown[i]=IsKeyDown(code);
-            raw.keyTapped[i]=code>0 && code<int(pressed.size()) && pressed[code];
-        }
-        raw.keyDown[static_cast<std::size_t>(drakengard::ControlKey::Up)] |= (arrowMask&(1u<<4))!=0;
-        raw.keyDown[static_cast<std::size_t>(drakengard::ControlKey::Right)] |= (arrowMask&(1u<<5))!=0;
-        raw.keyDown[static_cast<std::size_t>(drakengard::ControlKey::Down)] |= (arrowMask&(1u<<6))!=0;
-        raw.keyDown[static_cast<std::size_t>(drakengard::ControlKey::Left)] |= (arrowMask&(1u<<7))!=0;
-
-        const auto& profile=controlSettings.activeProfile();
-        const int device=profile.device;
-        raw.gamepadConnected=IsGamepadAvailable(device);
-        if (raw.gamepadConnected) {
-            constexpr int buttons[]{
-                GAMEPAD_BUTTON_RIGHT_FACE_DOWN, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT,
-                GAMEPAD_BUTTON_RIGHT_FACE_UP, GAMEPAD_BUTTON_RIGHT_FACE_LEFT,
-                GAMEPAD_BUTTON_LEFT_FACE_UP, GAMEPAD_BUTTON_LEFT_FACE_DOWN,
-                GAMEPAD_BUTTON_LEFT_FACE_LEFT, GAMEPAD_BUTTON_LEFT_FACE_RIGHT,
-                GAMEPAD_BUTTON_MIDDLE_RIGHT, GAMEPAD_BUTTON_MIDDLE_LEFT,
-                GAMEPAD_BUTTON_LEFT_TRIGGER_1, GAMEPAD_BUTTON_RIGHT_TRIGGER_1,
-                GAMEPAD_BUTTON_LEFT_TRIGGER_2, GAMEPAD_BUTTON_RIGHT_TRIGGER_2,
-                GAMEPAD_BUTTON_LEFT_THUMB, GAMEPAD_BUTTON_RIGHT_THUMB
-            };
-            for (std::size_t i=0;i<raw.padButtons.size();++i)
-                raw.padButtons[i]=IsGamepadButtonDown(device,buttons[i]);
-            constexpr int axes[]{GAMEPAD_AXIS_LEFT_X,GAMEPAD_AXIS_LEFT_Y,GAMEPAD_AXIS_RIGHT_X,GAMEPAD_AXIS_RIGHT_Y};
-            for (std::size_t i=0;i<raw.padAxes.size();++i)
-                raw.padAxes[i]=GetGamepadAxisMovement(device,axes[i]);
+        if (drakengard::isKeyboardDevice(profile.device)) {
+            for (std::size_t i=0;i<raw.keyDown.size();++i) {
+                const auto code=raylibKey(static_cast<drakengard::ControlKey>(i));
+                if (code==KEY_NULL) continue;
+                raw.keyDown[i]=IsKeyDown(code);
+                raw.keyTapped[i]=code>0 && code<int(pressed.size()) && pressed[code];
+            }
+            raw.keyDown[static_cast<std::size_t>(drakengard::ControlKey::Up)] |= (arrowMask&(1u<<4))!=0;
+            raw.keyDown[static_cast<std::size_t>(drakengard::ControlKey::Right)] |= (arrowMask&(1u<<5))!=0;
+            raw.keyDown[static_cast<std::size_t>(drakengard::ControlKey::Down)] |= (arrowMask&(1u<<6))!=0;
+            raw.keyDown[static_cast<std::size_t>(drakengard::ControlKey::Left)] |= (arrowMask&(1u<<7))!=0;
+        } else {
+            const int device=drakengard::gamepadIndex(profile.device);
+            raw.gamepadConnected=device>=0 && IsGamepadAvailable(device);
+            if (raw.gamepadConnected) {
+                constexpr int buttons[]{
+                    GAMEPAD_BUTTON_RIGHT_FACE_DOWN, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT,
+                    GAMEPAD_BUTTON_RIGHT_FACE_UP, GAMEPAD_BUTTON_RIGHT_FACE_LEFT,
+                    GAMEPAD_BUTTON_LEFT_FACE_UP, GAMEPAD_BUTTON_LEFT_FACE_DOWN,
+                    GAMEPAD_BUTTON_LEFT_FACE_LEFT, GAMEPAD_BUTTON_LEFT_FACE_RIGHT,
+                    GAMEPAD_BUTTON_MIDDLE_RIGHT, GAMEPAD_BUTTON_MIDDLE_LEFT,
+                    GAMEPAD_BUTTON_LEFT_TRIGGER_1, GAMEPAD_BUTTON_RIGHT_TRIGGER_1,
+                    GAMEPAD_BUTTON_LEFT_TRIGGER_2, GAMEPAD_BUTTON_RIGHT_TRIGGER_2,
+                    GAMEPAD_BUTTON_LEFT_THUMB, GAMEPAD_BUTTON_RIGHT_THUMB
+                };
+                for (std::size_t i=0;i<raw.padButtons.size();++i)
+                    raw.padButtons[i]=IsGamepadButtonDown(device,buttons[i]);
+                constexpr int axes[]{GAMEPAD_AXIS_LEFT_X,GAMEPAD_AXIS_LEFT_Y,GAMEPAD_AXIS_RIGHT_X,GAMEPAD_AXIS_RIGHT_Y};
+                for (std::size_t i=0;i<raw.padAxes.size();++i)
+                    raw.padAxes[i]=GetGamepadAxisMovement(device,axes[i]);
+            }
         }
     }
     if (captureSuppressed) {

@@ -70,7 +70,9 @@ struct Fixture {
     }
     QByteArray config(const QString& isoPath, const QString&, const QString&) const {
         return QString("[Config]\nversion=1\n\n[Firmware]\nboot_elf=%1\niso=%2\n"
-            "\n[Input]\nversion=1\nactive=default\n\n[Input.profile.default]\ndevice=0\n"
+            "\n[Input]\nversion=1\nactive=default_keyboard\n"
+            "\n[Input.profile.default_keyboard]\ndevice=keyboard\n"
+            "\n[Input.profile.default_gamepad]\ndevice=gamepad0\n"
             "\n[Audio]\nvolume=5\nlast_volume=5\n\n[Graphics]\nlive_scale=1\n"
             "\n[Launcher]\nwindow_width=1280\nwindow_height=800\n"
             "\n[Saves]\nactive_card=saves/Slot1.ps2\n\n[Debug]\nEXTRA=preserve\n")
@@ -88,6 +90,33 @@ QObject* loadUi(QQmlApplicationEngine& engine, launcher::LauncherController& con
 }
 void action(launcher::LauncherController& controller, int a) { controller.triggerGamepadAction(a); }
 QVariantMap row(const launcher::LauncherController& c, int i) { return c.files().value(i).toMap(); }
+QVariantMap actionRow(const launcher::LauncherController& c, const QString& id) {
+    for (const auto& value : c.actionBindings()) {
+        const auto map = value.toMap();
+        if (map.value("id").toString() == id) return map;
+    }
+    return {};
+}
+bool captureActionKey(launcher::LauncherController& c, const QString& context,
+                      const QString& id, int key) {
+    if (!c.selectActionContext(context)) return false;
+    c.startCapture("action:" + id, "key");
+    if (!c.capturing()) return false;
+    c.captureKey(key);
+    return !c.capturing();
+}
+bool captureActionPad(launcher::LauncherController& c, const QString& context,
+                      const QString& id, const QString& token) {
+    if (!c.selectActionContext(context)) return false;
+    c.startCapture("action:" + id, "pad");
+    if (!c.capturing()) return false;
+    c.capturePadToken(token);
+    return !c.capturing();
+}
+QByteArray readBytes(const QString& path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+}
 QString screenshotPath(const QString& name) { return QDir(QCoreApplication::applicationDirPath()).filePath(name); }
 }
 
@@ -359,71 +388,111 @@ private slots:
         launcher::LauncherController controller(f.root, f.expected);
         QFile saved(launcher::GameConfig::configPath(f.root));
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
-        QCOMPARE(controller.controlProfiles(), QStringList{"default"});
-        QCOMPARE(controller.activeControlProfile(), QString("default"));
+        QCOMPARE(controller.controlProfiles(), (QStringList{"default_gamepad", "default_keyboard"}));
+        QCOMPARE(controller.activeControlProfile(), QString("default_keyboard"));
+        QCOMPARE(controller.controlDevice(), QString("keyboard"));
+        QCOMPARE(controller.controlDeviceLabel(), QString("Клавиатура"));
+        QCOMPARE(controller.controlDeviceType(), QString("keyboard"));
+        QCOMPARE(controller.controlCaptureKind(), QString("key"));
+        const auto profileRows = controller.controlProfileOptions();
+        QCOMPARE(profileRows.size(), 2);
+        QCOMPARE(profileRows.at(0).toMap()["id"].toString(), QString("default_gamepad"));
+        QCOMPARE(profileRows.at(0).toMap()["type"].toString(), QString("gamepad"));
+        QCOMPARE(profileRows.at(0).toMap()["deviceLabel"].toString(), QString("Геймпад 1"));
+        QCOMPARE(profileRows.at(1).toMap()["id"].toString(), QString("default_keyboard"));
+        QCOMPARE(profileRows.at(1).toMap()["type"].toString(), QString("keyboard"));
+        QCOMPARE(profileRows.at(1).toMap()["deviceLabel"].toString(), QString("Клавиатура"));
+        QVERIFY(!controller.controlProfileDeletable());
         QCOMPARE(controller.controlBindings().size(), 24);
         QCOMPARE(controller.controlAxes().size(), 4);
-        controller.deleteControlProfile("default");
-        QCOMPARE(controller.activeControlProfile(), QString("default"));
+        const auto profileDefaults = controller.defaultControlProfileOptions();
+        QCOMPARE(profileDefaults.size(), 2);
+        QCOMPARE(profileDefaults.at(0).toMap()["id"].toString(), "default_keyboard");
+        QCOMPARE(profileDefaults.at(1).toMap()["id"].toString(), "default_gamepad");
+        QCOMPARE(profileDefaults.at(1).toMap()["device"].toString(), "gamepad0");
+
+        controller.deleteControlProfile("default_keyboard");
+        QCOMPARE(controller.activeControlProfile(), QString("default_keyboard"));
         QVERIFY(!controller.controlsError().isEmpty());
-        controller.createControlProfile();
+        controller.deleteControlProfile("default_gamepad");
+        QVERIFY(!controller.controlsError().isEmpty());
+        controller.createControlProfile("not_a_default");
+        QVERIFY(!controller.controlsError().isEmpty());
+        QCOMPARE(controller.controlProfiles().size(), 2);
+
+        controller.createControlProfile("default_keyboard");
         QCOMPARE(controller.activeControlProfile(), QString("profile1"));
-        controller.createControlProfile();
+        QCOMPARE(controller.controlDevice(), QString("keyboard"));
+        QVERIFY(controller.controlProfileDeletable());
+        QVERIFY(controller.actionBindingsDirty());
+        QVERIFY(controller.saveActionBindings());
+        QVERIFY(!controller.actionBindingsDirty());
+        controller.createControlProfile("default_gamepad");
         QCOMPARE(controller.activeControlProfile(), QString("profile2"));
+        QCOMPARE(controller.controlDevice(), QString("gamepad0"));
+        QCOMPARE(controller.controlCaptureKind(), QString("pad"));
+        QVERIFY(captureActionPad(controller, "Menu", "menu_confirm", "SOUTH"));
+        QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("SOUTH"));
+        QCOMPARE(actionRow(controller, "menu_confirm").value("tokenLabel").toString(), QString("Юг"));
+        QVERIFY(controller.saveActionBindings());
+        QVERIFY(!controller.actionBindingsDirty());
         controller.deleteControlProfile("profile2");
-        QCOMPARE(controller.activeControlProfile(), QString("default"));
+        QCOMPARE(controller.activeControlProfile(), QString("default_keyboard"));
         controller.selectControlProfile("profile1");
-        controller.setControlDevice(2);
-        QCOMPARE(controller.controlDevice(), 2);
+        QCOMPARE(controller.activeControlProfile(), QString("profile1"));
+
+        controller.setControlDevice("bogus");
+        QCOMPARE(controller.controlDevice(), QString("keyboard"));
+        QVERIFY(!controller.controlsError().isEmpty());
         controller.adjustAxisDeadzone(0, true);
         controller.adjustAxisSensitivity(1, true);
         controller.setAxisInvert(2, true);
         QCOMPARE(controller.controlAxes()[0].toMap()["deadzone"].toDouble(), 0.20);
         QCOMPARE(controller.controlAxes()[1].toMap()["sensitivity"].toDouble(), 1.1);
         QVERIFY(controller.controlAxes()[2].toMap()["invert"].toBool());
-        controller.createControlProfile();
-        controller.startCapture("button:0", "pad");
-        controller.capturePadToken("SOUTH");
-        controller.selectControlProfile("profile1");
-        QVERIFY(controller.controlConflicts().join(" ").contains("profile2"));
-        controller.deleteControlProfile("profile2");
-        QVERIFY(controller.controlConflicts().isEmpty());
+        controller.setControlDevice("gamepad7");
+        QCOMPARE(controller.controlDevice(), QString("gamepad7"));
+        QCOMPARE(controller.controlDeviceLabel(), QString("Геймпад 8"));
+        QCOMPARE(controller.controlDeviceType(), QString("gamepad"));
+        QCOMPARE(controller.controlCaptureKind(), QString("pad"));
+        QVERIFY(controller.actionBindingsDirty());
+        QVERIFY(controller.controlsDirty());
+        QCOMPARE(controller.controlAxes()[0].toMap()["deadzone"].toDouble(), 0.20);
+        QCOMPARE(controller.controlAxes()[1].toMap()["sensitivity"].toDouble(), 1.1);
+        QVERIFY(controller.controlAxes()[2].toMap()["invert"].toBool());
+        QCOMPARE(controller.controlBindings()[0].toMap()["token"].toString(), "SELECT");
+        const auto deviceOptions = controller.inputDeviceOptions();
+        QStringList deviceIds;
+        for (const auto& value : deviceOptions) deviceIds.push_back(value.toMap()["id"].toString());
+        QCOMPARE(deviceIds, (QStringList{"keyboard", "gamepad0", "gamepad7"}));
+
         controller.startCapture("button:0", "key");
-        QVERIFY(controller.capturing());
-        controller.captureKey(Qt::Key_unknown);
-        QVERIFY(controller.capturing());
-        QVERIFY(!controller.controlsError().isEmpty());
-        controller.captureKey(Qt::Key_Shift);
-        QVERIFY(controller.capturing());
-        QCOMPARE(controller.controlsError(), QString("Клавиши-модификаторы пока не поддерживаются."));
-        controller.captureKey(Qt::Key_P);
         QVERIFY(!controller.capturing());
-        QCOMPARE(controller.controlBindings()[0].toMap()["keyToken"].toString(), "P");
-        for (const auto& [key, token] : {std::pair{Qt::Key_A, "A"}, {Qt::Key_Z, "Z"}, {Qt::Key_Escape, "Escape"}}) {
-            controller.startCapture("button:1", "key");
-            controller.captureKey(key);
-            QCOMPARE(controller.controlBindings()[1].toMap()["keyToken"].toString(), QString(token));
-        }
+        QVERIFY(controller.controlsError().contains("не соответствует"));
         controller.startCapture("button:0", "pad");
+        QVERIFY(controller.capturing());
+        controller.capturePadToken("EAST");
+        QVERIFY(!controller.capturing());
+        QCOMPARE(controller.controlBindings()[0].toMap()["token"].toString(), "EAST");
+        QCOMPARE(controller.controlBindings()[0].toMap()["tokenLabel"].toString(), "Восток");
         QSignalSpy padActions(&controller, &launcher::LauncherController::gamepadAction);
+        controller.startCapture("button:0", "pad");
         action(controller, 5);
         QVERIFY(controller.capturing());
         QCOMPARE(padActions.count(), 0);
         controller.capturePadToken("EAST");
         QVERIFY(!controller.capturing());
-        QCOMPARE(controller.controlBindings()[0].toMap()["padToken"].toString(), "EAST");
-        QCOMPARE(padActions.count(), 0);
-        const QString bindingBeforeCombo = controller.controlBindings()[0].toMap()["padToken"].toString();
+        const QString bindingBeforeCombo = controller.controlBindings()[0].toMap()["token"].toString();
         controller.startCapture("button:0", "pad");
         controller.handlePadRawButton("START", {"START"});
         controller.handlePadRawState({"START"});
         QVERIFY(controller.capturing());
-        QCOMPARE(controller.controlBindings()[0].toMap()["padToken"].toString(), bindingBeforeCombo);
+        QCOMPARE(controller.controlBindings()[0].toMap()["token"].toString(), bindingBeforeCombo);
         controller.handlePadRawButton("SELECT", {"START", "SELECT"});
         QVERIFY(controller.capturing());
         controller.handlePadRawState({"START", "SELECT"});
         QVERIFY(!controller.capturing());
-        QCOMPARE(controller.controlBindings()[0].toMap()["padToken"].toString(), bindingBeforeCombo);
+        QCOMPARE(controller.controlBindings()[0].toMap()["token"].toString(), bindingBeforeCombo);
         action(controller, 5);
         controller.handlePadRawState({"START", "SELECT"});
         controller.handlePadRawState({"START"});
@@ -440,7 +509,7 @@ private slots:
         QVERIFY(controller.capturing());
         controller.handlePadRawState({});
         QVERIFY(!controller.capturing());
-        QCOMPARE(controller.controlBindings()[0].toMap()["padToken"].toString(), "START");
+        QCOMPARE(controller.controlBindings()[0].toMap()["token"].toString(), "START");
 
         controller.startCapture("button:0", "pad");
         controller.handlePadRawButton("SELECT", {"SELECT"});
@@ -448,13 +517,13 @@ private slots:
         QVERIFY(controller.capturing());
         controller.handlePadRawState({});
         QVERIFY(!controller.capturing());
-        QCOMPARE(controller.controlBindings()[0].toMap()["padToken"].toString(), "SELECT");
+        QCOMPARE(controller.controlBindings()[0].toMap()["token"].toString(), "SELECT");
 
         controller.startCapture("button:0", "pad");
         controller.handlePadRawButton("START", {"START"});
         controller.handlePadRawButton("SOUTH", {"START", "SOUTH"});
         QVERIFY(!controller.capturing());
-        QCOMPARE(controller.controlBindings()[0].toMap()["padToken"].toString(), "SOUTH");
+        QCOMPARE(controller.controlBindings()[0].toMap()["token"].toString(), "SOUTH");
         controller.handlePadRawState({});
         controller.startCapture("button:0", "pad");
         controller.capturePadToken("SOUTH");
@@ -462,25 +531,37 @@ private slots:
         QVERIFY(!controller.controlConflicts().isEmpty());
         QVERIFY(!controller.saveControls());
         controller.resetControlProfile();
-        controller.setControlDevice(2);
-        controller.startCapture("button:0", "key");
-        controller.captureKey(Qt::Key_P);
-        controller.adjustAxisDeadzone(0, true);
-        controller.adjustAxisSensitivity(1, true);
-        controller.setAxisInvert(2, true);
         QVERIFY(controller.controlConflicts().isEmpty());
+        QCOMPARE(controller.controlBindings()[0].toMap()["token"].toString(), "SELECT");
+        QCOMPARE(controller.controlAxes()[0].toMap()["deadzone"].toDouble(), 0.20);
+        QCOMPARE(controller.controlAxes()[1].toMap()["sensitivity"].toDouble(), 1.1);
+        QVERIFY(controller.controlAxes()[2].toMap()["invert"].toBool());
         QVERIFY(controller.controlsDirty());
-        QVERIFY(controller.saveControls());
+        QVERIFY(controller.actionBindingsDirty());
+        QVERIFY(controller.saveInputSettings());
         QVERIFY(!controller.controlsDirty());
+        QVERIFY(!controller.actionBindingsDirty());
         QVERIFY(saved.open(QIODevice::ReadOnly));
         const auto text = saved.readAll();
         QVERIFY(text.contains("[Input]\nversion=1\nactive=profile1"));
-        QVERIFY(text.contains("device=2"));
+        QVERIFY(text.contains("device=gamepad7"));
         saved.close();
+        const QString bindingsPath = f.root + "/config/Bindings.profile1.ini";
+        QVERIFY(QFileInfo::exists(bindingsPath));
+        const QByteArray bindingsText = readBytes(bindingsPath);
+        QVERIFY(bindingsText.contains("[Bindings]\nversion=2\nprofile=profile1\ndevice=gamepad7"));
+        QVERIFY(bindingsText.contains("menu_confirm=SOUTH"));
+
+        controller.stepControlDevice(1);
+        QCOMPARE(controller.controlDevice(), QString("keyboard"));
+        QCOMPARE(controller.controlCaptureKind(), QString("key"));
+        QVERIFY(controller.actionBindingsDirty());
+        QCOMPARE(controller.controlBindings()[0].toMap()["token"].toString(), "Backspace");
+
         launcher::LauncherController restarted(f.root, f.expected);
-        QCOMPARE(restarted.activeControlProfile(), "profile1");
-        QCOMPARE(restarted.controlDevice(), 2);
-        QCOMPARE(restarted.controlBindings()[0].toMap()["keyToken"].toString(), "P");
+        QCOMPARE(restarted.activeControlProfile(), QString("profile1"));
+        QCOMPARE(restarted.controlDevice(), QString("gamepad7"));
+        QCOMPARE(restarted.controlBindings()[0].toMap()["token"].toString(), "SELECT");
         QCOMPARE(restarted.controlAxes()[2].toMap()["invert"].toBool(), true);
     }
     void controlsFileSafetyExternalChangesAndCyrillicPaths() {
@@ -552,6 +633,1220 @@ private slots:
         }
 #endif
     }
+    void actionBindingsCaptureConflictsAtomicSaveAndReload() {
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.iso, {}, {}));
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        const QString path = f.root + "/config/Bindings.default_keyboard.ini";
+        QVERIFY(!QFileInfo::exists(path));
+
+        QStringList contextIds;
+        for (const auto& value : controller.actionContexts())
+            contextIds.push_back(value.toMap().value("id").toString());
+        for (const char* expected : {"Menu", "Ground", "Strafe", "Aerial",
+                                     "WeaponWheel", "Special.Rings", "Cutscene", "Pause", "Common"})
+            QVERIFY2(contextIds.contains(expected), expected);
+        QCOMPARE(controller.activeActionContext(), QString("Menu"));
+        QCOMPARE(controller.activeActionContextLabel(), QString("Меню"));
+        const auto first = actionRow(controller, "menu_confirm");
+        QCOMPARE(first.value("label").toString(), QString("Подтвердить / выбрать"));
+        QCOMPARE(first.value("token").toString(), QString("X"));
+        QCOMPARE(first.value("tokenLabel").toString(), QString("X"));
+        QVERIFY(controller.actionBindingsError().isEmpty());
+        QVERIFY(controller.actionBindingConflicts().isEmpty());
+
+        QVERIFY(captureActionKey(controller, "Menu", "menu_confirm", Qt::Key_F6));
+        QVERIFY(controller.actionBindingsDirty());
+        QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("F6"));
+        QCOMPARE(actionRow(controller, "menu_confirm").value("tokenLabel").toString(), QString("F6"));
+        QVERIFY(controller.actionBindingConflicts().isEmpty());
+
+        QVERIFY(captureActionKey(controller, "Menu", "menu_confirm", Qt::Key_V));
+        QVERIFY(!controller.actionBindingConflicts().isEmpty());
+        QVERIFY(!controller.saveActionBindings());
+        QVERIFY(controller.actionBindingsError().contains("конфликт"));
+        QVERIFY(!QFileInfo::exists(path));
+
+        QVERIFY(captureActionKey(controller, "Menu", "menu_confirm", Qt::Key_F6));
+        QVERIFY(controller.actionBindingConflicts().isEmpty());
+        QVERIFY(controller.saveActionBindings());
+        QVERIFY(QFileInfo::exists(path));
+        QVERIFY(!controller.actionBindingsDirty());
+        QVERIFY(controller.actionBindingsError().isEmpty());
+        QVERIFY(controller.actionBindingsMessage().contains("Bindings.default_keyboard.ini"));
+        const QByteArray saved = readBytes(path);
+        QVERIFY(saved.contains("[Bindings]\nversion=2\nprofile=default_keyboard\ndevice=keyboard"));
+        QVERIFY(saved.contains("[Menu]"));
+        QVERIFY(saved.contains("menu_confirm=F6"));
+        controller.selectActionContext("Ground");
+        QCOMPARE(actionRow(controller, "ground_jump_talk").value("token").toString(), QString("F6"));
+
+        launcher::LauncherController reloaded(f.root, f.expected);
+        QCOMPARE(reloaded.activeActionContext(), QString("Menu"));
+        QCOMPARE(actionRow(reloaded, "menu_confirm").value("token").toString(), QString("F6"));
+        QVERIFY(reloaded.selectActionContext("Ground"));
+        QCOMPARE(actionRow(reloaded, "ground_jump_talk").value("token").toString(), QString("F6"));
+        QVERIFY(reloaded.actionBindingConflicts().isEmpty());
+
+        controller.selectActionContext("Menu");
+        controller.startCapture("action:menu_confirm", "key");
+        controller.captureKey(Qt::Key_Shift);
+        QVERIFY(controller.capturing());
+        QVERIFY(!controller.actionBindingsError().isEmpty());
+        controller.captureKey(Qt::Key_F8);
+        QVERIFY(!controller.capturing());
+        QVERIFY(controller.actionBindingsError().isEmpty());
+        QVERIFY(controller.actionBindingsDirty());
+        controller.startCapture("action:menu_confirm", "pad");
+        QVERIFY(!controller.capturing());
+        QVERIFY(controller.actionBindingsError().contains("не соответствует"));
+
+        const QByteArray external = saved + "\n; external edit\n";
+        QVERIFY(writeFile(path, external));
+        QVERIFY(!controller.saveActionBindings());
+        QVERIFY(controller.actionBindingsError().contains("изменён на диске"));
+        QCOMPARE(readBytes(path), external);
+    }
+
+    void actionBindingsProfilesFollowActiveProfileAndDeleteFiles() {
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.iso, {}, {}));
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        const QString defaultPath = f.root + "/config/Bindings.default_keyboard.ini";
+        const QString profile1Path = f.root + "/config/Bindings.profile1.ini";
+        const QString profile2Path = f.root + "/config/Bindings.profile2.ini";
+
+        QVERIFY(captureActionKey(controller, "Menu", "menu_confirm", Qt::Key_F6));
+        QVERIFY(controller.saveActionBindings());
+        QVERIFY(QFileInfo::exists(defaultPath));
+        QVERIFY(readBytes(defaultPath).contains("[Bindings]\nversion=2\nprofile=default_keyboard\ndevice=keyboard"));
+        QVERIFY(readBytes(defaultPath).contains("menu_confirm=F6"));
+
+        controller.createControlProfile("default_keyboard");
+        QCOMPARE(controller.activeControlProfile(), QString("profile1"));
+        QVERIFY(!QFileInfo::exists(profile1Path));
+        QVERIFY(controller.actionBindingsDirty());
+        controller.selectActionContext("Menu");
+        QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("F6"));
+        QVERIFY(captureActionKey(controller, "Menu", "menu_confirm", Qt::Key_F7));
+        QVERIFY(controller.saveActionBindings());
+        QVERIFY(QFileInfo::exists(profile1Path));
+        QVERIFY(!controller.actionBindingsDirty());
+        QVERIFY(readBytes(profile1Path).contains("[Bindings]\nversion=2\nprofile=profile1\ndevice=keyboard"));
+        QVERIFY(readBytes(profile1Path).contains("menu_confirm=F7"));
+        QVERIFY(readBytes(defaultPath).contains("profile=default_keyboard"));
+        QVERIFY(readBytes(defaultPath).contains("menu_confirm=F6"));
+
+        controller.selectControlProfile("default_keyboard");
+        QCOMPARE(controller.activeControlProfile(), QString("default_keyboard"));
+        controller.selectActionContext("Menu");
+        QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("F6"));
+        QVERIFY(!controller.actionBindingsDirty());
+
+        QVERIFY(captureActionKey(controller, "Menu", "menu_confirm", Qt::Key_F8));
+        QVERIFY(controller.actionBindingsDirty());
+        controller.selectControlProfile("profile1");
+        QCOMPARE(controller.activeControlProfile(), QString("default_keyboard"));
+        QVERIFY(controller.actionBindingsError().contains("Сохраните изменения"));
+        controller.setControlDevice("gamepad0");
+        QCOMPARE(controller.controlDevice(), QString("keyboard"));
+        controller.createControlProfile("default_keyboard");
+        QCOMPARE(controller.activeControlProfile(), QString("default_keyboard"));
+        QVERIFY(captureActionKey(controller, "Menu", "menu_confirm", Qt::Key_F6));
+        QVERIFY(!controller.actionBindingsDirty());
+
+        controller.selectControlProfile("profile1");
+        QCOMPARE(controller.activeControlProfile(), QString("profile1"));
+        controller.selectActionContext("Menu");
+        QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("F7"));
+        controller.createControlProfile("default_keyboard");
+        QCOMPARE(controller.activeControlProfile(), QString("profile2"));
+        QVERIFY(!QFileInfo::exists(profile2Path));
+        QVERIFY(controller.actionBindingsDirty());
+        controller.selectActionContext("Menu");
+        QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("F6"));
+        QVERIFY(captureActionKey(controller, "Menu", "menu_confirm", Qt::Key_F9));
+        QVERIFY(controller.saveActionBindings());
+        QVERIFY(QFileInfo::exists(profile2Path));
+        QVERIFY(readBytes(profile2Path).contains("profile=profile2"));
+        QVERIFY(readBytes(profile2Path).contains("menu_confirm=F9"));
+
+        controller.selectControlProfile("profile1");
+        QCOMPARE(controller.activeControlProfile(), QString("profile1"));
+        controller.deleteControlProfile("profile2");
+        QVERIFY(QFileInfo::exists(profile2Path));
+        QCOMPARE(controller.activeControlProfile(), QString("profile1"));
+        QVERIFY(QFileInfo::exists(profile1Path));
+        QVERIFY(controller.saveControls());
+        QVERIFY(!QFileInfo::exists(profile2Path));
+
+        controller.deleteControlProfile("profile1");
+        QVERIFY(QFileInfo::exists(profile1Path));
+        QCOMPARE(controller.activeControlProfile(), QString("default_keyboard"));
+        QVERIFY(controller.saveControls());
+        QVERIFY(!QFileInfo::exists(profile1Path));
+        controller.selectActionContext("Menu");
+        QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("F6"));
+    }
+
+    void actionBindingsFileSafetyErrorsAndSymlinks() {
+        {
+            Fixture f;
+            QVERIFY(f.create());
+            QVERIFY(f.install(f.iso, {}, {}));
+            const QString path = f.root + "/config/Bindings.default_keyboard.ini";
+            const QByteArray malformed = "[Bindings]\nversion=1\nprofile=default_keyboard\n";
+            QVERIFY(writeFile(path, malformed));
+            launcher::LauncherController controller(f.root, f.expected);
+            QVERIFY(!controller.actionBindingsError().isEmpty());
+            QVERIFY(!controller.saveActionBindings());
+            QCOMPARE(readBytes(path), malformed);
+            controller.resetActionBindings();
+            QVERIFY(controller.actionBindingsDirty());
+            QVERIFY(controller.saveActionBindings());
+            QVERIFY(controller.actionBindingsError().isEmpty());
+            QVERIFY(readBytes(path).contains("version=2\nprofile=default_keyboard"));
+        }
+        {
+            Fixture f;
+            QVERIFY(f.create());
+            QVERIFY(f.install(f.iso, {}, {}));
+            const QString path = f.root + "/config/Bindings.default_keyboard.ini";
+            QVERIFY(QDir().mkpath(path));
+            QVERIFY(writeFile(path + "/keep", "preserve"));
+            launcher::LauncherController controller(f.root, f.expected);
+            QVERIFY(controller.actionBindingsError().contains("не является обычным файлом"));
+            QVERIFY(!controller.saveActionBindings());
+            QVERIFY(QFileInfo(path).isDir());
+            QCOMPARE(readBytes(path + "/keep"), QByteArray("preserve"));
+        }
+        {
+            Fixture f;
+            QVERIFY(f.create());
+            QVERIFY(f.install(f.iso, {}, {}));
+            const QString path = f.root + "/config/Bindings.default_keyboard.ini";
+            launcher::LauncherController controller(f.root, f.expected);
+            QVERIFY(!controller.actionBindingsDirty());
+            QVERIFY(captureActionKey(controller, "Menu", "menu_confirm", Qt::Key_F6));
+            const std::string appearedText = drakengard::ActionBindings::defaults("default_keyboard", "keyboard").serialize();
+            const QByteArray appeared(appearedText.data(), static_cast<qsizetype>(appearedText.size()));
+            QVERIFY(writeFile(path, appeared));
+            QVERIFY(!controller.saveActionBindings());
+            QVERIFY(controller.actionBindingsError().contains("изменён на диске"));
+            QCOMPARE(readBytes(path), appeared);
+            controller.startCapture("action:no_such_action", "key");
+            QVERIFY(!controller.capturing());
+            QVERIFY(!controller.actionBindingsError().isEmpty());
+        }
+#if !defined(Q_OS_WIN)
+        {
+            Fixture f;
+            QVERIFY(f.create());
+            QVERIFY(f.install(f.iso, {}, {}));
+            const QString path = f.root + "/config/Bindings.default_keyboard.ini";
+            const QByteArray victim = "do not touch\n";
+            QVERIFY(writeFile(f.root + "/victim.txt", victim));
+            QFile victimFile(f.root + "/victim.txt");
+            QVERIFY(victimFile.link(path));
+            QVERIFY(QFileInfo(path).isSymLink());
+            launcher::LauncherController controller(f.root, f.expected);
+            QVERIFY(controller.actionBindingsError().contains("символическ"));
+            QVERIFY(!controller.saveActionBindings());
+            controller.resetActionBindings();
+            QVERIFY(!controller.saveActionBindings());
+            QVERIFY(QFileInfo(path).isSymLink());
+            QCOMPARE(readBytes(f.root + "/victim.txt"), victim);
+        }
+#endif
+    }
+
+    void profileDeletionDefersBindingsUntilConfigSave() {
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.iso, {}, {}));
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        const QString configPath = launcher::GameConfig::configPath(f.root);
+        const QString bindingsPath = f.root + "/config/Bindings.profile1.ini";
+
+        controller.createControlProfile("default_keyboard");
+        QCOMPARE(controller.activeControlProfile(), QString("profile1"));
+        QVERIFY(controller.saveInputSettings());
+        QVERIFY(QFileInfo::exists(bindingsPath));
+        const QByteArray configSaved = readBytes(configPath);
+
+        controller.deleteControlProfile("profile1");
+        QCOMPARE(controller.activeControlProfile(), QString("default_keyboard"));
+        QVERIFY(QFileInfo::exists(bindingsPath));
+        QCOMPARE(readBytes(configPath), configSaved);
+
+        {
+            launcher::LauncherController restarted(f.root, f.expected);
+            QVERIFY(restarted.controlProfiles().contains("profile1"));
+            QCOMPARE(restarted.activeControlProfile(), QString("profile1"));
+            QVERIFY(QFileInfo::exists(bindingsPath));
+        }
+
+        const QByteArray externalConfig = configSaved + "\n; external edit\n";
+        QVERIFY(writeFile(configPath, externalConfig));
+        QVERIFY(!controller.saveControls());
+        QVERIFY(controller.controlsError().contains("изменён на диске"));
+        QVERIFY(QFileInfo::exists(bindingsPath));
+        QCOMPARE(readBytes(configPath), externalConfig);
+
+        QVERIFY(writeFile(configPath, configSaved));
+        QVERIFY(controller.saveControls());
+        QVERIFY(!QFileInfo::exists(bindingsPath));
+        QCOMPARE(controller.activeControlProfile(), QString("default_keyboard"));
+        const QByteArray finalConfig = readBytes(configPath);
+        QVERIFY(!finalConfig.contains("[Input.profile.profile1]"));
+        QVERIFY(finalConfig.contains("active=default_keyboard"));
+    }
+
+    void deferredBindingsDeletionDoesNotRemoveLiveProfile() {
+        {
+            Fixture f;
+            QVERIFY(f.create());
+            QVERIFY(f.install(f.iso, {}, {}));
+            launcher::LauncherController controller(f.root, f.expected);
+            QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+            const QString profile1Path = f.root + "/config/Bindings.profile1.ini";
+            const QString profile2Path = f.root + "/config/Bindings.profile2.ini";
+            controller.createControlProfile("default_keyboard");
+            QVERIFY(controller.saveInputSettings());
+            QVERIFY(QFileInfo::exists(profile1Path));
+            controller.deleteControlProfile("profile1");
+            QVERIFY(QFile::remove(profile1Path));
+            controller.createControlProfile("default_keyboard");
+            QCOMPARE(controller.activeControlProfile(), QString("profile2"));
+            QVERIFY(controller.saveInputSettings());
+            QVERIFY(QFileInfo::exists(profile2Path));
+            QVERIFY(!QFileInfo::exists(profile1Path));
+        }
+        {
+            Fixture f;
+            QVERIFY(f.create());
+            QVERIFY(f.install(f.iso, {}, {}));
+            launcher::LauncherController controller(f.root, f.expected);
+            QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+            const QString profile1Path = f.root + "/config/Bindings.profile1.ini";
+            controller.createControlProfile("default_keyboard");
+            QVERIFY(controller.saveInputSettings());
+            QVERIFY(QFileInfo::exists(profile1Path));
+            controller.deleteControlProfile("profile1");
+            controller.controls.profiles.emplace("profile1", drakengard::ControlSettings::defaultProfile("keyboard"));
+            QVERIFY(controller.flushPendingBindingsRemovals());
+            QVERIFY(QFileInfo::exists(profile1Path));
+        }
+    }
+
+    void pendingBindingsRemovalRetryAfterFlushFailure() {
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.iso, {}, {}));
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        const QString bindingsPath = f.root + "/config/Bindings.profile1.ini";
+        controller.createControlProfile("default_keyboard");
+        QVERIFY(controller.saveInputSettings());
+        QVERIFY(QFileInfo::exists(bindingsPath));
+        controller.deleteControlProfile("profile1");
+        QCOMPARE(controller.activeControlProfile(), QString("default_keyboard"));
+        QVERIFY(QFile::remove(bindingsPath));
+        QVERIFY(QDir().mkpath(bindingsPath));
+        QVERIFY(writeFile(bindingsPath + "/keep", "preserve"));
+        QVERIFY(!controller.saveInputSettings());
+        QVERIFY(controller.controlsError().contains("Не удалось удалить файл привязок действий"));
+        QVERIFY(controller.controlsDirty());
+        QVERIFY(QDir(bindingsPath).removeRecursively());
+        QVERIFY(writeFile(bindingsPath, "stale binding\n"));
+        controller.selectControlProfile("default_gamepad");
+        controller.selectControlProfile("default_keyboard");
+        QVERIFY(!controller.controlsDirtyState);
+        QVERIFY(controller.controlsDirty());
+        QVERIFY(controller.saveInputSettings());
+        QVERIFY(!QFileInfo::exists(bindingsPath));
+        QVERIFY(controller.controlsError().isEmpty());
+        QVERIFY(!controller.controlsDirty());
+    }
+
+    void inputSettingsPreflightKeepsFilesAtomic() {
+        {
+            Fixture f;
+            QVERIFY(f.create());
+            QVERIFY(f.install(f.iso, {}, {}));
+            launcher::LauncherController controller(f.root, f.expected);
+            QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+            const QString configPath = launcher::GameConfig::configPath(f.root);
+            const QString bindingsPath = f.root + "/config/Bindings.default_keyboard.ini";
+            const QByteArray configBefore = readBytes(configPath);
+            QVERIFY(captureActionKey(controller, "Menu", "menu_confirm", Qt::Key_F6));
+            controller.adjustAxisDeadzone(0, true);
+            QVERIFY(controller.actionBindingsDirty());
+            QVERIFY(controller.controlsDirty());
+            const QByteArray externalBindings =
+                "[Bindings]\nversion=2\nprofile=default_keyboard\ndevice=keyboard\n";
+            QVERIFY(writeFile(bindingsPath, externalBindings));
+            QVERIFY(!controller.saveInputSettings());
+            QVERIFY(controller.actionBindingsError().contains("изменён на диске"));
+            QCOMPARE(readBytes(configPath), configBefore);
+            QCOMPARE(readBytes(bindingsPath), externalBindings);
+            QVERIFY(controller.controlsDirty());
+            QVERIFY(controller.actionBindingsDirty());
+        }
+        {
+            Fixture f;
+            QVERIFY(f.create());
+            QVERIFY(f.install(f.iso, {}, {}));
+            launcher::LauncherController controller(f.root, f.expected);
+            QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+            const QString configPath = launcher::GameConfig::configPath(f.root);
+            const QString bindingsPath = f.root + "/config/Bindings.default_keyboard.ini";
+            const QByteArray configBefore = readBytes(configPath);
+            QVERIFY(captureActionKey(controller, "Menu", "menu_confirm", Qt::Key_F6));
+            controller.adjustAxisDeadzone(0, true);
+            QVERIFY(!QFileInfo::exists(bindingsPath));
+            const QByteArray externalConfig = configBefore + "\n; external edit\n";
+            QVERIFY(writeFile(configPath, externalConfig));
+            QVERIFY(!controller.saveInputSettings());
+            QVERIFY(controller.controlsError().contains("изменён на диске"));
+            QVERIFY(!QFileInfo::exists(bindingsPath));
+            QCOMPARE(readBytes(configPath), externalConfig);
+            QVERIFY(controller.controlsDirty());
+            QVERIFY(controller.actionBindingsDirty());
+
+            QVERIFY(writeFile(configPath, configBefore));
+            QVERIFY(controller.saveInputSettings());
+            QVERIFY(QFileInfo::exists(bindingsPath));
+            QVERIFY(!controller.controlsDirty());
+            QVERIFY(!controller.actionBindingsDirty());
+        }
+        {
+            Fixture f;
+            QVERIFY(f.create());
+            QVERIFY(f.install(f.iso, {}, {}));
+            launcher::LauncherController controller(f.root, f.expected);
+            QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+            const QString configPath = launcher::GameConfig::configPath(f.root);
+            const QString bindingsPath = f.root + "/config/Bindings.default_keyboard.ini";
+            const QByteArray configBefore = readBytes(configPath);
+            QVERIFY(captureActionKey(controller, "Menu", "menu_confirm", Qt::Key_F6));
+            controller.adjustAxisDeadzone(0, true);
+            const QString lockPath = bindingsPath + ".lock";
+            QVERIFY(QDir().mkpath(lockPath));
+            QVERIFY(writeFile(lockPath + "/keep", "preserve"));
+            QVERIFY(!controller.saveInputSettings());
+            QVERIFY(controller.actionBindingsError().contains("Не удалось сохранить"));
+            QCOMPARE(readBytes(configPath), configBefore);
+            QVERIFY(!QFileInfo::exists(bindingsPath));
+            QVERIFY(QDir(lockPath).exists());
+            QVERIFY(controller.controlsDirty());
+            QVERIFY(controller.actionBindingsDirty());
+            QVERIFY(QDir(lockPath).removeRecursively());
+            QVERIFY(controller.saveInputSettings());
+            QVERIFY(QFileInfo::exists(bindingsPath));
+            QVERIFY(!controller.controlsDirty());
+            QVERIFY(!controller.actionBindingsDirty());
+        }
+    }
+
+    void missingBindingsSeedFromControlProfile() {
+        auto customConfig = [](Fixture& f) {
+            QByteArray config = f.config(f.iso, {}, {});
+            config.replace("[Input.profile.default_keyboard]\ndevice=keyboard\n",
+                           "[Input.profile.default_keyboard]\ndevice=keyboard\ncross=F\ncircle=R\n");
+            return config;
+        };
+        {
+            Fixture f;
+            QVERIFY(f.create());
+            const QByteArray config = customConfig(f);
+            QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), config));
+            launcher::LauncherController controller(f.root, f.expected);
+            QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+            const QString bindingsPath = f.root + "/config/Bindings.default_keyboard.ini";
+            QVERIFY(!QFileInfo::exists(bindingsPath));
+            QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("F"));
+            QCOMPARE(actionRow(controller, "menu_confirm").value("tokenLabel").toString(), QString("F"));
+            QVERIFY(controller.selectActionContext("Ground"));
+            QCOMPARE(actionRow(controller, "ground_ally").value("token").toString(), QString("R"));
+            QVERIFY(controller.selectActionContext("Menu"));
+            QVERIFY(captureActionKey(controller, "Menu", "menu_confirm", Qt::Key_F6));
+            QVERIFY(controller.saveActionBindings());
+            const QByteArray saved = readBytes(bindingsPath);
+            QVERIFY(saved.contains("menu_confirm=F6"));
+            QVERIFY(saved.contains("ground_jump_talk=F6"));
+            QVERIFY(saved.contains("ground_ally=R"));
+            QVERIFY(saved.contains("ground_attack=Z"));
+        }
+        {
+            Fixture f;
+            QVERIFY(f.create());
+            const QByteArray config = customConfig(f);
+            QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), config));
+            launcher::LauncherController controller(f.root, f.expected);
+            QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+            const QString bindingsPath = f.root + "/config/Bindings.default_keyboard.ini";
+            QVERIFY(!QFileInfo::exists(bindingsPath));
+            controller.createControlProfile("default_keyboard");
+            QCOMPARE(controller.activeControlProfile(), QString("profile1"));
+            QVERIFY(controller.actionBindingsDirty());
+            QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("F"));
+            QVERIFY(controller.selectActionContext("Ground"));
+            QCOMPARE(actionRow(controller, "ground_ally").value("token").toString(), QString("R"));
+        }
+    }
+
+    void minimumWindowNavigationKeepsSelectionVisible() {
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.iso, {}, {}));
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QQmlApplicationEngine engine;
+        qmlProblems.clear();
+        auto* root = loadUi(engine, controller);
+        QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
+        root->setProperty("wizardOpen", false);
+        auto* window = qobject_cast<QQuickWindow*>(root);
+        QVERIFY(window);
+        root->setProperty("width", 1120);
+        root->setProperty("height", 700);
+        window->showNormal();
+        QCoreApplication::processEvents();
+        const QStringList pages = root->property("pages").toStringList();
+        root->setProperty("navIndex", pages.indexOf("Управление"));
+        root->setProperty("focusZone", 0);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        auto findVisualItem = [](auto&& self, QQuickItem* item, const QString& name) -> QObject* {
+            if (!item) return nullptr;
+            if (item->objectName() == name) return item;
+            for (QQuickItem* child : item->childItems()) {
+                if (QObject* found = self(self, child, name)) return found;
+            }
+            return nullptr;
+        };
+        auto findItem = [&](const QString& name) -> QObject* {
+            if (auto* found = root->findChild<QObject*>(name)) return found;
+            return findVisualItem(findVisualItem, window->contentItem(), name);
+        };
+        auto* list = qobject_cast<QQuickItem*>(findItem("controlBindingsList"));
+        QVERIFY(list);
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 27);
+        QCoreApplication::processEvents();
+        const auto bindingVisible = [&]() {
+            auto* item = qobject_cast<QQuickItem*>(findItem("binding-18"));
+            if (!item) return false;
+            const QPointF pos = item->mapToItem(list, QPointF(0, 0));
+            return pos.y() >= -0.5 && pos.y() + item->height() <= list->height() + 0.5;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(bindingVisible(), 3000);
+
+        root->setProperty("contentIndex", 8);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QCOMPARE(root->property("controlTab").toString(), QString("Диагностика"));
+        auto* flick = qobject_cast<QQuickItem*>(findItem("controlDiagnosticsScroll"));
+        QVERIFY(flick);
+        const auto diagnosticsVisible = [&](const char* name) {
+            auto* item = qobject_cast<QQuickItem*>(findItem(name));
+            if (!item) return false;
+            const QPointF pos = item->mapToItem(flick, QPointF(0, 0));
+            return pos.y() >= -0.5 && pos.y() + item->height() <= flick->height() + 0.5;
+        };
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 22);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY_WITH_TIMEOUT(diagnosticsVisible("axis-invert-3"), 3000);
+        root->setProperty("contentIndex", 23);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY_WITH_TIMEOUT(diagnosticsVisible("clearInputLogButton"), 3000);
+        QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
+        engine.rootObjects().clear();
+    }
+
+    void inputSettingsDiagnosticsAndCombinedSave() {
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.iso, {}, {}));
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+
+        auto text = [](std::string_view value) {
+            return QString::fromUtf8(value.data(), static_cast<qsizetype>(value.size()));
+        };
+        const auto& catalog = drakengard::actionCatalog();
+        const auto sections = controller.actionBindingSections();
+        QStringList expectedContexts;
+        for (const auto& descriptor : catalog) {
+            const QString context = text(descriptor.context);
+            if (!expectedContexts.contains(context)) expectedContexts.push_back(context);
+        }
+        QCOMPARE(sections.size(), expectedContexts.size());
+        QVERIFY(!sections.isEmpty());
+        const auto firstSection = sections.first().toMap();
+        QCOMPARE(firstSection.value("id").toString(), QString("Menu"));
+        QCOMPARE(firstSection.value("label").toString(), QString("Меню"));
+        int expectedIndex = 0;
+        for (int s = 0; s < sections.size(); ++s) {
+            const auto section = sections.at(s).toMap();
+            const QString sectionId = section.value("id").toString();
+            QCOMPARE(sectionId, expectedContexts.at(s));
+            QVERIFY(!section.value("label").toString().isEmpty());
+            const auto actions = section.value("actions").toList();
+            QVERIFY(!actions.isEmpty());
+            for (const auto& value : actions) {
+                QVERIFY(expectedIndex < static_cast<int>(catalog.size()));
+                const auto action = value.toMap();
+                const auto& descriptor = catalog[static_cast<std::size_t>(expectedIndex)];
+                QCOMPARE(action.value("index").toInt(), expectedIndex);
+                QCOMPARE(action.value("id").toString(), text(descriptor.id));
+                QCOMPARE(action.value("context").toString(), sectionId);
+                QCOMPARE(action.value("contextLabel").toString(), text(descriptor.contextLabel));
+                QCOMPARE(action.value("label").toString(), text(descriptor.label));
+                QCOMPARE(action.value("outputToken").toString(),
+                         text(drakengard::padTokenName(descriptor.output)));
+                const std::string device = controller.controlDevice().toStdString();
+                const auto defaultBinding = descriptor.defaultBinding(device);
+                QCOMPARE(action.value("token").toString(), text(drakengard::bindingName(defaultBinding)));
+                QVERIFY(!action.value("tokenLabel").toString().isEmpty());
+                for (const char* field : {"outputLabel", "tokenLabel"})
+                    QVERIFY(!action.value(field).toString().isEmpty());
+                QVERIFY(!action.contains("keyToken"));
+                QVERIFY(!action.contains("padToken"));
+                ++expectedIndex;
+            }
+        }
+        QCOMPARE(expectedIndex, static_cast<int>(catalog.size()));
+        const auto firstActions = firstSection.value("actions").toList();
+        QVERIFY(!firstActions.isEmpty());
+        const auto firstAction = firstActions.first().toMap();
+        QCOMPARE(firstAction.value("id").toString(), QString("menu_confirm"));
+        QCOMPARE(firstAction.value("label").toString(), QString("Подтвердить / выбрать"));
+        QCOMPARE(firstAction.value("token").toString(), QString("X"));
+        QCOMPARE(firstAction.value("tokenLabel").toString(), QString("X"));
+        QCOMPARE(firstAction.value("outputToken").toString(), QString("SOUTH"));
+        QCOMPARE(firstAction.value("outputLabel").toString(), QString("Юг"));
+
+        QVERIFY(controller.selectActionContext("Menu"));
+        const auto activeRows = controller.actionBindings();
+        QCOMPARE(activeRows.size(), firstActions.size());
+        for (int i = 0; i < activeRows.size(); ++i) {
+            const auto active = activeRows.at(i).toMap();
+            const auto sectionAction = firstActions.at(i).toMap();
+            for (const char* field : {"id", "context", "contextLabel", "label", "outputToken",
+                                      "outputLabel", "token", "tokenLabel"})
+                QCOMPARE(active.value(field).toString(), sectionAction.value(field).toString());
+        }
+
+        const QString bindingsPath = f.root + "/config/Bindings.default_keyboard.ini";
+        const QString configPath = launcher::GameConfig::configPath(f.root);
+        QVERIFY(!QFileInfo::exists(bindingsPath));
+        QVERIFY(captureActionKey(controller, "Menu", "menu_confirm", Qt::Key_F6));
+        controller.adjustAxisDeadzone(0, true);
+        controller.setAxisInvert(1, true);
+        QVERIFY(controller.actionBindingsDirty());
+        QVERIFY(controller.controlsDirty());
+        QVERIFY(controller.saveInputSettings());
+        QVERIFY(!controller.actionBindingsDirty());
+        QVERIFY(!controller.controlsDirty());
+        QVERIFY(controller.actionBindingsError().isEmpty());
+        QVERIFY(controller.controlsError().isEmpty());
+        QVERIFY(QFileInfo::exists(bindingsPath));
+        const QByteArray savedBindings = readBytes(bindingsPath);
+        QVERIFY(savedBindings.contains("[Bindings]\nversion=2\nprofile=default_keyboard\ndevice=keyboard"));
+        QVERIFY(savedBindings.contains("menu_confirm=F6"));
+        const QByteArray savedConfig = readBytes(configPath);
+        QVERIFY(savedConfig.contains("lx.deadzone=0.2"));
+        QVERIFY(savedConfig.contains("ly.invert=true"));
+
+        controller.resetControlAxes();
+        QVERIFY(controller.controlsDirty());
+        const auto resetAxes = controller.controlAxes();
+        QCOMPARE(resetAxes.size(), 4);
+        for (const auto& value : resetAxes) {
+            const auto axis = value.toMap();
+            QCOMPARE(axis.value("deadzone").toDouble(), 0.15);
+            QCOMPARE(axis.value("sensitivity").toDouble(), 1.0);
+            QVERIFY(!axis.value("invert").toBool());
+        }
+
+        controller.selectActionContext("Menu");
+        controller.startCapture("action:menu_confirm", "key");
+        QVERIFY(controller.capturing());
+        controller.captureKey(Qt::Key_V);
+        QVERIFY(!controller.capturing());
+        QVERIFY(!controller.actionBindingConflicts().isEmpty());
+        QVERIFY(controller.actionBindingsDirty());
+        QVERIFY(!controller.saveInputSettings());
+        QVERIFY(controller.actionBindingsError().contains("конфликт"));
+        QCOMPARE(readBytes(bindingsPath), savedBindings);
+        QCOMPARE(readBytes(configPath), savedConfig);
+        QVERIFY(controller.actionBindingsDirty());
+        QVERIFY(controller.controlsDirty());
+
+        controller.resetActionBindings();
+        QVERIFY(captureActionKey(controller, "Menu", "menu_confirm", Qt::Key_F6));
+        QVERIFY(!controller.actionBindingsDirty());
+
+        QVERIFY(controller.gamepadEventLog().isEmpty());
+        const bool connected = controller.gamepadConnected();
+        QVERIFY(connected == true || connected == false);
+        QVERIFY(controller.gamepadLeftTrigger() >= 0.0 && controller.gamepadLeftTrigger() <= 1.0);
+        QVERIFY(controller.gamepadRightTrigger() >= 0.0 && controller.gamepadRightTrigger() <= 1.0);
+        controller.refreshGamepad();
+        controller.handlePadRawState({"SOUTH"});
+        auto log = controller.gamepadEventLog();
+        QCOMPARE(log.size(), 1);
+        auto event = log.at(0).toMap();
+        const QString eventTime = event.value("time").toString();
+        QCOMPARE(eventTime.size(), 9);
+        QCOMPARE(eventTime.at(2), QChar(':'));
+        QCOMPARE(eventTime.at(5), QChar('.'));
+        for (int i : {0, 1, 3, 4, 6, 7, 8}) QVERIFY(eventTime.at(i).isDigit());
+        QCOMPARE(controller.gamepadSourceLabel(), QString("Геймпад 1"));
+        QCOMPARE(event.value("device").toString(), QString("Геймпад 1"));
+        QCOMPARE(event.value("event").toString(), QString("Button X"));
+        QCOMPARE(event.value("value").toString(), QString("Pressed"));
+
+        controller.handlePadRawState({"SOUTH", "START"});
+        log = controller.gamepadEventLog();
+        QCOMPARE(log.size(), 2);
+        event = log.at(1).toMap();
+        QCOMPARE(event.value("event").toString(), QString("Start"));
+        QCOMPARE(event.value("value").toString(), QString("Pressed"));
+        QCOMPARE(event.value("device").toString(), QString("Геймпад 1"));
+
+        controller.handlePadRawState({"START"});
+        log = controller.gamepadEventLog();
+        QCOMPARE(log.size(), 3);
+        event = log.at(2).toMap();
+        QCOMPARE(event.value("event").toString(), QString("Button X"));
+        QCOMPARE(event.value("value").toString(), QString("Released"));
+        QCOMPARE(event.value("device").toString(), QString("Геймпад 1"));
+
+        controller.setControlDevice("gamepad2");
+        QCOMPARE(controller.controlDevice(), QString("gamepad2"));
+        QCOMPARE(controller.controlDeviceLabel(), QString("Геймпад 3"));
+        QCOMPARE(controller.gamepadSourceLabel(), QString("Геймпад 3"));
+        controller.handlePadRawState({});
+        log = controller.gamepadEventLog();
+        QCOMPARE(log.size(), 4);
+        event = log.at(3).toMap();
+        QCOMPARE(event.value("event").toString(), QString("Start"));
+        QCOMPARE(event.value("value").toString(), QString("Released"));
+        QCOMPARE(event.value("device").toString(), QString("Геймпад 3"));
+        controller.clearGamepadEventLog();
+        QVERIFY(controller.gamepadEventLog().isEmpty());
+
+#if defined(Q_OS_WIN)
+        QVERIFY(writeFile(f.root + "/Drakengard.exe", "stub"));
+#else
+        const QString stub = f.root + "/Drakengard";
+        QVERIFY(writeFile(stub, "#!/bin/sh\nexit 0\n"));
+        QVERIFY(QFile::setPermissions(stub, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+#endif
+        controller.launchGame();
+        QVERIFY(controller.gameActive());
+        QVERIFY(!controller.saveInputSettings());
+        QVERIFY(controller.controlsError().contains("во время игры"));
+        QVERIFY(controller.actionBindingsError().contains("во время игры"));
+        QCOMPARE(readBytes(bindingsPath), savedBindings);
+        QCOMPARE(readBytes(configPath), savedConfig);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.gameActive(), 5000);
+    }
+
+    void actionBindingsUiNavigationAndCapture() {
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.iso, {}, {}));
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QQmlApplicationEngine engine;
+        qmlProblems.clear();
+        auto* root = loadUi(engine, controller);
+        QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
+        root->setProperty("wizardOpen", false);
+        auto* window = qobject_cast<QQuickWindow*>(root);
+        QVERIFY(window);
+        window->showNormal();
+        QCoreApplication::processEvents();
+        const QStringList pages = root->property("pages").toStringList();
+        QVERIFY(!pages.contains("Действия"));
+        QVERIFY(pages.contains("Управление"));
+        root->setProperty("navIndex", pages.indexOf("Управление"));
+        root->setProperty("focusZone", 0);
+        action(controller, 4);
+        QCOMPARE(root->property("currentPage").toString(), QString("Управление"));
+        QCOMPARE(root->property("controlTab").toString(), QString("Назначения"));
+        QCoreApplication::processEvents();
+
+        QVERIFY(root->findChild<QObject*>("controlAssignmentsTabButton"));
+        QVERIFY(root->findChild<QObject*>("controlDiagnosticsTabButton"));
+        auto* list = root->findChild<QObject*>("controlBindingsList");
+        QVERIFY(list);
+        const auto sections = controller.actionBindingSections();
+        QVERIFY(!sections.isEmpty());
+        QCOMPARE(list->property("count").toInt(), static_cast<int>(sections.size()));
+        QVERIFY(root->findChild<QObject*>("controlsErrorText"));
+        QVERIFY(root->findChild<QObject*>("actionBindingsErrorText"));
+        QVERIFY(root->findChild<QObject*>("actionBindingConflictsText"));
+        QVERIFY(root->findChild<QObject*>("actionBindingsMessageText"));
+
+        const auto firstActions = sections.first().toMap().value("actions").toList();
+        QVERIFY(!firstActions.isEmpty());
+        const QString firstId = firstActions.first().toMap().value("id").toString();
+        QCOMPARE(firstId, QString("menu_confirm"));
+        QCoreApplication::processEvents();
+        auto findVisualItem = [](auto&& self, QQuickItem* item, const QString& name) -> QObject* {
+            if (!item) return nullptr;
+            if (item->objectName() == name) return item;
+            for (QQuickItem* child : item->childItems()) {
+                if (QObject* found = self(self, child, name)) return found;
+            }
+            return nullptr;
+        };
+        auto findItem = [&](const QString& name) -> QObject* {
+            if (auto* found = root->findChild<QObject*>(name)) return found;
+            return findVisualItem(findVisualItem, window->contentItem(), name);
+        };
+        auto bindingButton = [&](const QString& name) -> QObject* {
+            return findItem(name);
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(bindingButton("binding-0") != nullptr, 2000);
+        auto* firstBindingButton = bindingButton("binding-0");
+        QVERIFY(firstBindingButton);
+        QVERIFY(!bindingButton("binding-key-0"));
+        QVERIFY(!bindingButton("binding-pad-0"));
+        const auto firstAction = firstActions.first().toMap();
+        QCOMPARE(firstBindingButton->property("text").toString(), firstAction.value("tokenLabel").toString());
+        QVERIFY(!firstBindingButton->property("text").toString().contains("/"));
+
+        auto* separator = qobject_cast<QQuickItem*>(findItem("pageHeaderSeparator"));
+        auto* tabsRow = qobject_cast<QQuickItem*>(findItem("controlsTabsRow"));
+        auto* controlsPage = qobject_cast<QQuickItem*>(findItem("controlsPage"));
+        QVERIFY(separator);
+        QVERIFY(tabsRow);
+        QVERIFY(controlsPage);
+        auto sceneY = [](QQuickItem* item) { return item->mapToScene(QPointF(0, 0)).y(); };
+        QVERIFY(sceneY(separator) < sceneY(tabsRow));
+        QVERIFY(sceneY(tabsRow) < sceneY(controlsPage));
+
+        auto* combo = findItem("controlProfileCombo");
+        QVERIFY(combo);
+        QCOMPARE(combo->property("placeholderText").toString(), QString("Выберите профиль"));
+        QCOMPARE(root->property("profileFilter").toString(), QString("keyboard"));
+        QCOMPARE(combo->property("options").toStringList(), (QStringList{"default_keyboard"}));
+        QCOMPARE(combo->property("currentIndex").toInt(), 0);
+        auto* keyboardRadio = findItem("deviceTypeKeyboardRadio");
+        auto* gamepadRadio = findItem("deviceTypeGamepadRadio");
+        QVERIFY(keyboardRadio);
+        QVERIFY(gamepadRadio);
+        QVERIFY(keyboardRadio->property("checked").toBool());
+        QVERIFY(!gamepadRadio->property("checked").toBool());
+        QCOMPARE(controller.controlDevice(), QString("keyboard"));
+
+        auto* scrollBar = findItem("controlBindingsScrollBar");
+        QVERIFY(scrollBar);
+        QTRY_VERIFY_WITH_TIMEOUT(scrollBar->property("size").toDouble() < 1.0, 2000);
+
+        QTRY_VERIFY_WITH_TIMEOUT(findItem("mouseSettingsPanel") != nullptr, 2000);
+        auto* mousePanel = findItem("mouseSettingsPanel");
+        QVERIFY(mousePanel->property("visible").toBool());
+        for (const char* mouseObject : {"mouseSensitivitySlider", "mouseCenterRateSlider",
+                                        "mouseInvertXButton", "mouseInvertYButton", "mouseErrorText"}) {
+            QVERIFY2(findItem(mouseObject), mouseObject);
+        }
+
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 4);
+        QCoreApplication::processEvents();
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QCOMPARE(root->property("profileFilter").toString(), QString("gamepad"));
+        QCOMPARE(controller.activeControlProfile(), QString("default_keyboard"));
+        QCOMPARE(controller.controlDevice(), QString("keyboard"));
+        QVERIFY(gamepadRadio->property("checked").toBool());
+        QVERIFY(!keyboardRadio->property("checked").toBool());
+        QCOMPARE(combo->property("options").toStringList(), (QStringList{"default_gamepad"}));
+        QCOMPARE(combo->property("currentIndex").toInt(), -1);
+        root->setProperty("contentIndex", 0);
+        action(controller, 4);
+        QVERIFY(combo->property("menuOpen").toBool());
+        QCOMPARE(combo->property("highlightedIndex").toInt(), 0);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QVERIFY(!combo->property("menuOpen").toBool());
+        QCOMPARE(controller.activeControlProfile(), QString("default_gamepad"));
+        QCOMPARE(controller.controlDevice(), QString("gamepad0"));
+        QCOMPARE(root->property("profileFilter").toString(), QString("gamepad"));
+        QCOMPARE(combo->property("currentIndex").toInt(), 0);
+        QCOMPARE(combo->property("options").toStringList(), (QStringList{"default_gamepad"}));
+        QVERIFY(gamepadRadio->property("checked").toBool());
+
+        root->setProperty("contentIndex", 3);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QCOMPARE(root->property("profileFilter").toString(), QString("keyboard"));
+        QCOMPARE(controller.activeControlProfile(), QString("default_gamepad"));
+        QCOMPARE(controller.controlDevice(), QString("gamepad0"));
+        QVERIFY(keyboardRadio->property("checked").toBool());
+        QVERIFY(!gamepadRadio->property("checked").toBool());
+        QCOMPARE(combo->property("options").toStringList(), (QStringList{"default_keyboard"}));
+        QCOMPARE(combo->property("currentIndex").toInt(), -1);
+        root->setProperty("contentIndex", 0);
+        action(controller, 4);
+        QVERIFY(combo->property("menuOpen").toBool());
+        QCOMPARE(combo->property("highlightedIndex").toInt(), 0);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QVERIFY(!combo->property("menuOpen").toBool());
+        QCOMPARE(controller.activeControlProfile(), QString("default_keyboard"));
+        QCOMPARE(controller.controlDevice(), QString("keyboard"));
+        QCOMPARE(root->property("profileFilter").toString(), QString("keyboard"));
+        QCOMPARE(combo->property("currentIndex").toInt(), 0);
+
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 3);
+        action(controller, 3);
+        QCoreApplication::processEvents();
+        QCOMPARE(root->property("profileFilter").toString(), QString("gamepad"));
+        QCOMPARE(root->property("contentIndex").toInt(), 4);
+        QCOMPARE(controller.activeControlProfile(), QString("default_keyboard"));
+        action(controller, 2);
+        QCoreApplication::processEvents();
+        QCOMPARE(root->property("profileFilter").toString(), QString("keyboard"));
+        QCOMPARE(root->property("contentIndex").toInt(), 3);
+        root->setProperty("contentIndex", 0);
+        action(controller, 4);
+        QVERIFY(combo->property("menuOpen").toBool());
+        action(controller, 5);
+        QVERIFY(!combo->property("menuOpen").toBool());
+        root->setProperty("contentIndex", 0);
+        action(controller, 4);
+        QVERIFY(combo->property("menuOpen").toBool());
+        QVERIFY(QMetaObject::invokeMethod(root, "activateControl", Q_ARG(QVariant, 8)));
+        QVERIFY(!combo->property("menuOpen").toBool());
+        QCOMPARE(root->property("controlTab").toString(), QString("Диагностика"));
+        QCOMPARE(root->property("contentIndex").toInt(), 8);
+        QVERIFY(QMetaObject::invokeMethod(root, "activateControl", Q_ARG(QVariant, 7)));
+        QCOMPARE(root->property("controlTab").toString(), QString("Назначения"));
+        QCOMPARE(root->property("contentIndex").toInt(), 7);
+
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 9);
+        auto* overlay = root->findChild<QObject*>("captureOverlay");
+        QVERIFY(overlay);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QVERIFY(controller.capturing());
+        QCOMPARE(controller.captureKind(), QString("key"));
+        QVERIFY(overlay->property("visible").toBool());
+        controller.captureKey(Qt::Key_F6);
+        QCoreApplication::processEvents();
+        QVERIFY(!controller.capturing());
+        QVERIFY(!overlay->property("visible").toBool());
+        QVERIFY(controller.actionBindingsDirty());
+        QVERIFY(controller.actionBindingsError().isEmpty());
+        QVERIFY(controller.actionBindingConflicts().isEmpty());
+
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QVERIFY(controller.capturing());
+        QCOMPARE(controller.captureKind(), QString("key"));
+        QVERIFY(overlay->property("visible").toBool());
+        controller.capturePadToken("L3");
+        QVERIFY(controller.capturing());
+        controller.cancelCapture();
+        QCoreApplication::processEvents();
+        QVERIFY(!controller.capturing());
+        QVERIFY(!overlay->property("visible").toBool());
+
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 6);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        const QString bindingsPath = f.root + "/config/Bindings.default_keyboard.ini";
+        QVERIFY(QFileInfo::exists(bindingsPath));
+        QVERIFY(!controller.actionBindingsDirty());
+        QVERIFY(!controller.controlsDirty());
+        QVERIFY(readBytes(bindingsPath).contains("[Bindings]\nversion=2\nprofile=default_keyboard\ndevice=keyboard"));
+        QVERIFY(readBytes(bindingsPath).contains("menu_confirm=F6"));
+
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 8);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QCOMPARE(root->property("controlTab").toString(), QString("Диагностика"));
+        QVERIFY(findItem("inputDevicePanel"));
+        QVERIFY(findItem("inputTestPanel"));
+        QVERIFY(findItem("axisCalibrationPanel"));
+        QVERIFY(findItem("inputEventLogPanel"));
+        auto* diagnosticsMousePanel = findItem("mouseSettingsPanel");
+        QVERIFY(diagnosticsMousePanel);
+        QVERIFY(!diagnosticsMousePanel->property("visible").toBool());
+        QVERIFY(findItem("refreshGamepadButton"));
+        QVERIFY(findItem("resetAxesButton"));
+        QVERIFY(findItem("clearInputLogButton"));
+        auto* logList = findItem("inputEventLogList");
+        QVERIFY(logList);
+        QTRY_VERIFY_WITH_TIMEOUT(findItem("axis-deadzone-0") != nullptr, 2000);
+        for (int i = 0; i < 4; ++i) {
+            const QString suffix = QString::number(i);
+            QVERIFY(findItem("axis-deadzone-" + suffix));
+            QVERIFY(findItem("axis-sensitivity-" + suffix));
+            QVERIFY(findItem("axis-invert-" + suffix));
+        }
+
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 11);
+        action(controller, 3);
+        QCOMPARE(controller.controlAxes().at(0).toMap().value("deadzone").toDouble(), 0.20);
+        root->setProperty("contentIndex", 11);
+        action(controller, 2);
+        QCOMPARE(controller.controlAxes().at(0).toMap().value("deadzone").toDouble(), 0.15);
+        root->setProperty("contentIndex", 12);
+        action(controller, 3);
+        QCOMPARE(controller.controlAxes().at(0).toMap().value("sensitivity").toDouble(), 1.1);
+        root->setProperty("contentIndex", 12);
+        action(controller, 2);
+        QCOMPARE(controller.controlAxes().at(0).toMap().value("sensitivity").toDouble(), 1.0);
+        root->setProperty("contentIndex", 13);
+        action(controller, 4);
+        QVERIFY(controller.controlAxes().at(0).toMap().value("invert").toBool());
+        root->setProperty("contentIndex", 11);
+        action(controller, 3);
+        QCOMPARE(controller.controlAxes().at(0).toMap().value("deadzone").toDouble(), 0.20);
+        root->setProperty("contentIndex", 12);
+        action(controller, 3);
+        QCOMPARE(controller.controlAxes().at(0).toMap().value("sensitivity").toDouble(), 1.1);
+        root->setProperty("contentIndex", 10);
+        action(controller, 4);
+        QCOMPARE(controller.controlAxes().at(0).toMap().value("deadzone").toDouble(), 0.15);
+        QCOMPARE(controller.controlAxes().at(0).toMap().value("sensitivity").toDouble(), 1.0);
+        QVERIFY(!controller.controlAxes().at(0).toMap().value("invert").toBool());
+
+        controller.handlePadRawState({"SOUTH"});
+        QCoreApplication::processEvents();
+        QCOMPARE(logList->property("count").toInt(), 1);
+        controller.handlePadRawState({"SOUTH", "START"});
+        QCoreApplication::processEvents();
+        QCOMPARE(logList->property("count").toInt(), 2);
+        controller.handlePadRawState({"START"});
+        QCoreApplication::processEvents();
+        QCOMPARE(logList->property("count").toInt(), 3);
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 23);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QVERIFY(controller.gamepadEventLog().isEmpty());
+        QCOMPARE(logList->property("count").toInt(), 0);
+
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 7);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QCOMPARE(root->property("controlTab").toString(), QString("Назначения"));
+        auto* restoredList = root->findChild<QObject*>("controlBindingsList");
+        QVERIFY(restoredList);
+        QCOMPARE(restoredList->property("count").toInt(), static_cast<int>(sections.size()));
+        QVERIFY(mousePanel->property("visible").toBool());
+        const int mouseBase = root->property("mouseControlBase").toInt();
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", mouseBase);
+        QCoreApplication::processEvents();
+        QVERIFY(findItem("mouseSensitivitySlider"));
+        QTRY_VERIFY_WITH_TIMEOUT(restoredList->property("contentY").toDouble() > 0, 2000);
+        QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
+        engine.rootObjects().clear();
+    }
+
+    void profileAndDeviceDialogsUi() {
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.iso, {}, {}));
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QQmlApplicationEngine engine;
+        qmlProblems.clear();
+        auto* root = loadUi(engine, controller);
+        QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
+        root->setProperty("wizardOpen", false);
+        auto* window = qobject_cast<QQuickWindow*>(root);
+        QVERIFY(window);
+        window->showNormal();
+        QCoreApplication::processEvents();
+        const QStringList pages = root->property("pages").toStringList();
+        root->setProperty("navIndex", pages.indexOf("Управление"));
+        root->setProperty("focusZone", 0);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+
+        auto findVisualItem = [](auto&& self, QQuickItem* item, const QString& name) -> QObject* {
+            if (!item) return nullptr;
+            if (item->objectName() == name) return item;
+            for (QQuickItem* child : item->childItems()) {
+                if (QObject* found = self(self, child, name)) return found;
+            }
+            return nullptr;
+        };
+        auto findItem = [&](const QString& name) -> QObject* {
+            if (auto* found = root->findChild<QObject*>(name)) return found;
+            return findVisualItem(findVisualItem, window->contentItem(), name);
+        };
+        auto* profileCombo = findItem("controlProfileCombo");
+        QVERIFY(profileCombo);
+        auto* deleteButton = findItem("profileDeleteButton");
+        QVERIFY(deleteButton);
+        QVERIFY(!deleteButton->property("enabled").toBool());
+        QCOMPARE(root->property("profileFilter").toString(), QString("keyboard"));
+        QCOMPARE(profileCombo->property("options").toStringList(), (QStringList{"default_keyboard"}));
+        QCOMPARE(profileCombo->property("currentIndex").toInt(), 0);
+
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 1);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QVERIFY(root->property("newProfileDialogOpen").toBool());
+        auto* newProfileOverlay = findItem("newProfileDialogOverlay");
+        QVERIFY(newProfileOverlay);
+        QVERIFY(newProfileOverlay->property("visible").toBool());
+        auto* choice0 = findItem("newProfileChoice-0");
+        auto* choice1 = findItem("newProfileChoice-1");
+        QVERIFY(choice0);
+        QVERIFY(choice1);
+        QCOMPARE(choice0->property("text").toString(), QString("default keyboard"));
+        QCOMPARE(choice1->property("text").toString(), QString("default gamepad"));
+        QVERIFY(findItem("newProfileCancelButton"));
+        action(controller, 5);
+        QCoreApplication::processEvents();
+        QVERIFY(!root->property("newProfileDialogOpen").toBool());
+        QVERIFY(!newProfileOverlay->property("visible").toBool());
+
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        action(controller, 1);
+        QCOMPARE(root->property("newProfileChoiceIndex").toInt(), 1);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QVERIFY(!root->property("newProfileDialogOpen").toBool());
+        QCOMPARE(controller.activeControlProfile(), QString("profile1"));
+        QCOMPARE(controller.controlDevice(), QString("gamepad0"));
+        QCOMPARE(controller.controlDeviceLabel(), QString("Геймпад 1"));
+        QCOMPARE(controller.controlCaptureKind(), QString("pad"));
+        QVERIFY(controller.controlProfileDeletable());
+        QVERIFY(controller.actionBindingsDirty());
+        QCOMPARE(root->property("focusZone").toInt(), 1);
+        QCOMPARE(root->property("contentIndex").toInt(), 1);
+        QCOMPARE(root->property("profileFilter").toString(), QString("gamepad"));
+        QCOMPARE(profileCombo->property("options").toStringList(), (QStringList{"default_gamepad", "profile1"}));
+        QCOMPARE(profileCombo->property("currentIndex").toInt(), 1);
+        QVERIFY(deleteButton->property("enabled").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(findItem("binding-0") && findItem("binding-0")->property("text").toString() == QString("Юг"), 2000);
+        QVERIFY(!findItem("binding-0")->property("text").toString().contains("/"));
+
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 9);
+        auto* overlay = root->findChild<QObject*>("captureOverlay");
+        QVERIFY(overlay);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QVERIFY(controller.capturing());
+        QCOMPARE(controller.captureKind(), QString("pad"));
+        QVERIFY(overlay->property("visible").toBool());
+        QVERIFY(root->findChild<QObject*>("capturePrompt")->property("text").toString().contains("START + SELECT"));
+        controller.captureKey(Qt::Key_F6);
+        QVERIFY(controller.capturing());
+        controller.capturePadToken("SOUTH");
+        QCoreApplication::processEvents();
+        QVERIFY(!controller.capturing());
+        QVERIFY(!overlay->property("visible").toBool());
+        QVERIFY(controller.actionBindingsDirty());
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QVERIFY(controller.capturing());
+        QCOMPARE(controller.captureKind(), QString("pad"));
+        controller.cancelCapture();
+        QCoreApplication::processEvents();
+        QVERIFY(!controller.capturing());
+        QVERIFY(controller.saveActionBindings());
+        QVERIFY(!controller.actionBindingsDirty());
+
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 0);
+        action(controller, 2);
+        QCoreApplication::processEvents();
+        QCOMPARE(controller.activeControlProfile(), QString("default_gamepad"));
+        QCOMPARE(root->property("profileFilter").toString(), QString("gamepad"));
+        QCOMPARE(profileCombo->property("currentIndex").toInt(), 0);
+        action(controller, 3);
+        QCoreApplication::processEvents();
+        QCOMPARE(controller.activeControlProfile(), QString("profile1"));
+        QCOMPARE(root->property("profileFilter").toString(), QString("gamepad"));
+        QCOMPARE(profileCombo->property("currentIndex").toInt(), 1);
+
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 1);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QVERIFY(root->property("newProfileDialogOpen").toBool());
+        QCOMPARE(root->property("newProfileChoiceIndex").toInt(), 0);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QVERIFY(!root->property("newProfileDialogOpen").toBool());
+        QCOMPARE(controller.activeControlProfile(), QString("profile2"));
+        QCOMPARE(controller.controlDevice(), QString("keyboard"));
+        QCOMPARE(controller.controlCaptureKind(), QString("key"));
+        QVERIFY(controller.actionBindingsDirty());
+        QCOMPARE(root->property("profileFilter").toString(), QString("keyboard"));
+        QCOMPARE(root->property("contentIndex").toInt(), 1);
+        QCOMPARE(profileCombo->property("options").toStringList(), (QStringList{"default_keyboard", "profile2"}));
+        QCOMPARE(profileCombo->property("currentIndex").toInt(), 1);
+        QVERIFY(controller.saveActionBindings());
+
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 4);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QCOMPARE(root->property("profileFilter").toString(), QString("gamepad"));
+        QCOMPARE(controller.activeControlProfile(), QString("profile2"));
+        QCOMPARE(controller.controlDevice(), QString("keyboard"));
+        QCOMPARE(profileCombo->property("options").toStringList(), (QStringList{"default_gamepad", "profile1"}));
+        QCOMPARE(profileCombo->property("currentIndex").toInt(), -1);
+        root->setProperty("contentIndex", 0);
+        action(controller, 4);
+        QVERIFY(profileCombo->property("menuOpen").toBool());
+        QCOMPARE(profileCombo->property("highlightedIndex").toInt(), 0);
+        action(controller, 1);
+        QCOMPARE(profileCombo->property("highlightedIndex").toInt(), 1);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QVERIFY(!profileCombo->property("menuOpen").toBool());
+        QCOMPARE(controller.activeControlProfile(), QString("profile1"));
+        QCOMPARE(controller.controlDevice(), QString("gamepad0"));
+        QCOMPARE(root->property("profileFilter").toString(), QString("gamepad"));
+        QCOMPARE(profileCombo->property("currentIndex").toInt(), 1);
+
+        root->setProperty("focusZone", 1);
+        root->setProperty("contentIndex", 2);
+        action(controller, 4);
+        QCoreApplication::processEvents();
+        QCOMPARE(controller.activeControlProfile(), QString("default_keyboard"));
+        QCOMPARE(controller.controlDevice(), QString("keyboard"));
+        QCOMPARE(root->property("profileFilter").toString(), QString("keyboard"));
+        QCOMPARE(profileCombo->property("options").toStringList(), (QStringList{"default_keyboard", "profile2"}));
+        QCOMPARE(profileCombo->property("currentIndex").toInt(), 0);
+        QVERIFY(!deleteButton->property("enabled").toBool());
+        QVERIFY2(qmlProblems.isEmpty(), qPrintable(qmlProblems.join("\n")));
+        engine.rootObjects().clear();
+    }
+
     void soundGraphicsCaptureAndBigPictureUi() {
         Fixture f;
         QVERIFY(f.create());
@@ -631,29 +1926,33 @@ private slots:
         action(controller, 5);
         QVERIFY(!controller.capturing());
         QVERIFY(!root->findChild<QObject*>("captureOverlay")->property("visible").toBool());
+        controller.selectControlProfile("default_gamepad");
+        QCOMPARE(controller.controlCaptureKind(), QString("pad"));
         controller.startCapture("button:0", "pad");
         QVERIFY(root->findChild<QObject*>("capturePrompt")->property("text").toString().contains("START + SELECT"));
         action(controller, 5);
         QVERIFY(controller.capturing());
         controller.cancelCapture();
+        controller.selectControlProfile("default_keyboard");
         controller.startCapture("button:0", "key");
         auto* mainColumn = root->findChild<QObject*>("mainColumn");
         QVERIFY(QMetaObject::invokeMethod(mainColumn, "forceActiveFocus"));
         QTest::keyClick(window, Qt::Key_R);
         QVERIFY(!controller.capturing());
-        QCOMPARE(controller.controlBindings()[0].toMap()["keyToken"].toString(), "R");
-        root->setProperty("contentIndex", 7);
+        QCOMPARE(controller.controlBindings()[0].toMap()["token"].toString(), "R");
+        QCOMPARE(controller.controlBindings()[0].toMap()["tokenLabel"].toString(), "R");
+        root->setProperty("contentIndex", 6);
         action(controller, 4);
         root->setProperty("navIndex", 2);
-        root->setProperty("contentIndex", 55);
+        root->setProperty("contentIndex", 35);
         QCoreApplication::processEvents();
         auto* bindingsList = root->findChild<QObject*>("controlBindingsList");
         QVERIFY(bindingsList);
         QVERIFY(bindingsList->property("contentY").toDouble() > 0);
-        root->setProperty("contentIndex", 75);
-        QCOMPARE(root->property("contentIndex").toInt(), 75);
+        root->setProperty("contentIndex", 45);
+        QCOMPARE(root->property("contentIndex").toInt(), 45);
         QCOMPARE(controller.controlAxes().size(), 4);
-        root->setProperty("contentIndex", 8);
+        root->setProperty("contentIndex", 7);
         QCoreApplication::processEvents();
         window->grabWindow().save(screenshotPath("launcher-ui-controls.png"));
         root->setProperty("navIndex", 0);
@@ -675,7 +1974,7 @@ private slots:
         root->setProperty("bigPicture", true);
         root->setProperty("navIndex", 2);
         root->setProperty("focusZone", 0);
-        root->setProperty("contentIndex", 8);
+        root->setProperty("contentIndex", 7);
         QCoreApplication::processEvents();
         window->grabWindow().save(screenshotPath("launcher-ui-bigpicture.png"));
         root->setProperty("bigPicture", false);
@@ -699,29 +1998,55 @@ private slots:
         QVERIFY2(root, qPrintable(qmlProblems.join("\n")));
         root->setProperty("wizardOpen", false);
         root->setProperty("currentPage", "Управление");
+        root->setProperty("controlTab", "Назначения");
         root->setProperty("focusZone", 1);
-        auto* sensitivitySlider = root->findChild<QObject*>("mouseSensitivitySlider");
-        auto* centerSlider = root->findChild<QObject*>("mouseCenterRateSlider");
+        auto* window = qobject_cast<QQuickWindow*>(root);
+        QVERIFY(window);
+        window->showNormal();
+        const int mouseBase = root->property("mouseControlBase").toInt();
+        root->setProperty("contentIndex", mouseBase);
+        QCoreApplication::processEvents();
+        QCOMPARE(root->property("currentPage").toString(), QString("Управление"));
+        QCOMPARE(root->property("controlTab").toString(), QString("Назначения"));
+        auto findVisualItem = [](auto&& self, QQuickItem* item, const QString& name) -> QObject* {
+            if (!item) return nullptr;
+            if (item->objectName() == name) return item;
+            for (QQuickItem* child : item->childItems()) {
+                if (QObject* found = self(self, child, name)) return found;
+            }
+            return nullptr;
+        };
+        auto findItem = [&](const QString& name) -> QObject* {
+            if (auto* found = root->findChild<QObject*>(name)) return found;
+            return findVisualItem(findVisualItem, window->contentItem(), name);
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(findItem("mouseSettingsPanel") != nullptr, 2000);
+        auto* sensitivitySlider = findItem("mouseSensitivitySlider");
+        auto* centerSlider = findItem("mouseCenterRateSlider");
         QVERIFY(sensitivitySlider);
         QVERIFY(centerSlider);
-        QVERIFY(root->findChild<QObject*>("mouseSettingsPanel"));
-        QVERIFY(root->findChild<QObject*>("mouseInvertXButton"));
-        QVERIFY(root->findChild<QObject*>("mouseInvertYButton"));
+        auto* mousePanel = findItem("mouseSettingsPanel");
+        QVERIFY(mousePanel);
+        QVERIFY(mousePanel->property("visible").toBool());
+        QVERIFY(findItem("mouseInvertXButton"));
+        QVERIFY(findItem("mouseInvertYButton"));
+        QCOMPARE(sensitivitySlider->property("selectedIndex").toInt(), mouseBase);
+        QCOMPARE(centerSlider->property("selectedIndex").toInt(), mouseBase + 1);
         const double initialSensitivity = controller.mouseSensitivity();
         const double initialCenterRate = controller.mouseCenterRate();
-        root->setProperty("contentIndex", 76);
+        root->setProperty("contentIndex", mouseBase);
         action(controller, 3);
         QVERIFY(qAbs(controller.mouseSensitivity() - qRound((initialSensitivity + 0.0005) * 10000) / 10000.0) < 0.000001);
         action(controller, 2);
         QVERIFY(qAbs(controller.mouseSensitivity() - initialSensitivity) < 0.000001);
-        root->setProperty("contentIndex", 77);
+        root->setProperty("contentIndex", mouseBase + 1);
         action(controller, 3);
         QVERIFY(qAbs(controller.mouseCenterRate() - qRound((initialCenterRate + 0.01) * 100) / 100.0) < 0.000001);
-        root->setProperty("contentIndex", 78);
+        root->setProperty("contentIndex", mouseBase + 2);
         const bool initialInvertX = controller.mouseInvertX();
         action(controller, 4);
         QCOMPARE(controller.mouseInvertX(), !initialInvertX);
-        root->setProperty("contentIndex", 79);
+        root->setProperty("contentIndex", mouseBase + 3);
         const bool initialInvertY = controller.mouseInvertY();
         action(controller, 4);
         QCOMPARE(controller.mouseInvertY(), !initialInvertY);
@@ -730,7 +2055,9 @@ private slots:
         QVERIFY(!controller.mouseError().isEmpty());
         QCOMPARE(controller.mouseSensitivity(), beforeInvalid);
 
-        root->setProperty("navIndex", 8);
+        const int debugNavIndex = root->property("pages").toStringList().indexOf("Debug");
+        QVERIFY(debugNavIndex >= 0);
+        root->setProperty("navIndex", debugNavIndex);
         root->setProperty("focusZone", 0);
         action(controller, 4);
         QCOMPARE(root->property("currentPage").toString(), QString("Debug"));
@@ -870,9 +2197,13 @@ private slots:
         QVERIFY(root->findChild<QObject*>("savesPage"));
         auto* navRepeater = root->findChild<QObject*>("navRepeater");
         QVERIFY(navRepeater);
+        const QStringList pages = root->property("pages").toStringList();
+        const int savesIndex = pages.indexOf("Сохранения");
+        const int soundIndex = pages.indexOf("Звук");
+        QVERIFY(savesIndex >= 0 && soundIndex >= 0);
         QQuickItem* savesNav = nullptr;
         QVERIFY(QMetaObject::invokeMethod(navRepeater, "itemAt",
-            Q_RETURN_ARG(QQuickItem*, savesNav), Q_ARG(int, 5)));
+            Q_RETURN_ARG(QQuickItem*, savesNav), Q_ARG(int, savesIndex)));
         QVERIFY(savesNav);
         QVERIFY(savesNav->property("current").toBool());
         QVERIFY(!savesNav->property("selected").toBool());
@@ -880,7 +2211,7 @@ private slots:
         QCoreApplication::processEvents();
         QQuickItem* soundNav = nullptr;
         QVERIFY(QMetaObject::invokeMethod(navRepeater, "itemAt",
-            Q_RETURN_ARG(QQuickItem*, soundNav), Q_ARG(int, 4)));
+            Q_RETURN_ARG(QQuickItem*, soundNav), Q_ARG(int, soundIndex)));
         QVERIFY(soundNav && soundNav->property("current").toBool());
         QVERIFY(!savesNav->property("current").toBool());
         root->setProperty("currentPage", "Сохранения");
@@ -1186,7 +2517,7 @@ private slots:
         QVERIFY(root->findChild<QObject*>("buildStatusText")->property("visible").toBool());
         QVERIFY(root->findChild<QObject*>("buildProgressBar")->property("visible").toBool());
         root->setProperty("focusZone", 0);
-        root->setProperty("navIndex", 7);
+        root->setProperty("navIndex", root->property("pages").toStringList().indexOf("Debug") - 1);
         QVERIFY(QMetaObject::invokeMethod(root, "handleGamepadAction", Q_ARG(QVariant, 1)));
         QVERIFY(QMetaObject::invokeMethod(root, "handleGamepadAction", Q_ARG(QVariant, 4)));
         QCOMPARE(root->property("currentPage").toString(), QString("Debug"));
@@ -1348,6 +2679,47 @@ private slots:
     }
 
 #if !defined(Q_OS_WIN)
+    void runnerConfigChangesRefreshLauncherState() {
+        Fixture f;
+        QVERIFY(f.create());
+        QVERIFY(f.install(f.iso, {}, {}));
+        auto bindings = drakengard::ActionBindings::defaults("default_gamepad", "gamepad2");
+        QVERIFY(bindings.setBinding("Menu", "menu_confirm", drakengard::PadToken::SOUTH));
+        const QString bindingsPath = f.root + "/config/Bindings.default_gamepad.ini";
+        const auto serialized = bindings.serialize();
+        QVERIFY(serialized.find("menu_confirm=SOUTH") != std::string::npos);
+        QVERIFY(writeFile(bindingsPath, QByteArray(serialized.data(), static_cast<qsizetype>(serialized.size()))));
+        const QString stub = f.root + "/Drakengard";
+        const QString config = launcher::GameConfig::configPath(f.root);
+        const QByteArray script = QString("#!/bin/sh\n"
+            "sed -i 's/active=default_keyboard/active=default_gamepad/; s/device=gamepad0/device=gamepad2/' '%1'\n"
+            "printf '\\n[Mouse]\\nsensitivity=0.37\\ninvert_x=1\\ninvert_y=0\\ncenter_rate=0.42\\n' >> '%1'\n"
+            "sed -i 's/=SOUTH/=EAST/g' '%2'\n")
+            .arg(config, bindingsPath).toUtf8();
+        QVERIFY(writeFile(stub, script));
+        QVERIFY(QFile::setPermissions(stub, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        launcher::LauncherController controller(f.root, f.expected);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+        QVERIFY(!controller.pad.isEnabled());
+        controller.launchGame();
+        QVERIFY(!controller.pad.isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.gameActive(), 5000);
+        QCOMPARE(controller.activeControlProfile(), QString("default_gamepad"));
+        QCOMPARE(controller.controlDevice(), QString("gamepad2"));
+        QCOMPARE(controller.gamepadSourceLabel(), QString("Геймпад 3"));
+        QVERIFY(controller.pad.isEnabled());
+        QVERIFY(qAbs(controller.mouseSensitivity() - 0.37) < 0.001);
+        QVERIFY(controller.mouseInvertX());
+        QVERIFY(qAbs(controller.mouseCenterRate() - 0.42) < 0.001);
+        QVERIFY2(controller.actionBindingsError().isEmpty(), qPrintable(controller.actionBindingsError()));
+        QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("EAST"));
+        controller.adjustAxisSensitivity(0, true);
+        QVERIFY(controller.saveControls());
+        QVERIFY(readBytes(config).contains("sensitivity=0.37"));
+        QVERIFY(readBytes(config).contains("invert_x=1"));
+        QVERIFY(readBytes(bindingsPath).contains("menu_confirm=EAST"));
+    }
+
     void gamepadIsSuppressedUntilStubProcessFinishes() {
         ScopedEnvironment debugTab("DRAKENGARD_DEBUG_TAB", "1");
         Fixture f;
@@ -1397,7 +2769,7 @@ private slots:
         QCOMPARE(root->property("currentPage").toString(), QString("Файлы игры"));
         QVERIFY(!root->findChild<QObject*>("verifyButton")->property("enabled").toBool());
         root->setProperty("focusZone", 0);
-        root->setProperty("navIndex", 7);
+        root->setProperty("navIndex", root->property("pages").toStringList().indexOf("Debug") - 1);
         QVERIFY(QMetaObject::invokeMethod(root, "handleGamepadAction", Q_ARG(QVariant, 1)));
         QVERIFY(QMetaObject::invokeMethod(root, "handleGamepadAction", Q_ARG(QVariant, 4)));
         QCOMPARE(root->property("currentPage").toString(), QString("Debug"));

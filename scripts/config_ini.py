@@ -5,6 +5,23 @@ import math
 
 _SECTION = re.compile(r"^\s*\[([^\[\]\r\n]+)\]\s*$")
 _KEY = re.compile(r"^\s*([^=:#\s][^=:]*?)\s*=\s*(.*?)\s*$")
+_CONTROL_KEY_NAMES = frozenset("""
+None A B C D E F G H I J K L M N O P Q R S T U V W X Y Z
+0 1 2 3 4 5 6 7 8 9 Up Down Left Right Enter Backspace Tab Space Escape
+F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 Insert Delete Home End PageUp PageDown
+Minus Equal LeftBracket RightBracket Backslash Semicolon Apostrophe Comma Period Slash Grave
+LeftShift RightShift LeftCtrl RightCtrl LeftAlt RightAlt
+""".split())
+_PAD_TOKEN_NAMES = frozenset("""
+None SOUTH EAST NORTH WEST L1 R1 L2 R2 L3 R3 START SELECT
+DPAD_UP DPAD_DOWN DPAD_LEFT DPAD_RIGHT LX- LX+ LY- LY+ RX- RX+ RY- RY+
+""".split())
+_BUTTON_NAMES = frozenset("""
+select l3 r3 start dpad_up dpad_right dpad_down dpad_left
+l2 r2 l1 r1 triangle circle cross square
+""".split())
+_DIRECTION_NAMES = frozenset(f"{axis}.{side}" for axis in ("lx", "ly", "rx", "ry")
+                              for side in ("negative", "positive"))
 
 
 class Ini:
@@ -153,14 +170,18 @@ class Ini:
             if section.casefold().startswith("input.profile."):
                 if not re.fullmatch(r"Input\.profile\.[A-Za-z0-9_-]{1,32}", section):
                     raise ValueError(f"invalid input profile name: {section}")
+                values = {}
                 for start, end in ranges:
                     for line in self.lines[start + 1:end]:
                         match = _KEY.fullmatch(line)
                         if not match:
                             continue
                         key, value = match.group(1).strip(), match.group(2).strip()
-                        if key == "device" and (not re.fullmatch(r"[0-3]", value)):
-                            raise ValueError(f"invalid {section}/device")
+                        if key == "device":
+                            gamepad = re.fullmatch(r"gamepad(0|[1-9][0-9]*)", value)
+                            if not (value == "keyboard" or re.fullmatch(r"[0-3]", value)
+                                    or (gamepad and int(gamepad.group(1)) <= 2147483647)):
+                                raise ValueError(f"invalid {section}/device")
                         if key.endswith(".deadzone") or key.endswith(".sensitivity"):
                             try:
                                 number = float(value)
@@ -169,6 +190,15 @@ class Ini:
                             low, high = (0, 1) if key.endswith(".deadzone") else (.1, 4)
                             if not low <= number <= high:
                                 raise ValueError(f"invalid {section}/{key}")
+                        values[key] = value
+                device = values.get("device", "keyboard")
+                if re.fullmatch(r"[0-3]", device):
+                    device = "gamepad" + device
+                allowed = _CONTROL_KEY_NAMES if device == "keyboard" else _PAD_TOKEN_NAMES
+                for key, value in values.items():
+                    if key in _BUTTON_NAMES or key in _DIRECTION_NAMES:
+                        if value not in allowed:
+                            raise ValueError(f"invalid {section}/{key} for device {device}")
         return self
 
     def text(self):

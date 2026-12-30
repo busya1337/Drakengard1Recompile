@@ -21,6 +21,7 @@ struct GamepadInput::Backend::Impl {
     GamepadMapper mapper;
     QString status = QStringLiteral("Геймпад не найден");
     bool connected = false, enabled = true;
+    int target = 0;
     explicit Impl(GamepadInput* o) : owner(o) {
         library = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!library) library = LoadLibraryExW(L"xinput1_3.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -29,7 +30,7 @@ struct GamepadInput::Backend::Impl {
     ~Impl() { if (library) FreeLibrary(library); }
     void poll() {
         XINPUT_STATE raw{};
-        const bool found = getState && getState(0, &raw) == ERROR_SUCCESS;
+        const bool found = target >= 0 && target < 4 && getState && getState(static_cast<DWORD>(target), &raw) == ERROR_SUCCESS;
         if (found != connected) {
             connected = found;
             status = found ? QStringLiteral("Геймпад подключён") : QStringLiteral("Геймпад не найден");
@@ -81,6 +82,17 @@ GamepadInput::Backend::Backend(GamepadInput* input) : QObject(input), impl_(new 
 GamepadInput::Backend::~Backend() { delete impl_; }
 bool GamepadInput::Backend::connected() const { return impl_->connected; }
 QString GamepadInput::Backend::statusText() const { return impl_->status; }
+QString GamepadInput::Backend::sourceLabel() const { return QStringLiteral("Геймпад %1").arg(impl_->target + 1); }
 void GamepadInput::Backend::setEnabled(bool v) { impl_->enabled=v; if (!v) impl_->mapper.reset(); }
+int GamepadInput::Backend::targetIndex() const { return impl_->target; }
+void GamepadInput::Backend::setTargetIndex(int index) {
+    if (impl_->target == index) return;
+    impl_->target = index;
+    impl_->connected = false;
+    impl_->mapper.reset();
+    impl_->owner->applyRawState({});
+    impl_->poll();
+    emit impl_->owner->statusChanged();
+}
 void GamepadInput::Backend::refresh() { impl_->poll(); }
 }

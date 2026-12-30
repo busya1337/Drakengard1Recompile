@@ -324,6 +324,31 @@ runner.write_bytes(b'runner'); runner.chmod(0o755)
         self.assertIn("[Unknown]\nx=y", result)
         self.assertNotIn("old.iso", result)
 
+    def test_activation_preserves_user_bindings_over_staged_templates(self):
+        staging = self.base / "staging-bindings"
+        (staging / "config").mkdir(parents=True)
+        (staging / "config/Drakengard.ini").write_text(
+            (ROOT / "config/Drakengard.ini").read_text(encoding="utf-8"), encoding="utf-8")
+        (staging / "config/Bindings.default_keyboard.ini").write_text(
+            "staged keyboard template\n", encoding="utf-8")
+        (staging / "config/Bindings.default_gamepad.ini").write_text(
+            "staged gamepad template\n", encoding="utf-8")
+        self.install.mkdir()
+        (self.install / "config").mkdir()
+        custom = (
+            "[Bindings]\nversion=2\nprofile=default_keyboard\ndevice=keyboard\n"
+            "menu_confirm=Z\n")
+        (self.install / "config/Bindings.default_keyboard.ini").write_text(custom, encoding="utf-8")
+        state = self.base / "state-bindings.json"
+        state.write_text('{"complete":false}', encoding="utf-8")
+        local_setup._activate(staging, self.install, state)
+        self.assertEqual(
+            (self.install / "config/Bindings.default_keyboard.ini").read_text(encoding="utf-8"),
+            custom)
+        self.assertEqual(
+            (self.install / "config/Bindings.default_gamepad.ini").read_text(encoding="utf-8"),
+            "staged gamepad template\n")
+
     def test_legacy_volume_migrates_without_launcher_ini(self):
         staging = self.base / "staging"
         (staging / "config").mkdir(parents=True)

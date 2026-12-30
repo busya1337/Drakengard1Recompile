@@ -35,6 +35,7 @@ struct GamepadInput::Backend::Impl {
     QString status = QStringLiteral("Геймпад не найден");
     bool denied = false, enabled = true;
     bool xboxLayout = false;
+    int target = 0;
     qint64 nextScanMs = 0;
     explicit Impl(GamepadInput* o) : owner(o) {}
     void close() {
@@ -172,8 +173,12 @@ struct GamepadInput::Backend::Impl {
         if (!force && clock.elapsed() < nextScanMs) return;
         nextScanMs = clock.elapsed() + 1000;
         denied = false;
-        for (const auto& file : QDir("/dev/input").entryList({"event*"}, QDir::System | QDir::Files, QDir::Name))
-            if (openDevice("/dev/input/" + file)) break;
+        int gamepad = 0;
+        for (const auto& file : QDir("/dev/input").entryList({"event*"}, QDir::System | QDir::Files, QDir::Name)) {
+            if (!openDevice("/dev/input/" + file)) continue;
+            if (gamepad++ == target) break;
+            close();
+        }
         const QString next = fd >= 0 ? QStringLiteral("Геймпад подключён") :
                              denied ? QStringLiteral("Нет доступа к устройствам ввода") : QStringLiteral("Геймпад не найден");
         if (next != status) { status = next; emit owner->statusChanged(); }
@@ -195,6 +200,17 @@ GamepadInput::Backend::Backend(GamepadInput* input) : QObject(input), impl_(new 
 GamepadInput::Backend::~Backend() { impl_->close(); delete impl_; }
 bool GamepadInput::Backend::connected() const { return impl_->fd >= 0; }
 QString GamepadInput::Backend::statusText() const { return impl_->status; }
+QString GamepadInput::Backend::sourceLabel() const { return QStringLiteral("Геймпад %1").arg(impl_->target + 1); }
 void GamepadInput::Backend::setEnabled(bool v) { impl_->enabled = v; if (!v) impl_->mapper.reset(); }
+int GamepadInput::Backend::targetIndex() const { return impl_->target; }
+void GamepadInput::Backend::setTargetIndex(int index) {
+    if (impl_->target == index) return;
+    impl_->target = index;
+    impl_->close();
+    impl_->owner->applyRawState({});
+    impl_->nextScanMs = 0;
+    impl_->scan(true);
+    emit impl_->owner->statusChanged();
+}
 void GamepadInput::Backend::refresh() { impl_->scan(true); }
 }

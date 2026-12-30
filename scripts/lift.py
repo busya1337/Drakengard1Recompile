@@ -58,7 +58,7 @@ def main(argv=None):
         if subprocess.check_output(["git", "-C", str(source), "status", "--porcelain"]):
             raise ValueError("PS2Recomp source is dirty; review and record a new tool revision first")
         map_path = args.map.resolve()
-        if not map_path.is_relative_to(ROOT / "work") or not map_path.is_file():
+        if not map_path.is_relative_to((ROOT / "work").resolve()) or not map_path.is_file():
             raise ValueError("Function map must be an existing local work/ CSV")
         validate_map(map_path, metadata)
         output = ROOT / "generated" / args.run_id

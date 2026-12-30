@@ -8,6 +8,7 @@
 #include "host_audio_output.h"
 #include "DrakengardConfig.h"
 #include "ConfigManager.h"
+#include "ActionBindings.h"
 #include "test_menu.h"
 #include "direct_input.h"
 #include "runtime/ee_scheduler.h"
@@ -210,6 +211,71 @@ void setDefaultEnvironment(bool iniMode) {
     if (!std::getenv("DRAKENGARD_VU_FAST_BLOCK")) setenv("DRAKENGARD_VU_FAST_BLOCK", "1", 1);
 #endif
 }
+
+struct ActionBindingRuntime {
+    std::string profile;
+    std::string device{"keyboard"};
+    drakengard::ActionBindings bindings;
+    bool applied{};
+    bool attempted{};
+};
+
+void refreshActionBindings(ActionBindingRuntime& state, const std::filesystem::path& configDir,
+                           const std::string& activeProfile, const std::string& activeDevice) {
+    if (state.attempted && state.profile == activeProfile && state.device == activeDevice) return;
+    state = ActionBindingRuntime{};
+    state.profile = activeProfile;
+    state.device = activeDevice;
+    state.attempted = true;
+    if (!drakengard::validControlProfileName(activeProfile)) return;
+    const auto path = drakengard::actionBindingsPath(configDir, activeProfile);
+    if (path.empty()) return;
+    std::error_code ec;
+    const auto status = std::filesystem::symlink_status(path, ec);
+    if (ec == std::errc::no_such_file_or_directory) {
+        std::cerr << "[action-bindings] warning: missing bindings file " << path
+                  << "; using legacy controls\n";
+        return;
+    }
+    if (ec) {
+        std::cerr << "[action-bindings] warning: cannot inspect " << path << ": " << ec.message()
+                  << "; using legacy controls\n";
+        return;
+    }
+    if (!std::filesystem::exists(status)) {
+        std::cerr << "[action-bindings] warning: missing bindings file " << path
+                  << "; using legacy controls\n";
+        return;
+    }
+    if (std::filesystem::is_symlink(status) || !std::filesystem::is_regular_file(status)) {
+        std::cerr << "[action-bindings] warning: refusing non-regular bindings file " << path
+                  << "; using legacy controls\n";
+        return;
+    }
+    std::string error;
+    if (!state.bindings.loadFile(path, activeProfile, activeDevice, &error)) {
+        std::cerr << "[action-bindings] warning: "
+                  << (error.empty() ? "invalid bindings file" : error) << " (" << path
+                  << "); using legacy controls\n";
+        state.bindings = {};
+        return;
+    }
+    state.applied = true;
+    std::cerr << "[action-bindings] loaded profile=" << activeProfile
+              << " device=" << activeDevice
+              << " file=" << path.string() << '\n';
+}
+
+drakengard::ControlSettings effectiveControls(const drakengard::config::DrakengardConfig& cfg,
+                                              const ActionBindingRuntime& state) {
+    auto controls = cfg.controls;
+    if (state.applied && state.profile == controls.active &&
+        state.device == controls.activeProfile().device) {
+        if (const auto it = controls.profiles.find(controls.active); it != controls.profiles.end())
+            it->second = drakengard::applyActionBindings(it->second, state.bindings);
+    }
+    return controls;
+}
 }
 
 void drakengard::syncActiveNativeSaveFiles() {
@@ -309,15 +375,45 @@ int main(int argc, char** argv) {
     }
     if (!nativeSlotExplicit)
         nativeSlot = config.activeSlot > 0 ? config.activeSlot : 1;
-    configManager.addListener([](const drakengard::config::DrakengardConfig& cfg) {
+    ActionBindingRuntime actionBindings;
+    const auto configDir = base / "config";
+    refreshActionBindings(actionBindings, configDir, config.controls.active, config.controls.activeProfile().device);
+    configManager.addListener([&](const drakengard::config::DrakengardConfig& cfg) {
+        const auto previousDevice = actionBindings.device;
         drakengard::configureDirectInput({cfg.mouse.sensitivity, cfg.mouse.invertX,
                                           cfg.mouse.invertY, cfg.mouse.centerRate});
-        applyHostPadControls(cfg.controls);
+        refreshActionBindings(actionBindings, configDir, cfg.controls.active, cfg.controls.activeProfile().device);
+        if (previousDevice != cfg.controls.activeProfile().device)
+            drakengard::directInputResetMouseLook();
+        applyHostPadControls(effectiveControls(cfg, actionBindings));
     });
     drakengard::configureDirectInput({config.mouse.sensitivity, config.mouse.invertX,
                                       config.mouse.invertY, config.mouse.centerRate});
-    applyHostPadControls(config.controls);
+    applyHostPadControls(effectiveControls(config, actionBindings));
     drakengard::configureTestMenu(config.debug.testMenu, &configManager);
+    drakengard::configureTestMenuControls(configDir,
+        [&](const drakengard::ActionBindings& candidate, std::string* error) {
+            const auto snapshot = configManager.snapshot();
+            if (candidate.profile != snapshot.controls.active ||
+                candidate.device != snapshot.controls.activeProfile().device) {
+                if (error) *error = "Active profile or device changed";
+                return false;
+            }
+            const auto validation = candidate.validate();
+            const auto conflicts = candidate.findConflicts();
+            if (!validation.empty() || !conflicts.empty()) {
+                if (error) *error = !validation.empty() ? validation.front() : conflicts.front();
+                return false;
+            }
+            actionBindings.profile = candidate.profile;
+            actionBindings.device = candidate.device;
+            actionBindings.bindings = candidate;
+            actionBindings.applied = true;
+            actionBindings.attempted = true;
+            applyHostPadControls(effectiveControls(snapshot, actionBindings));
+            if (error) error->clear();
+            return true;
+        });
     setDefaultEnvironment(iniMode);
     if (!nativeSaveDir)
         nativeSaveDir = iniMode ? (base / "saves") : (std::filesystem::current_path() / "saves");

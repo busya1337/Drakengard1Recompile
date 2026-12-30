@@ -59,6 +59,12 @@ class DirectInputOverlayTests(unittest.TestCase):
         header = (ROOT / "native/runner/direct_input.h").read_text()
         self.assertIn("bool directInputCameraControlActive();", header)
         self.assertIn("drakengard::directInputCameraControlActive()", source)
+        self.assertIn("isKeyboardDevice(controlSettings.activeProfile().device)", source)
+        self.assertIn("directInputResetMouseLook()", source)
+        direct = (ROOT / "native/runner/direct_input.cpp").read_text()
+        self.assertIn("tickDx = tickDy = 0", direct)
+        self.assertIn("mouseYaw = mousePitch = 0", direct)
+        self.assertIn("groundCameraControlActive.store(false", direct)
 
     def test_mouse_settings_are_configured_not_environment_driven(self):
         source = (ROOT / "native/runner/direct_input.cpp").read_text()

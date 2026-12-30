@@ -4,6 +4,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 namespace drakengard {
@@ -35,12 +36,22 @@ std::string_view controlKeyName(ControlKey key);
 ControlKey parseControlKey(std::string_view name);
 std::string_view padTokenName(PadToken token);
 PadToken parsePadToken(std::string_view name);
+bool validInputDevice(std::string_view device);
+bool isKeyboardDevice(std::string_view device);
+int gamepadIndex(std::string_view device);
 
 struct Binding {
-    ControlKey key{ControlKey::None};
-    PadToken pad{PadToken::None};
+    std::variant<ControlKey, PadToken> token{ControlKey::None};
+    Binding() = default;
+    Binding(ControlKey key) : token(key) {}
+    Binding(PadToken pad) : token(pad) {}
     bool operator==(const Binding&) const = default;
 };
+
+ControlKey bindingKey(const Binding& binding);
+PadToken bindingPad(const Binding& binding);
+std::string_view bindingName(const Binding& binding);
+bool bindingIsNone(const Binding& binding);
 
 struct AxisSettings {
     double deadzone{0.15};
@@ -50,7 +61,7 @@ struct AxisSettings {
 };
 
 struct ControlProfile {
-    int device{0};
+    std::string device{"keyboard"};
     std::array<Binding, 16> buttons{};
     std::array<std::array<Binding, 2>, 4> directions{};
     std::array<AxisSettings, 4> axes{};
@@ -62,6 +73,7 @@ struct ControlSettings {
     std::string active{"default"};
     std::map<std::string, ControlProfile> profiles;
 
+    static ControlProfile defaultProfile(std::string_view device = "keyboard");
     static ControlSettings defaults();
     static ControlSettings parse(std::string_view text);
     bool loadFile(const std::string& path);

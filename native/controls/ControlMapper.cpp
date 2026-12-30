@@ -81,13 +81,20 @@ std::uint8_t axisByte(float value) {
 
 MappedPadState mapInput(const ControlProfile& profile, const RawInputState& raw) {
     MappedPadState result;
-    for (std::size_t bit = 0; bit < profile.buttons.size(); ++bit) {
+    const bool keyboard = isKeyboardDevice(profile.device);
+    const bool gamepad = gamepadIndex(profile.device) >= 0;
+    for (std::size_t bit = 0; bit < profile.buttons.size() && (keyboard || gamepad); ++bit) {
         const auto& binding = profile.buttons[bit];
-        const int physical = physicalButton(binding.pad);
-        const bool pad = raw.gamepadConnected && (
-            (physical >= 0 && raw.padButtons[static_cast<std::size_t>(physical)]) ||
-            (tokenAxis(binding.pad) >= 0 && padMagnitude(binding.pad, profile, raw) > 0));
-        if (keyActive(binding.key, raw) || pad) result.buttons &= static_cast<std::uint16_t>(~(1u << bit));
+        bool active = false;
+        if (keyboard) {
+            active = keyActive(bindingKey(binding), raw);
+        } else if (raw.gamepadConnected) {
+            const auto token = bindingPad(binding);
+            const int physical = physicalButton(token);
+            active = (physical >= 0 && raw.padButtons[static_cast<std::size_t>(physical)]) ||
+                (tokenAxis(token) >= 0 && padMagnitude(token, profile, raw) > 0);
+        }
+        if (active) result.buttons &= static_cast<std::uint16_t>(~(1u << bit));
     }
 
     constexpr std::array<std::size_t, 4> outputAxis{2, 3, 0, 1};
@@ -95,11 +102,16 @@ MappedPadState mapInput(const ControlProfile& profile, const RawInputState& raw)
         float value = 0;
         const auto& negative = profile.directions[axis][0];
         const auto& positive = profile.directions[axis][1];
-        value -= physicalButton(negative.pad) >= 0 ? padMagnitude(negative.pad, profile, raw) : analogPadMagnitude(negative.pad, raw);
-        value += physicalButton(positive.pad) >= 0 ? padMagnitude(positive.pad, profile, raw) : analogPadMagnitude(positive.pad, raw);
+        if (keyboard) {
+            if (keyHeld(bindingKey(negative), raw)) value = -1;
+            if (keyHeld(bindingKey(positive), raw)) value = 1;
+        } else if (raw.gamepadConnected) {
+            const auto negativePad = bindingPad(negative);
+            const auto positivePad = bindingPad(positive);
+            value -= physicalButton(negativePad) >= 0 ? padMagnitude(negativePad, profile, raw) : analogPadMagnitude(negativePad, raw);
+            value += physicalButton(positivePad) >= 0 ? padMagnitude(positivePad, profile, raw) : analogPadMagnitude(positivePad, raw);
+        }
         if (std::abs(value) < profile.axes[axis].deadzone) value = 0;
-        if (keyHeld(negative.key, raw)) value = -1;
-        if (keyHeld(positive.key, raw)) value = 1;
         value = std::clamp(value * static_cast<float>(profile.axes[axis].sensitivity), -1.0f, 1.0f);
         if (profile.axes[axis].invert) value = -value;
         result.axes[outputAxis[axis]] = axisByte(value);

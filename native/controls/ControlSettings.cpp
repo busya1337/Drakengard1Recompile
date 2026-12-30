@@ -1,6 +1,7 @@
 #include "ControlSettings.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -67,6 +68,32 @@ std::string number(double value) {
     return result;
 }
 
+bool parseBindingValue(std::string_view device, std::string_view value, Binding& out) {
+    if (isKeyboardDevice(device)) {
+        const auto key = parseControlKey(value);
+        if (controlKeyName(key) != value) return false;
+        out = key;
+        return true;
+    }
+    if (gamepadIndex(device) < 0) return false;
+    const auto pad = parsePadToken(value);
+    if (padTokenName(pad) != value) return false;
+    out = pad;
+    return true;
+}
+
+bool validBindingForDevice(std::string_view device, const Binding& binding) {
+    if (isKeyboardDevice(device)) {
+        if (!std::holds_alternative<ControlKey>(binding.token)) return false;
+        const auto key = std::get<ControlKey>(binding.token);
+        return static_cast<std::size_t>(key) < keyNames.size();
+    }
+    if (gamepadIndex(device) < 0) return false;
+    if (!std::holds_alternative<PadToken>(binding.token)) return false;
+    const auto pad = std::get<PadToken>(binding.token);
+    return static_cast<std::size_t>(pad) < padNames.size();
+}
+
 } // namespace
 
 std::string_view controlKeyName(ControlKey key) {
@@ -86,18 +113,110 @@ PadToken parsePadToken(std::string_view name) {
     return PadToken::None;
 }
 
+bool validInputDevice(std::string_view device) {
+    if (device == "keyboard") return true;
+    if (!device.starts_with("gamepad")) return false;
+    const auto digits = device.substr(7);
+    if (digits.empty() || (digits.size() > 1 && digits.front() == '0')) return false;
+    for (const char c : digits) if (c < '0' || c > '9') return false;
+    int index{};
+    const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), index);
+    return error == std::errc{} && end == digits.data() + digits.size() && index >= 0;
+}
+bool isKeyboardDevice(std::string_view device) { return device == "keyboard"; }
+int gamepadIndex(std::string_view device) {
+    if (!validInputDevice(device) || isKeyboardDevice(device)) return -1;
+    const auto digits = device.substr(7);
+    int index{};
+    const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), index);
+    (void)end;
+    return error == std::errc{} ? index : -1;
+}
+
+ControlKey bindingKey(const Binding& binding) {
+    if (const auto* key = std::get_if<ControlKey>(&binding.token)) return *key;
+    return ControlKey::None;
+}
+PadToken bindingPad(const Binding& binding) {
+    if (const auto* pad = std::get_if<PadToken>(&binding.token)) return *pad;
+    return PadToken::None;
+}
+std::string_view bindingName(const Binding& binding) {
+    if (const auto* key = std::get_if<ControlKey>(&binding.token)) return controlKeyName(*key);
+    if (const auto* pad = std::get_if<PadToken>(&binding.token)) return padTokenName(*pad);
+    return {};
+}
+bool bindingIsNone(const Binding& binding) {
+    if (const auto* key = std::get_if<ControlKey>(&binding.token)) return *key == ControlKey::None;
+    if (const auto* pad = std::get_if<PadToken>(&binding.token)) return *pad == PadToken::None;
+    return true;
+}
+
+ControlProfile ControlSettings::defaultProfile(std::string_view device) {
+    ControlProfile profile;
+    if (!validInputDevice(device)) device = "keyboard";
+    profile.device = std::string(device);
+    if (isKeyboardDevice(device)) {
+        for (std::size_t i = 0; i < 16; ++i) profile.buttons[i] = buttonKeys[i];
+        for (std::size_t i = 0; i < 8; ++i) profile.directions[i / 2][i % 2] = axisKeys[i];
+    } else {
+        for (std::size_t i = 0; i < 16; ++i) profile.buttons[i] = buttonTokens[i];
+        for (std::size_t i = 0; i < 8; ++i) profile.directions[i / 2][i % 2] = axisTokens[i];
+    }
+    return profile;
+}
+
 ControlSettings ControlSettings::defaults() {
     ControlSettings settings;
-    ControlProfile profile;
-    for (std::size_t i = 0; i < 16; ++i) profile.buttons[i] = {buttonKeys[i], buttonTokens[i]};
-    for (std::size_t i = 0; i < 8; ++i) profile.directions[i / 2][i % 2] = {axisKeys[i], axisTokens[i]};
-    settings.profiles.emplace("default", profile);
+    settings.active = "default_keyboard";
+    settings.profiles.emplace("default_keyboard", defaultProfile("keyboard"));
+    settings.profiles.emplace("default_gamepad", defaultProfile("gamepad0"));
     return settings;
 }
 
 ControlSettings ControlSettings::parse(std::string_view text) {
     auto result = defaults();
     std::map<std::string, ControlProfile> parsed;
+    std::map<std::string, std::string> profileDevices;
+    {
+        // The device can appear after any binding in sorted INI files; resolve it first.
+        std::istringstream pre{std::string(text)};
+        std::string preSection;
+        std::string raw;
+        while (std::getline(pre, raw)) {
+            auto item = trim(raw);
+            if (item.empty() || item[0] == ';' || item[0] == '#') continue;
+            if (item.front() == '[') {
+                preSection.clear();
+                if (item.size() < 3 || item.back() != ']') continue;
+                const auto inner = std::string_view(item).substr(1, item.size() - 2);
+                if (inner.find_first_of("[]") != std::string_view::npos) continue;
+                preSection = trim(inner);
+                const auto prefix = preSection.starts_with("Input.profile.") ? 14
+                    : preSection.starts_with("profile.") ? 8 : std::string::npos;
+                if (prefix != std::string::npos) {
+                    const auto name = preSection.substr(prefix);
+                    if (safeProfileName(name)) profileDevices.try_emplace(name, "keyboard");
+                }
+                continue;
+            }
+            const auto equals = item.find('=');
+            if (equals == std::string::npos) continue;
+            const auto key = trim(std::string_view(item).substr(0, equals));
+            if (key != "device") continue;
+            const auto prefix = preSection.starts_with("Input.profile.") ? 14
+                : preSection.starts_with("profile.") ? 8 : std::string::npos;
+            if (prefix == std::string::npos) continue;
+            const auto name = preSection.substr(prefix);
+            const auto it = profileDevices.find(name);
+            if (it == profileDevices.end()) continue;
+            const auto value = trim(std::string_view(item).substr(equals + 1));
+            std::string next(value);
+            if (value.size() == 1 && value[0] >= '0' && value[0] <= '3')
+                next = "gamepad" + std::string(value);
+            if (validInputDevice(next)) it->second = next;
+        }
+    }
     std::string active = "default";
     int version = 1;
     std::string section;
@@ -115,8 +234,10 @@ ControlSettings ControlSettings::parse(std::string_view text) {
             const auto profilePrefix = section.starts_with("Input.profile.") ? 14 : section.starts_with("profile.") ? 8 : std::string::npos;
             if (profilePrefix != std::string::npos) {
                 const auto name = section.substr(profilePrefix);
-                if (safeProfileName(name) && !parsed.contains(name))
-                    parsed.emplace(name, result.profiles.at("default"));
+                if (safeProfileName(name) && !parsed.contains(name)) {
+                    const auto device = profileDevices.find(name);
+                    parsed.emplace(name, defaultProfile(device != profileDevices.end() ? device->second : "keyboard"));
+                }
             }
             continue;
         }
@@ -137,24 +258,22 @@ ControlSettings ControlSettings::parse(std::string_view text) {
         const auto p = parsed.find(name);
         if (p == parsed.end()) continue;
         auto& profile = p->second;
-        if (key == "device") {
-            int v = 0;
-            profile.device = parseInt(value, v) && v >= 0 && v <= 3 ? v : 0;
-            continue;
-        }
+        if (key == "device") continue;
         bool handled = false;
         for (std::size_t i = 0; i < buttonNames.size() && !handled; ++i) {
+            if (key == buttonNames[i]) {
+                Binding binding = profile.buttons[i];
+                if (parseBindingValue(profile.device, value, binding)) profile.buttons[i] = binding;
+                handled = true;
+                break;
+            }
             const std::string prefix = std::string(buttonNames[i]) + ".";
             if (!key.starts_with(prefix)) continue;
             const auto part = std::string_view(key).substr(prefix.size());
-            if (part == "key") {
-                const auto v = parseControlKey(value);
-                profile.buttons[i].key = v;
-                if (v == ControlKey::None && value != "None") profile.buttons[i].key = result.profiles.at("default").buttons[i].key;
-            } else if (part == "pad") {
-                const auto v = parsePadToken(value);
-                profile.buttons[i].pad = v;
-                if (v == PadToken::None && value != "None") profile.buttons[i].pad = result.profiles.at("default").buttons[i].pad;
+            if ((part == "key" && isKeyboardDevice(profile.device)) ||
+                (part == "pad" && !isKeyboardDevice(profile.device))) {
+                Binding binding = profile.buttons[i];
+                if (parseBindingValue(profile.device, value, binding)) profile.buttons[i] = binding;
             }
             handled = true;
         }
@@ -177,18 +296,19 @@ ControlSettings ControlSettings::parse(std::string_view text) {
             } else if (part == "invert") {
                 if (value == "true" || value == "1") profile.axes[i].invert = true;
                 else profile.axes[i].invert = false;
+            } else if (part == "negative" || part == "positive") {
+                const std::size_t d = part == "negative" ? 0 : 1;
+                Binding binding = profile.directions[i][d];
+                if (parseBindingValue(profile.device, value, binding)) profile.directions[i][d] = binding;
             } else {
                 for (std::size_t d = 0; d < 2; ++d) {
                     const std::string dir = d == 0 ? "negative." : "positive.";
                     if (!part.starts_with(dir)) continue;
                     const auto type = part.substr(dir.size());
-                    auto& binding = profile.directions[i][d];
-                    if (type == "key") {
-                        const auto v = parseControlKey(value);
-                        binding.key = v == ControlKey::None && value != "None" ? result.profiles.at("default").directions[i][d].key : v;
-                    } else if (type == "pad") {
-                        const auto v = parsePadToken(value);
-                        binding.pad = v == PadToken::None && value != "None" ? result.profiles.at("default").directions[i][d].pad : v;
+                    if ((type == "key" && isKeyboardDevice(profile.device)) ||
+                        (type == "pad" && !isKeyboardDevice(profile.device))) {
+                        Binding binding = profile.directions[i][d];
+                        if (parseBindingValue(profile.device, value, binding)) profile.directions[i][d] = binding;
                     }
                 }
             }
@@ -199,7 +319,9 @@ ControlSettings ControlSettings::parse(std::string_view text) {
     if (parsed.empty()) return defaults();
     result.profiles = std::move(parsed);
     result.active = active;
-    if (!result.profiles.contains(result.active)) result.active = result.profiles.contains("default") ? "default" : result.profiles.begin()->first;
+    if (!result.profiles.contains(result.active))
+        result.active = result.profiles.contains("default_keyboard") ? "default_keyboard"
+            : result.profiles.contains("default") ? "default" : result.profiles.begin()->first;
     return result;
 }
 
@@ -223,15 +345,11 @@ std::string ControlSettings::serialize() const {
     out << "[Input]\nversion=" << version << "\nactive=" << active << "\n";
     for (const auto& [name, profile] : profiles) {
         out << "\n[Input.profile." << name << "]\ndevice=" << profile.device << "\n";
-        for (std::size_t i = 0; i < buttonNames.size(); ++i) {
-            out << buttonNames[i] << ".key=" << controlKeyName(profile.buttons[i].key) << "\n"
-                << buttonNames[i] << ".pad=" << padTokenName(profile.buttons[i].pad) << "\n";
-        }
+        for (std::size_t i = 0; i < buttonNames.size(); ++i)
+            out << buttonNames[i] << "=" << bindingName(profile.buttons[i]) << "\n";
         for (std::size_t i = 0; i < axisNames.size(); ++i) {
-            out << axisNames[i] << ".negative.key=" << controlKeyName(profile.directions[i][0].key) << "\n"
-                << axisNames[i] << ".negative.pad=" << padTokenName(profile.directions[i][0].pad) << "\n"
-                << axisNames[i] << ".positive.key=" << controlKeyName(profile.directions[i][1].key) << "\n"
-                << axisNames[i] << ".positive.pad=" << padTokenName(profile.directions[i][1].pad) << "\n"
+            out << axisNames[i] << ".negative=" << bindingName(profile.directions[i][0]) << "\n"
+                << axisNames[i] << ".positive=" << bindingName(profile.directions[i][1]) << "\n"
                 << axisNames[i] << ".deadzone=" << number(profile.axes[i].deadzone) << "\n"
                 << axisNames[i] << ".sensitivity=" << number(profile.axes[i].sensitivity) << "\n"
                 << axisNames[i] << ".invert=" << (profile.axes[i].invert ? "true" : "false") << "\n";
@@ -243,6 +361,7 @@ std::string ControlSettings::serialize() const {
 const ControlProfile& ControlSettings::activeProfile() const {
     const auto it = profiles.find(active);
     if (it != profiles.end()) return it->second;
+    if (const auto d = profiles.find("default_keyboard"); d != profiles.end()) return d->second;
     if (const auto d = profiles.find("default"); d != profiles.end()) return d->second;
     if (!profiles.empty()) return profiles.begin()->second;
     static const ControlProfile empty{};
@@ -257,13 +376,13 @@ std::vector<std::string> ControlSettings::validate() const {
     else if (!profiles.contains(active)) errors.emplace_back("Active profile does not exist: " + active);
     for (const auto& [name, profile] : profiles) {
         if (!safeProfileName(name)) errors.emplace_back("Invalid profile name: " + name);
-        if (profile.device < 0 || profile.device > 3) errors.emplace_back("Invalid device in profile: " + name);
-        for (std::size_t i = 0; i < 16; ++i) {
-            if (static_cast<std::size_t>(profile.buttons[i].key) >= keyNames.size() || static_cast<std::size_t>(profile.buttons[i].pad) >= padNames.size())
+        if (!validInputDevice(profile.device))
+            errors.emplace_back("Invalid device in profile: " + name);
+        for (std::size_t i = 0; i < 16; ++i)
+            if (!validBindingForDevice(profile.device, profile.buttons[i]))
                 errors.emplace_back("Invalid button binding in profile: " + name);
-        }
         for (const auto& bindingPair : profile.directions) for (const auto& b : bindingPair)
-            if (static_cast<std::size_t>(b.key) >= keyNames.size() || static_cast<std::size_t>(b.pad) >= padNames.size())
+            if (!validBindingForDevice(profile.device, b))
                 errors.emplace_back("Invalid axis binding in profile: " + name);
         for (const auto& axis : profile.axes) {
             if (!std::isfinite(axis.deadzone) || axis.deadzone < 0 || axis.deadzone > 1) errors.emplace_back("Invalid deadzone in profile: " + name);
@@ -277,11 +396,20 @@ std::vector<std::string> ControlSettings::findConflicts() const {
     std::vector<std::string> conflicts;
     std::map<ControlKey, int> keys;
     std::map<PadToken, int> pads;
-    const auto add = [&](const Binding& b) {
-        if (b.key != ControlKey::None && ++keys[b.key] == 2) conflicts.emplace_back("Duplicate keyboard binding: " + std::string(controlKeyName(b.key)));
-        if (b.pad != PadToken::None && ++pads[b.pad] == 2) conflicts.emplace_back("Duplicate pad binding: " + std::string(padTokenName(b.pad)));
-    };
     const auto& p = activeProfile();
+    const auto add = [&](const Binding& b) {
+        if (isKeyboardDevice(p.device)) {
+            if (!std::holds_alternative<ControlKey>(b.token)) return;
+            const auto key = bindingKey(b);
+            if (key != ControlKey::None && ++keys[key] == 2)
+                conflicts.emplace_back("Duplicate keyboard binding: " + std::string(controlKeyName(key)));
+        } else if (gamepadIndex(p.device) >= 0) {
+            if (!std::holds_alternative<PadToken>(b.token)) return;
+            const auto pad = bindingPad(b);
+            if (pad != PadToken::None && ++pads[pad] == 2)
+                conflicts.emplace_back("Duplicate pad binding: " + std::string(padTokenName(pad)));
+        }
+    };
     for (const auto& b : p.buttons) add(b);
     for (const auto& pair : p.directions) for (const auto& b : pair) add(b);
     return conflicts;

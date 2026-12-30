@@ -44,7 +44,9 @@ def _git(root: Path, *args: str) -> str:
 def _source_files(root: Path) -> list[str]:
     if not _git(root, "rev-parse", "--is-inside-work-tree").strip() == "true":
         raise ValueError(f"Source root must be a git worktree: {root}")
-    public = ("scripts", "native", "config/profile.json", "config/Drakengard.ini", "README.md", "LICENSE")
+    public = ("scripts", "native", "config/profile.json", "config/Drakengard.ini",
+              "config/Bindings.default_keyboard.ini", "config/Bindings.default_gamepad.ini",
+              "README.md", "LICENSE")
     try:
         status = subprocess.check_output(
             ["git", "-C", str(root), "status", "--porcelain=v1", "-z", "--untracked-files=all",
@@ -63,7 +65,8 @@ def _source_files(root: Path) -> list[str]:
         raise ValueError("Selected public source paths must be clean (including untracked and ignored files)")
     files = _git(root, "ls-files", "-z", "--", *public).split("\0")
     return [rel for rel in files if rel and (allowed_path(rel) or rel in {
-        "config/profile.json", "config/Drakengard.ini"})]
+        "config/profile.json", "config/Drakengard.ini",
+        "config/Bindings.default_keyboard.ini", "config/Bindings.default_gamepad.ini"})]
 
 
 def _check_ps2recomp(root: Path) -> None:

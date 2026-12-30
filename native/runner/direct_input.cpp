@@ -71,6 +71,17 @@ void directInputResetMouseAccumulation() {
     gameInputResetMouse();
 }
 
+void directInputResetMouseLook() {
+    gameInputResetMouse();
+    tickDx = tickDy = 0;
+    tickPending = false;
+    mouseYaw = mousePitch = 0;
+    mouseCamera = 0;
+    mouseTick = lastDecayTick = 0;
+    lastGroundCameraApplyNs.store(0, std::memory_order_relaxed);
+    groundCameraControlActive.store(false, std::memory_order_relaxed);
+}
+
 bool directInputCameraControlActive() {
     constexpr int64_t timeoutNs = 750'000'000;
     const int64_t last = lastGroundCameraApplyNs.load(std::memory_order_relaxed);

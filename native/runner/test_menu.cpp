@@ -5,15 +5,20 @@
 #include "raylib.h"
 #include "host_pad_input.h"
 #include "gs_present_rate.h"
+#include "ControlMapper.h"
+#include "IniFile.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <atomic>
 #include <sstream>
+#include <fstream>
+#include <system_error>
 
 namespace drakengard {
 namespace {
@@ -30,6 +35,8 @@ std::mutex mutex;
 Snapshot latest;
 std::atomic<bool> enabled{};
 config::ConfigManager* configManager{};
+std::filesystem::path bindingsDir;
+ActionBindingsRefresh applyBindings;
 int captureType{-1}, captureIndex{-1};
 bool bindingCaptureCompleted{};
 bool paused;
@@ -78,12 +85,103 @@ bool button(Rectangle r, const char* label) {
     DrawText(label, static_cast<int>(r.x) + 6, static_cast<int>(r.y) + 5, 14, RAYWHITE);
     return hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
 }
+std::filesystem::path bindingsPath(const std::string& profile) {
+    return actionBindingsPath(bindingsDir, profile);
+}
+bool safeExistingFile(const std::filesystem::path& path, bool& exists, std::string* error) {
+    std::error_code ec;
+    const auto parentStatus = std::filesystem::symlink_status(path.parent_path(), ec);
+    if (!ec && std::filesystem::exists(parentStatus) &&
+        (std::filesystem::is_symlink(parentStatus) || !std::filesystem::is_directory(parentStatus))) {
+        if (error) *error = "Bindings directory is not a regular directory";
+        return false;
+    }
+    if (ec != std::errc::no_such_file_or_directory && ec) {
+        if (error) *error = ec.message();
+        return false;
+    }
+    ec.clear();
+    const auto status = std::filesystem::symlink_status(path, ec);
+    if (ec == std::errc::no_such_file_or_directory) { exists = false; return true; }
+    if (ec) { if (error) *error = ec.message(); return false; }
+    exists = std::filesystem::exists(status);
+    if (exists && (std::filesystem::is_symlink(status) || !std::filesystem::is_regular_file(status))) {
+        if (error) *error = "Bindings path is not a regular file";
+        return false;
+    }
+    return true;
+}
+bool readFileBytes(const std::filesystem::path& path, std::string& bytes, std::string* error) {
+    const auto fail = [&] {
+        bytes.clear();
+        if (error) *error = "Could not read existing bindings file";
+        return false;
+    };
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    if (!input) return fail();
+    const auto end = input.tellg();
+    if (end < 0) return fail();
+    const auto size = static_cast<std::streamoff>(end);
+    if (size < 0 || static_cast<uintmax_t>(size) > bytes.max_size() ||
+        size > std::numeric_limits<std::streamsize>::max()) return fail();
+    if (!input.seekg(0, std::ios::beg)) return fail();
+    bytes.resize(static_cast<std::size_t>(size));
+    if (size != 0) {
+        input.read(bytes.data(), static_cast<std::streamsize>(size));
+        if (!input || input.gcount() != static_cast<std::streamsize>(size)) return fail();
+    }
+    return true;
+}
+bool restoreBindingsFile(const std::filesystem::path& path, bool existed, const std::string& bytes,
+                         std::string* error) {
+    if (existed) {
+        return config::writeAtomic(path, bytes, error);
+    } else {
+        std::error_code ec;
+        const bool removed = std::filesystem::remove(path, ec);
+        if (ec) { if (error) *error = ec.message(); return false; }
+        (void)removed;
+        if (error) error->clear();
+        return true;
+    }
+}
+bool updateSettings(config::DrakengardConfig& snapshot, std::string* error) {
+    return configManager && configManager->updateControls(snapshot.controls, error);
+}
+std::string tokenText(const ActionBinding& binding) {
+    return std::string(bindingName(binding));
+}
+bool setBindingWithSwap(ActionBindings& candidate, const ActionDescriptor& target,
+                        const Binding& next, std::string* error) {
+    const auto previous = candidate.binding(target.context, target.id);
+    if (!bindingIsNone(next)) {
+        for (const auto& descriptor : actionCatalog()) {
+            if (descriptor.output == target.output ||
+                !(candidate.binding(descriptor.context, descriptor.id) == next)) continue;
+            if (!candidate.setBinding(descriptor.context, descriptor.id, previous)) {
+                if (error) *error = "Cannot swap action binding";
+                return false;
+            }
+            break;
+        }
+    }
+    if (!candidate.setBinding(target.context, target.id, next)) {
+        if (error) *error = "Cannot set action binding";
+        return false;
+    }
+    return true;
+}
 }
 
 void configureTestMenu(bool value, config::ConfigManager* config) {
     enabled.store(value);
     liveFpsOverlayHidden().store(value, std::memory_order_relaxed);
     if (config) configManager = config;
+}
+
+void configureTestMenuControls(const std::filesystem::path& configDir, ActionBindingsRefresh callback) {
+    bindingsDir = configDir;
+    applyBindings = std::move(callback);
 }
 
 bool testMenuEnabled() {
@@ -133,25 +231,23 @@ bool testMenuGameTick(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
 
 void testMenuDrawOverlay() {
     if (!IsWindowReady()) return;
-    static int view{}, controlPage{}, debugPage{}, bindingScroll{};
     static std::array<bool, 4> axisCaptureArmed{};
-    static bool axisCaptureInitialized{};
+    (void)axisCaptureArmed;
+    static int view{}, page{}, debugPage{}, bindingScroll{}, contextIndex{};
+    static std::string error, loadedProfile, loadedDevice;
+    static ActionBindings bindings;
+    static std::vector<std::string> contexts;
     if (IsKeyPressed(KEY_F10)) {
         const bool open = !testMenuEnabled();
         configureTestMenu(open);
         captureType = captureIndex = -1;
         bindingCaptureCompleted = false;
-        axisCaptureArmed.fill(false);
-        axisCaptureInitialized = false;
         if (open) EnableCursor();
         else { resume(); restoreHostPadExitKey(); }
     }
     if (!testMenuEnabled()) return;
     static bool exitKeyDisabled;
-    if (!exitKeyDisabled) {
-        SetExitKey(KEY_NULL);
-        exitKeyDisabled = true;
-    }
+    if (!exitKeyDisabled) { SetExitKey(KEY_NULL); exitKeyDisabled = true; }
     Snapshot s;
     { std::lock_guard lock(mutex); s = latest; }
     DrawRectangle(18, 18, 780, 500, Fade(BLACK, 0.88f));
@@ -159,88 +255,285 @@ void testMenuDrawOverlay() {
     text(32, 24, "TEST MENU  |  F10 close", 18);
     const int fps = liveFpsValue().load(std::memory_order_relaxed);
     text(330, 28, fps < 0 ? "FPS: --" : TextFormat("FPS: %d", fps), 18);
-    if (button({568, 24, 96, 26}, "Control")) view = 0;
-    if (button({670, 24, 112, 26}, "Diagnostics")) view = 1;
+    if (button({568, 24, 96, 26}, "Control")) { view = 0; captureType = captureIndex = -1; }
+    if (button({670, 24, 112, 26}, "Diagnostics")) { view = 1; captureType = captureIndex = -1; }
     if (view == 0) {
-        if (button({32, 62, 100, 25}, "Mouse")) controlPage = 0;
-        if (button({138, 62, 100, 25}, "Axes")) controlPage = 1;
-        if (button({244, 62, 100, 25}, "Bindings")) controlPage = 2;
-        if (!configManager) {
-            text(32, 104, "Configuration unavailable", 16);
-        } else if (controlPage == 0) {
-            static std::string error;
-            auto v = configManager ? configManager->snapshot().mouse : config::Mouse{};
-            bool changed = false;
-            if (button({32, 112, 34, 28}, "-")) { v.sensitivity = std::clamp(v.sensitivity - .0005f, .0001f, 1.f); changed = true; }
-            text(74, 117, TextFormat("Sensitivity %.4f", v.sensitivity));
-            if (button({270, 112, 34, 28}, "+")) { v.sensitivity = std::clamp(v.sensitivity + .0005f, .0001f, 1.f); changed = true; }
-            if (button({32, 154, 150, 28}, v.invertX ? "Invert X: on" : "Invert X: off")) { v.invertX = !v.invertX; changed = true; }
-            if (button({190, 154, 150, 28}, v.invertY ? "Invert Y: on" : "Invert Y: off")) { v.invertY = !v.invertY; changed = true; }
-            if (button({32, 196, 34, 28}, "-")) { v.centerRate = std::clamp(v.centerRate - .01f, 0.f, 1.f); changed = true; }
-            text(74, 201, TextFormat("Center rate %.2f", v.centerRate));
-            if (button({270, 196, 34, 28}, "+")) { v.centerRate = std::clamp(v.centerRate + .01f, 0.f, 1.f); changed = true; }
-            if (changed && configManager && configManager->updateMouse(v, &error)) error.clear();
-            if (!error.empty()) text(32, 244, error, 14);
-        } else if (controlPage == 1) {
-            static std::string error;
-            auto settings = configManager ? configManager->snapshot().controls : ControlSettings::defaults();
-            auto it = settings.profiles.find(settings.active);
-            if (it == settings.profiles.end()) { text(32, 100, "Control profile unavailable"); return; }
-            auto& profile = it->second;
-            bool changed = false;
-            static const char* axisNames[] = {"LX", "LY", "RX", "RY"};
-            text(32, 100, TextFormat("Profile: %s", settings.active.c_str()));
-            if (button({32, 126, 40, 26}, "-")) { profile.device = std::max(0, profile.device - 1); changed = true; }
-            text(82, 131, TextFormat("Device %d", profile.device));
-            if (button({180, 126, 40, 26}, "+")) { profile.device = std::min(3, profile.device + 1); changed = true; }
-            for (int i=0;i<4;++i) {
-                auto& a = profile.axes[i]; const int y=170+i*58;
-                text(32,y+4,axisNames[i],16);
-                if(button({78.f,float(y),30,26},"-")) { a.deadzone=std::clamp(a.deadzone-.05,0.,1.); changed=true; }
-                text(114,y+4,TextFormat("Deadzone %.2f",a.deadzone));
-                if(button({226.f,float(y),30,26},"+")) { a.deadzone=std::clamp(a.deadzone+.05,0.,1.); changed=true; }
-                if(button({274.f,float(y),30,26},"-")) { a.sensitivity=std::clamp(a.sensitivity-.1,.1,4.); changed=true; }
-                text(310,y+4,TextFormat("Sensitivity %.1f",a.sensitivity));
-                if(button({448.f,float(y),30,26},"+")) { a.sensitivity=std::clamp(a.sensitivity+.1,.1,4.); changed=true; }
-                if(button({492.f,float(y),105,26},a.invert?"Invert: on":"Invert: off")) { a.invert=!a.invert; changed=true; }
+        const char* tabs[] = {"Profiles", "Actions", "Axes", "Mouse"};
+        for (int i = 0; i < 4; ++i)
+            if (button({32.f + i * 112.f, 62, 104, 26}, tabs[i])) {
+                if (page != i) captureType = captureIndex = -1;
+                page = i;
             }
-            if (changed && configManager && configManager->updateControls(settings, &error)) error.clear();
-            if (!error.empty()) text(32, 414, error, 14);
-        } else {
-            static const char* names[]={"select","l3","r3","start","dpad_up","dpad_right","dpad_down","dpad_left","l2","r2","l1","r1","triangle","circle","cross","square","lx negative","lx positive","ly negative","ly positive","rx negative","rx positive","ry negative","ry positive"};
-            static const drakengard::PadToken tokens[]={drakengard::PadToken::SELECT,drakengard::PadToken::L3,drakengard::PadToken::R3,drakengard::PadToken::START,drakengard::PadToken::DPAD_UP,drakengard::PadToken::DPAD_RIGHT,drakengard::PadToken::DPAD_DOWN,drakengard::PadToken::DPAD_LEFT,drakengard::PadToken::L2,drakengard::PadToken::R2,drakengard::PadToken::L1,drakengard::PadToken::R1,drakengard::PadToken::NORTH,drakengard::PadToken::EAST,drakengard::PadToken::SOUTH,drakengard::PadToken::WEST,drakengard::PadToken::LX_NEG,drakengard::PadToken::LX_POS,drakengard::PadToken::LY_NEG,drakengard::PadToken::LY_POS,drakengard::PadToken::RX_NEG,drakengard::PadToken::RX_POS,drakengard::PadToken::RY_NEG,drakengard::PadToken::RY_POS};
-            static std::string error;
-            auto settings = configManager ? configManager->snapshot().controls : ControlSettings::defaults();
-            auto profileIt = settings.profiles.find(settings.active);
-            if (profileIt == settings.profiles.end()) { text(32, 120, "Control profile unavailable"); return; }
-            auto& p = profileIt->second;
-            text(32,94,"Scroll rows | click Key or Pad to capture");
-            bindingScroll=std::clamp(bindingScroll-(int)GetMouseWheelMove(),0,9);
-            for(int row=0;row<15;++row) { int i=row+bindingScroll, y=120+row*24; if(i>=24) break;
-                auto& b=i<16?p.buttons[i]:p.directions[(i-16)/2][(i-16)%2];
-                text(32,y+4,names[i],14);
-                if(button({160.f,float(y),170,22}, captureType==0&&captureIndex==i?"Press key...":TextFormat("Key: %s",std::string(drakengard::controlKeyName(b.key)).c_str()))) {captureType=0;captureIndex=i;axisCaptureArmed.fill(false);}
-                if(button({338.f,float(y),190,22}, captureType==1&&captureIndex==i?"Press pad...":TextFormat("Pad: %s",std::string(drakengard::padTokenName(b.pad)).c_str()))) {captureType=1;captureIndex=i;axisCaptureArmed.fill(false);axisCaptureInitialized=false;}
-            }
-            if(captureType>=0 && button({548,94,90,24},"Cancel")) { captureType=captureIndex=-1; axisCaptureArmed.fill(false); axisCaptureInitialized=false; }
-            const int dev=p.device;
-            constexpr int axes[]={GAMEPAD_AXIS_LEFT_X,GAMEPAD_AXIS_LEFT_Y,GAMEPAD_AXIS_RIGHT_X,GAMEPAD_AXIS_RIGHT_Y};
-            if (captureType == 1 && !axisCaptureInitialized) {
-                if (IsGamepadAvailable(dev)) {
-                    for (int i=0;i<4;++i)
-                        axisCaptureArmed[i] = std::abs(GetGamepadAxisMovement(dev, axes[i])) <= .4f;
-                    axisCaptureInitialized = true;
+        if (!configManager) text(32, 104, "Configuration unavailable");
+        else {
+            auto snapshot = configManager->snapshot();
+            auto& controls = snapshot.controls;
+            auto profileIt = controls.profiles.find(controls.active);
+            if (profileIt == controls.profiles.end()) text(32, 104, "Control profile unavailable");
+            else if (page == 0) {
+                auto& profile = profileIt->second;
+                std::vector<std::string> names;
+                for (const auto& [name, unused] : controls.profiles) { (void)unused; names.push_back(name); }
+                auto selected = std::find(names.begin(), names.end(), controls.active);
+                int index = selected == names.end() ? 0 : static_cast<int>(selected - names.begin());
+                if (button({32, 110, 42, 28}, "<") && names.size() > 1) {
+                    captureType = captureIndex = -1;
+                    controls.active = names[(index + static_cast<int>(names.size()) - 1) % names.size()];
+                    if (updateSettings(snapshot, &error)) error.clear();
                 }
+                if (button({78, 110, 42, 28}, ">") && names.size() > 1) {
+                    captureType = captureIndex = -1;
+                    controls.active = names[(index + 1) % names.size()];
+                    if (updateSettings(snapshot, &error)) error.clear();
+                }
+                text(132, 116, TextFormat("Profile: %s", controls.active.c_str()));
+                if (button({32, 150, 42, 28}, "-")) {
+                    captureType = captureIndex = -1;
+                    std::string next = profile.device;
+                    if (isKeyboardDevice(next)) next = "keyboard";
+                    else { const int n = gamepadIndex(next); next = n <= 0 ? "keyboard" : "gamepad" + std::to_string(n - 1); }
+                    if (next != profile.device) {
+                        const auto oldProfile = profile;
+                        const auto oldBindingsPath = bindingsPath(controls.active);
+                        bool hadFile{};
+                        std::string operationError;
+                        if (!safeExistingFile(oldBindingsPath, hadFile, &operationError)) error = operationError;
+                        else {
+                            std::string oldBytes;
+                            bool previousRead = !hadFile;
+                            if (hadFile) previousRead = readFileBytes(oldBindingsPath, oldBytes, &operationError);
+                            auto newBindings = ActionBindings::defaults(controls.active, next);
+                            newBindings.profile = controls.active;
+                            newBindings.device = next;
+                            if (!previousRead) error = operationError;
+                            else if (!newBindings.saveFile(oldBindingsPath, &operationError)) error = operationError;
+                            else {
+                                profile = ControlSettings::defaultProfile(next);
+                                profile.axes = oldProfile.axes;
+                                if (!updateSettings(snapshot, &operationError)) {
+                                    if (previousRead) {
+                                        std::string rollbackError;
+                                        if (!restoreBindingsFile(oldBindingsPath, hadFile, oldBytes, &rollbackError))
+                                            operationError += "; bindings rollback failed: " + rollbackError;
+                                    }
+                                    error = operationError;
+                                } else { error.clear(); loadedProfile.clear(); }
+                            }
+                        }
+                    }
+                }
+                if (button({78, 150, 42, 28}, "+")) {
+                    captureType = captureIndex = -1;
+                    std::string next = isKeyboardDevice(profile.device) ? "gamepad0" :
+                        "gamepad" + std::to_string(std::min<long long>(std::numeric_limits<int>::max(), static_cast<long long>(gamepadIndex(profile.device)) + 1));
+                    const auto path = bindingsPath(controls.active);
+                    bool hadFile{}; std::string operationError;
+                    if (!safeExistingFile(path, hadFile, &operationError)) error = operationError;
+                    else {
+                        std::string oldBytes;
+                        bool previousRead = !hadFile;
+                        if (hadFile) previousRead = readFileBytes(path, oldBytes, &operationError);
+                        auto newBindings = ActionBindings::defaults(controls.active, next);
+                        newBindings.profile = controls.active;
+                        newBindings.device = next;
+                        if (!previousRead) error = operationError;
+                        else if (!newBindings.saveFile(path, &operationError)) error = operationError;
+                        else {
+                            const auto axes = profile.axes;
+                            profile = ControlSettings::defaultProfile(next); profile.axes = axes;
+                            if (!updateSettings(snapshot, &operationError)) {
+                                if (previousRead) {
+                                    std::string rollbackError;
+                                    if (!restoreBindingsFile(path, hadFile, oldBytes, &rollbackError))
+                                        operationError += "; bindings rollback failed: " + rollbackError;
+                                }
+                                error = operationError;
+                            } else { error.clear(); loadedProfile.clear(); }
+                        }
+                    }
+                }
+                text(132, 156, TextFormat("Device: %s", profile.device.c_str()));
+                if (!error.empty()) text(32, 274, error, 13);
+            } else if (page == 1) {
+                const auto profileName = controls.active;
+                const auto device = profileIt->second.device;
+                if (loadedProfile != profileName || loadedDevice != device) {
+                    captureType = captureIndex = -1;
+                    loadedProfile = profileName; loadedDevice = device;
+                    bindings = ActionBindings::fromProfile(profileName, profileIt->second);
+                    const auto path = bindingsPath(profileName);
+                    bool exists{}; std::string why;
+                    if (!safeExistingFile(path, exists, &why)) error = why;
+                    else if (exists && !bindings.loadFile(path, profileName, device, &why)) error = "Bindings load failed: " + why;
+                    else if (!exists) error = "Bindings file missing; using control profile";
+                    else error.clear();
+                }
+                contexts.clear();
+                for (const auto& action : actionCatalog())
+                    if (std::find(contexts.begin(), contexts.end(), action.context) == contexts.end())
+                        contexts.emplace_back(action.context);
+                if (!contexts.empty()) {
+                    contextIndex = std::clamp(contextIndex, 0, static_cast<int>(contexts.size()) - 1);
+                    if (button({32, 102, 36, 26}, "<")) {
+                        captureType = captureIndex = -1;
+                        bindingScroll = 0;
+                        contextIndex = (contextIndex + contexts.size() - 1) % contexts.size();
+                    }
+                    if (button({72, 102, 36, 26}, ">")) {
+                        captureType = captureIndex = -1;
+                        bindingScroll = 0;
+                        contextIndex = (contextIndex + 1) % contexts.size();
+                    }
+                    const std::string context = contexts[contextIndex];
+                    text(118, 108, context);
+                    bindingScroll -= static_cast<int>(GetMouseWheelMove());
+                    std::vector<const ActionDescriptor*> actions;
+                    for (const auto& action : actionCatalog()) if (action.context == context) actions.push_back(&action);
+                    bindingScroll = std::clamp(bindingScroll, 0, std::max(0, static_cast<int>(actions.size()) - 12));
+                    int row = 0;
+                    for (int i = bindingScroll; i < static_cast<int>(actions.size()) && row < 12; ++i, ++row) {
+                        const auto* action = actions[i]; const int y = 136 + row * 24;
+                        const auto current = bindings.binding(action->context, action->id);
+                        text(32, y + 4, std::string(action->id));
+                    if (button({300, float(y), 330, 22}, captureType >= 0 && captureIndex == i ?
+                                (isKeyboardDevice(device) ? "Press key..." : "Press pad button...") :
+                                TextFormat("%s", tokenText(current).c_str()))) {
+                            captureType = isKeyboardDevice(device) ? 0 : 1;
+                            captureIndex = i;
+                        }
+                    }
+                    if (captureType >= 0 && button({644, 102, 86, 24}, "Cancel")) captureType = captureIndex = -1;
+                    const int gamepad = gamepadIndex(device);
+                    auto commit = [&](const ActionDescriptor* action, Binding binding) {
+                        if (!action) { error = "Captured action is no longer available"; return; }
+                        auto candidate = bindings;
+                        std::string why;
+                        if (!setBindingWithSwap(candidate, *action, binding, &why)) { error = why; return; }
+                        const auto validation = candidate.validate(); const auto conflicts = candidate.findConflicts();
+                        if (!validation.empty() || !conflicts.empty()) { error = !validation.empty() ? validation.front() : conflicts.front(); return; }
+                        const auto path = bindingsPath(profileName);
+                        bool existed{};
+                        if (!safeExistingFile(path, existed, &why)) { error = why; return; }
+                        std::string previous;
+                        if (existed && !readFileBytes(path, previous, &why)) { error = why; return; }
+                        if (!candidate.saveFile(path, &why)) { error = why; return; }
+                        if (!applyBindings || !applyBindings(candidate, &why)) {
+                            error = why.empty() ? "Runtime rejected bindings" : why;
+                            std::string rollbackError;
+                            if (!restoreBindingsFile(path, existed, previous, &rollbackError))
+                                error += "; bindings rollback failed: " + rollbackError;
+                        } else { bindings = std::move(candidate); error.clear(); }
+                    };
+                    const auto captureAt = [&](int selected) -> const ActionDescriptor* {
+                        if (selected < 0 || selected >= static_cast<int>(actions.size())) return nullptr;
+                        const auto* action = actions[selected];
+                        return action->context == context ? action : nullptr;
+                    };
+                    if (captureType == 0 && captureIndex >= 0 && captureIndex < static_cast<int>(actions.size())) {
+                        for (int key = GetKeyPressed(); key; key = GetKeyPressed()) if (key != KEY_F10) {
+                            const auto mapped = hostControlKeyFromRaylibKey(key);
+                            if (mapped != ControlKey::None) { commit(captureAt(captureIndex), Binding{mapped}); bindingCaptureCompleted = true; captureType = captureIndex = -1; break; }
+                        }
+                    } else if (captureType == 1 && captureIndex >= 0 && captureIndex < static_cast<int>(actions.size()) &&
+                               gamepad >= 0 && IsGamepadAvailable(gamepad)) {
+                        constexpr int buttons[]{GAMEPAD_BUTTON_RIGHT_FACE_DOWN,GAMEPAD_BUTTON_RIGHT_FACE_RIGHT,
+                            GAMEPAD_BUTTON_RIGHT_FACE_UP,GAMEPAD_BUTTON_RIGHT_FACE_LEFT,GAMEPAD_BUTTON_LEFT_FACE_UP,
+                            GAMEPAD_BUTTON_LEFT_FACE_DOWN,GAMEPAD_BUTTON_LEFT_FACE_LEFT,GAMEPAD_BUTTON_LEFT_FACE_RIGHT,
+                            GAMEPAD_BUTTON_MIDDLE_RIGHT,GAMEPAD_BUTTON_MIDDLE_LEFT,GAMEPAD_BUTTON_LEFT_TRIGGER_1,
+                            GAMEPAD_BUTTON_RIGHT_TRIGGER_1,GAMEPAD_BUTTON_LEFT_TRIGGER_2,GAMEPAD_BUTTON_RIGHT_TRIGGER_2,
+                            GAMEPAD_BUTTON_LEFT_THUMB,GAMEPAD_BUTTON_RIGHT_THUMB};
+                        constexpr PadToken tokens[]{PadToken::SOUTH,PadToken::EAST,PadToken::NORTH,PadToken::WEST,
+                            PadToken::DPAD_UP,PadToken::DPAD_DOWN,PadToken::DPAD_LEFT,PadToken::DPAD_RIGHT,
+                            PadToken::START,PadToken::SELECT,PadToken::L1,PadToken::R1,PadToken::L2,PadToken::R2,
+                            PadToken::L3,PadToken::R3};
+                        for (int i = 0; i < 16; ++i) if (IsGamepadButtonPressed(gamepad, buttons[i])) {
+                            commit(captureAt(captureIndex), Binding{tokens[i]});
+                            bindingCaptureCompleted = true; captureType = captureIndex = -1; break;
+                        }
+                    }
+                    if (button({32, 456, 120, 24}, "Reset layout")) {
+                        captureType = captureIndex = -1;
+                        auto defaultsBindings = ActionBindings::defaults(profileName, device);
+                        std::string why;
+                        const auto path = bindingsPath(profileName);
+                        bool existed{};
+                        std::string previous;
+                        if (!safeExistingFile(path, existed, &why)) error = why;
+                        else {
+                            bool previousRead = !existed;
+                            if (existed) previousRead = readFileBytes(path, previous, &why);
+                            if (previousRead && defaultsBindings.profile == profileName &&
+                                defaultsBindings.device == device && defaultsBindings.validate().empty() &&
+                                defaultsBindings.findConflicts().empty() &&
+                                defaultsBindings.saveFile(path, &why) && applyBindings && applyBindings(defaultsBindings, &why)) {
+                                bindings = std::move(defaultsBindings); error.clear();
+                            } else {
+                                error = why.empty() ? "Could not apply default bindings" : why;
+                                if (previousRead) {
+                                    std::string rollbackError;
+                                    if (!restoreBindingsFile(path, existed, previous, &rollbackError))
+                                        error += "; bindings rollback failed: " + rollbackError;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!error.empty()) text(32, 430, error, 13);
+            } else if (page == 2) {
+                static const char* axisNames[] = {"LX", "LY", "RX", "RY"};
+                bool changed = false;
+                for (int i = 0; i < 4; ++i) {
+                    auto& axis = profileIt->second.axes[i]; const int y = 110 + i * 78;
+                    text(32, y + 5, axisNames[i]);
+                    if (button({88, float(y), 30, 28}, "-")) {
+                        const auto previous = axis.deadzone;
+                        axis.deadzone = std::clamp(axis.deadzone - .05, 0., 1.);
+                        changed |= axis.deadzone != previous;
+                    }
+                    text(126, y + 5, TextFormat("Deadzone %.2f", axis.deadzone));
+                    if (button({242, float(y), 30, 28}, "+")) {
+                        const auto previous = axis.deadzone;
+                        axis.deadzone = std::clamp(axis.deadzone + .05, 0., 1.);
+                        changed |= axis.deadzone != previous;
+                    }
+                    if (button({286, float(y), 30, 28}, "-")) {
+                        const auto previous = axis.sensitivity;
+                        axis.sensitivity = std::clamp(axis.sensitivity - .1, .1, 4.);
+                        changed |= axis.sensitivity != previous;
+                    }
+                    text(324, y + 5, TextFormat("Sensitivity %.1f", axis.sensitivity));
+                    if (button({438, float(y), 30, 28}, "+")) {
+                        const auto previous = axis.sensitivity;
+                        axis.sensitivity = std::clamp(axis.sensitivity + .1, .1, 4.);
+                        changed |= axis.sensitivity != previous;
+                    }
+                    if (button({484, float(y), 120, 28}, axis.invert ? "Invert: on" : "Invert: off")) {
+                        axis.invert = !axis.invert;
+                        changed = true;
+                    }
+                }
+                if (changed && updateSettings(snapshot, &error)) error.clear();
+                if (button({32, 414, 112, 28}, "Reset axes")) {
+                    const auto defaults = ControlSettings::defaultProfile(profileIt->second.device).axes;
+                    if (profileIt->second.axes != defaults) {
+                        profileIt->second.axes = defaults;
+                        if (updateSettings(snapshot, &error)) error.clear();
+                    } else error.clear();
+                }
+                if (!error.empty()) text(32, 458, error, 13);
+            } else {
+                auto mouse = snapshot.mouse; bool changed = false;
+                if (button({32, 112, 34, 28}, "-")) { mouse.sensitivity = std::clamp(mouse.sensitivity - .0005f, .0001f, 1.f); changed = true; }
+                text(74, 117, TextFormat("Sensitivity %.4f", mouse.sensitivity));
+                if (button({270, 112, 34, 28}, "+")) { mouse.sensitivity = std::clamp(mouse.sensitivity + .0005f, .0001f, 1.f); changed = true; }
+                if (button({32, 154, 150, 28}, mouse.invertX ? "Invert X: on" : "Invert X: off")) { mouse.invertX = !mouse.invertX; changed = true; }
+                if (button({190, 154, 150, 28}, mouse.invertY ? "Invert Y: on" : "Invert Y: off")) { mouse.invertY = !mouse.invertY; changed = true; }
+                if (button({32, 196, 34, 28}, "-")) { mouse.centerRate = std::clamp(mouse.centerRate - .01f, 0.f, 1.f); changed = true; }
+                text(74, 201, TextFormat("Center rate %.2f", mouse.centerRate));
+                if (button({270, 196, 34, 28}, "+")) { mouse.centerRate = std::clamp(mouse.centerRate + .01f, 0.f, 1.f); changed = true; }
+                if (changed && configManager->updateMouse(mouse, &error)) error.clear();
+                if (!error.empty()) text(32, 244, error, 14);
             }
-            if(captureType==0) { for(int key=GetKeyPressed();key;key=GetKeyPressed()) if(key!=KEY_F10) {auto mapped=hostControlKeyFromRaylibKey(key); if(mapped!=drakengard::ControlKey::None && captureIndex>=0 && captureIndex<24) { auto& b=captureIndex<16?p.buttons[captureIndex]:p.directions[(captureIndex-16)/2][(captureIndex-16)%2]; b.key=mapped; if(configManager && configManager->updateControls(settings,&error)) error.clear(); bindingCaptureCompleted=true; captureType=captureIndex=-1; axisCaptureArmed.fill(false); axisCaptureInitialized=false; break; }}}
-            if(captureType==1 && captureIndex>=0&&captureIndex<24) {
-                constexpr int pads[]={GAMEPAD_BUTTON_RIGHT_FACE_DOWN,GAMEPAD_BUTTON_RIGHT_FACE_RIGHT,GAMEPAD_BUTTON_RIGHT_FACE_UP,GAMEPAD_BUTTON_RIGHT_FACE_LEFT,GAMEPAD_BUTTON_LEFT_FACE_UP,GAMEPAD_BUTTON_LEFT_FACE_DOWN,GAMEPAD_BUTTON_LEFT_FACE_LEFT,GAMEPAD_BUTTON_LEFT_FACE_RIGHT,GAMEPAD_BUTTON_MIDDLE_RIGHT,GAMEPAD_BUTTON_MIDDLE_LEFT,GAMEPAD_BUTTON_LEFT_TRIGGER_1,GAMEPAD_BUTTON_RIGHT_TRIGGER_1,GAMEPAD_BUTTON_LEFT_TRIGGER_2,GAMEPAD_BUTTON_RIGHT_TRIGGER_2,GAMEPAD_BUTTON_LEFT_THUMB,GAMEPAD_BUTTON_RIGHT_THUMB};
-                bool done=false;
-                if(IsGamepadAvailable(dev)) for(int i=0;i<16;++i) if(IsGamepadButtonPressed(dev,pads[i])) { static const drakengard::PadToken buttonTokens[]={drakengard::PadToken::SOUTH,drakengard::PadToken::EAST,drakengard::PadToken::NORTH,drakengard::PadToken::WEST,drakengard::PadToken::DPAD_UP,drakengard::PadToken::DPAD_DOWN,drakengard::PadToken::DPAD_LEFT,drakengard::PadToken::DPAD_RIGHT,drakengard::PadToken::START,drakengard::PadToken::SELECT,drakengard::PadToken::L1,drakengard::PadToken::R1,drakengard::PadToken::L2,drakengard::PadToken::R2,drakengard::PadToken::L3,drakengard::PadToken::R3}; auto& b=captureIndex<16?p.buttons[captureIndex]:p.directions[(captureIndex-16)/2][(captureIndex-16)%2]; b.pad=buttonTokens[i]; if(configManager && configManager->updateControls(settings,&error)) error.clear(); bindingCaptureCompleted=true; captureType=captureIndex=-1; axisCaptureArmed.fill(false); axisCaptureInitialized=false; done=true; break; }
-                if(!done&&IsGamepadAvailable(dev)) for(int i=0;i<4;++i) {float v=GetGamepadAxisMovement(dev,axes[i]); if (!axisCaptureArmed[i] && std::abs(v) <= .4f) axisCaptureArmed[i] = true; if(axisCaptureArmed[i]&&std::abs(v)>.6f){auto& b=captureIndex<16?p.buttons[captureIndex]:p.directions[(captureIndex-16)/2][(captureIndex-16)%2]; b.pad=static_cast<drakengard::PadToken>(static_cast<int>(drakengard::PadToken::LX_NEG)+i*2+(v>0));if(configManager && configManager->updateControls(settings,&error)) error.clear(); bindingCaptureCompleted=true; captureType=captureIndex=-1; axisCaptureArmed.fill(false); axisCaptureInitialized=false;break;}}
-            }
-            if (captureType != 1) { axisCaptureArmed.fill(false); axisCaptureInitialized=false; }
-            if (!error.empty()) text(32, 490, error, 14);
         }
     } else {
     if (IsKeyPressed(KEY_P) || IsKeyPressed(KEY_F1)) togglePause();

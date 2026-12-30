@@ -19,11 +19,17 @@ ApplicationWindow {
     property int focusZone: 0
     property int navIndex: 0
     property int contentIndex: 0
+    property string controlTab: "Назначения"
+    property bool controlTabInitialized: false
     property int wizardStep: 0
     property int wizardControlIndex: 0
     property string pickerMode: ""
     property int importChoiceIndex: 0
     property bool importChoiceWasOpen: false
+    property bool newProfileDialogOpen: false
+    property int newProfileChoiceIndex: 0
+    property string profileFilter: "keyboard"
+    property string lastActiveProfile: controller.activeControlProfile
     property bool wizardOpen: controller.configValid && !controller.ready && !controller.busy
     property bool initialSetupChecked: false
     property bool pathEditing: false
@@ -34,9 +40,63 @@ ApplicationWindow {
     property int normalWidth: 1280
     property int normalHeight: 800
     readonly property bool controlsTab: currentPage === "Управление"
+    readonly property int totalActionCount: {
+        let count = 0
+        const sections = controller.actionBindingSections
+        for (let s = 0; s < sections.length; ++s)
+            count += sections[s].actions.length
+        return count
+    }
+    readonly property int mouseControlBase: 9 + totalActionCount
+    readonly property var filteredProfileOptions: {
+        const rows = controller.controlProfileOptions
+        const result = []
+        for (let i = 0; i < rows.length; ++i)
+            if (rows[i].type === window.profileFilter)
+                result.push(rows[i])
+        return result
+    }
+    readonly property var profileComboOptions: {
+        const rows = window.filteredProfileOptions
+        const labels = []
+        for (let i = 0; i < rows.length; ++i)
+            labels.push(rows[i].id)
+        return labels
+    }
+    readonly property int profileComboIndex: {
+        const rows = window.filteredProfileOptions
+        for (let i = 0; i < rows.length; ++i)
+            if (rows[i].id === controller.activeControlProfile)
+                return i
+        return -1
+    }
     readonly property var pages: controller.debugTabVisible ? ["Главная", "Файлы игры", "Управление", "Графика", "Звук", "Сохранения", "Модификации", "О проекте", "Debug"] : ["Главная", "Файлы игры", "Управление", "Графика", "Звук", "Сохранения", "Модификации", "О проекте"]
     function refreshDebugLog() { debugLogText = controller.debugLog() }
     readonly property string serif: Qt.platform.os === "windows" ? "Georgia" : "DejaVu Serif"
+    function findVisualByName(item, name) {
+        if (!item) return null
+        if (item.objectName === name) return item
+        const kids = item.children
+        if (!kids) return null
+        for (let i = 0; i < kids.length; ++i) {
+            const found = findVisualByName(kids[i], name)
+            if (found) return found
+        }
+        return null
+    }
+    function scrollItemIntoView(scrollItem, item, margin) {
+        if (!scrollItem || !item) return
+        const top = item.mapToItem(scrollItem.contentItem, 0, 0).y
+        const bottom = top + item.height
+        const maxY = Math.max(0, scrollItem.contentHeight - scrollItem.height)
+        let next = scrollItem.contentY
+        if (top < next + margin)
+            next = Math.max(0, top - margin)
+        else if (bottom > next + scrollItem.height - margin)
+            next = Math.min(maxY, bottom - scrollItem.height + margin)
+        if (next !== scrollItem.contentY)
+            scrollItem.contentY = next
+    }
 
     function pageControls() {
         if (currentPage === "Главная" && !controller.configValid)
@@ -50,31 +110,38 @@ ApplicationWindow {
             ]
         if (currentPage === "Управление") {
             const list = [
-                {label:"Предыдущий профиль", kind:"profile-prev", enabled:controller.controlProfiles.length > 1},
-                {label:"Следующий профиль", kind:"profile-next", enabled:controller.controlProfiles.length > 1},
+                {label:"Профиль", kind:"profile", enabled:true},
                 {label:"Новый профиль", kind:"profile-new", enabled:true},
-                {label:"Удалить профиль", kind:"profile-delete", enabled:controller.activeControlProfile !== "default"},
-                {label:"Устройство −", kind:"device-down", enabled:controller.controlDevice > 0},
-                {label:"Устройство +", kind:"device-up", enabled:controller.controlDevice < 3},
-                {label:"Сбросить", kind:"reset", enabled:true},
-                {label:"Сохранить", kind:"save", enabled:controller.controlsDirty && controller.controlConflicts.length === 0 && !controller.gameActive}
+                {label:"Удалить профиль", kind:"profile-delete", enabled:controller.controlProfileDeletable},
+                {label:"Клавиатура", kind:"filter-keyboard", enabled:true},
+                {label:"Геймпад", kind:"filter-gamepad", enabled:true},
+                {label:"Сбросить раскладку", kind:"reset", enabled:true},
+                {label:"Сохранить", kind:"save", enabled:(controller.controlsDirty || controller.actionBindingsDirty) && controller.controlConflicts.length === 0 && controller.actionBindingConflicts.length === 0 && !controller.gameActive},
+                {label:"Назначения", kind:"tab-assignments", enabled:true},
+                {label:"Диагностика", kind:"tab-diagnostics", enabled:true}
             ]
-            for (let i=0; i<controller.controlBindings.length; ++i) {
-                const row = controller.controlBindings[i]
-                list.push({label:row.label+" · клавиатура", kind:"capture", id:row.id, capture:"key", enabled:true})
-                list.push({label:row.label+" · геймпад", kind:"capture", id:row.id, capture:"pad", enabled:true})
+            if (controlTab === "Назначения") {
+                for (let s = 0; s < controller.actionBindingSections.length; ++s) {
+                    const section = controller.actionBindingSections[s]
+                    for (let a = 0; a < section.actions.length; ++a) {
+                        const action = section.actions[a]
+                        list.push({label:action.label, kind:"capture", id:"action:"+action.id, index:action.index, enabled:true})
+                    }
+                }
+                list.push({label:"Чувствительность мыши", kind:"mouse-sensitivity", enabled:true})
+                list.push({label:"Центрирование мыши", kind:"mouse-center-rate", enabled:true})
+                list.push({label:"Инверсия мыши X", kind:"mouse-invert-x", enabled:true})
+                list.push({label:"Инверсия мыши Y", kind:"mouse-invert-y", enabled:true})
+            } else {
+                list.push({label:"Обновить геймпад", kind:"refresh-gamepad", enabled:true})
+                list.push({label:"Сбросить настройки осей", kind:"reset-axes", enabled:true})
+                for (let i = 0; i < 4; ++i) {
+                    list.push({label:"Мёртвая зона", kind:"axis-deadzone", axis:i, enabled:true})
+                    list.push({label:"Чувствительность", kind:"axis-sensitivity", axis:i, enabled:true})
+                    list.push({label:"Инверсия", kind:"axis-invert", axis:i, enabled:true})
+                }
+                list.push({label:"Очистить журнал", kind:"clear-log", enabled:true})
             }
-            for (let i=0; i<controller.controlAxes.length; ++i) {
-                list.push({label:"Мёртвая зона −", kind:"deadzone", axis:i, up:false, enabled:true})
-                list.push({label:"Мёртвая зона +", kind:"deadzone", axis:i, up:true, enabled:true})
-                list.push({label:"Чувствительность −", kind:"sensitivity", axis:i, up:false, enabled:true})
-                list.push({label:"Чувствительность +", kind:"sensitivity", axis:i, up:true, enabled:true})
-                list.push({label:"Инверсия", kind:"invert", axis:i, enabled:true})
-            }
-            list.push({label:"Чувствительность мыши", kind:"mouse-sensitivity", enabled:true})
-            list.push({label:"Центрирование мыши", kind:"mouse-center-rate", enabled:true})
-            list.push({label:"Инверсия мыши X", kind:"mouse-invert-x", enabled:true})
-            list.push({label:"Инверсия мыши Y", kind:"mouse-invert-y", enabled:true})
             return list
         }
         if (currentPage === "Звук")
@@ -121,11 +188,36 @@ ApplicationWindow {
         contentIndex = 0
         if (currentPage === "Сохранения") controller.refreshSaves()
     }
+    function closeProfileComboMenu() {
+        if (controlProfileCombo)
+            controlProfileCombo.closeMenu()
+    }
+    function openNewProfileDialog() {
+        closeProfileComboMenu()
+        newProfileChoiceIndex = 0
+        newProfileDialogOpen = true
+    }
+    function closeNewProfileDialog() { newProfileDialogOpen = false }
+    function chooseNewProfile(index) {
+        const options = controller.defaultControlProfileOptions
+        if (index < 0 || index >= options.length) return
+        newProfileDialogOpen = false
+        controller.createControlProfile(options[index].id)
+        window.lastActiveProfile = controller.activeControlProfile
+        window.profileFilter = controller.controlDeviceType
+        window.focusZone = 1
+        window.contentIndex = 1
+    }
     onCurrentPageChanged: {
         const pageIndex = pages.indexOf(currentPage)
         if (pageIndex >= 0) navIndex = pageIndex
         if (currentPage === "Сохранения") controller.refreshSaves()
         if (currentPage === "Debug") refreshDebugLog()
+        closeProfileComboMenu()
+    }
+    onControlTabChanged: {
+        closeProfileComboMenu()
+        if (controlTabInitialized) controller.cancelCapture()
     }
     Timer { interval: 500; repeat: true; running: window.currentPage === "Debug"; onTriggered: window.refreshDebugLog() }
     function setBigPicture(on) {
@@ -143,20 +235,33 @@ ApplicationWindow {
         const controls = pageControls()
         if (index < 0 || index >= controls.length || !controls[index].enabled) return
         const item = controls[index]
-        if (item.kind === "profile-prev" || item.kind === "profile-next") {
-            const at = controller.controlProfiles.indexOf(controller.activeControlProfile)
-            const delta = item.kind === "profile-prev" ? -1 : 1
-            controller.selectControlProfile(controller.controlProfiles[(at + delta + controller.controlProfiles.length) % controller.controlProfiles.length])
-        } else if (item.kind === "profile-new") controller.createControlProfile()
+        if (item.kind === "profile") {
+            controlProfileCombo.toggleMenu()
+            window.focusZone = 1
+            window.contentIndex = 0
+        } else if (item.kind === "profile-new") openNewProfileDialog()
         else if (item.kind === "profile-delete") controller.deleteControlProfile(controller.activeControlProfile)
-        else if (item.kind === "device-down") controller.setControlDevice(controller.controlDevice - 1)
-        else if (item.kind === "device-up") controller.setControlDevice(controller.controlDevice + 1)
-        else if (item.kind === "reset") controller.resetControlProfile()
-        else if (item.kind === "save") controller.saveControls()
-        else if (item.kind === "capture") controller.startCapture(item.id, item.capture)
-        else if (item.kind === "deadzone") controller.adjustAxisDeadzone(item.axis, item.up)
-        else if (item.kind === "sensitivity") controller.adjustAxisSensitivity(item.axis, item.up)
-        else if (item.kind === "invert") {
+        else if (item.kind === "filter-keyboard") window.profileFilter = "keyboard"
+        else if (item.kind === "filter-gamepad") window.profileFilter = "gamepad"
+        else if (item.kind === "reset") controller.resetActionBindings()
+        else if (item.kind === "save") controller.saveInputSettings()
+        else if (item.kind === "tab-assignments") {
+            closeProfileComboMenu()
+            window.controlTab = "Назначения"
+            window.focusZone = 1
+            window.contentIndex = 7
+        } else if (item.kind === "tab-diagnostics") {
+            closeProfileComboMenu()
+            window.controlTab = "Диагностика"
+            window.focusZone = 1
+            window.contentIndex = 8
+        } else if (item.kind === "capture") controller.startCapture(item.id, controller.controlCaptureKind)
+        else if (item.kind === "refresh-gamepad") controller.refreshGamepad()
+        else if (item.kind === "reset-axes") controller.resetControlAxes()
+        else if (item.kind === "clear-log") controller.clearGamepadEventLog()
+        else if (item.kind === "axis-deadzone") controller.adjustAxisDeadzone(item.axis, true)
+        else if (item.kind === "axis-sensitivity") controller.adjustAxisSensitivity(item.axis, true)
+        else if (item.kind === "axis-invert") {
             const axis = controller.controlAxes[item.axis]
             controller.setAxisInvert(item.axis, !axis.invert)
         } else if (item.kind === "mouse-invert-x") controller.setMouseSettings(controller.mouseSensitivity, !controller.mouseInvertX, controller.mouseInvertY, controller.mouseCenterRate)
@@ -221,6 +326,16 @@ ApplicationWindow {
             } else if (action === 2 || action === 5) focusZone = 0
             return
         }
+        if (newProfileDialogOpen) {
+            const options = controller.defaultControlProfileOptions
+            if (action === 0 && options.length)
+                newProfileChoiceIndex = (newProfileChoiceIndex + options.length - 1) % options.length
+            else if (action === 1 && options.length)
+                newProfileChoiceIndex = (newProfileChoiceIndex + 1) % options.length
+            else if (action === 4) chooseNewProfile(newProfileChoiceIndex)
+            else if (action === 5) closeNewProfileDialog()
+            return
+        }
         if (controller.importChoiceOpen) {
             if (action === 0 || action === 2) importChoiceIndex = 0
             else if (action === 1 || action === 3)
@@ -250,22 +365,56 @@ ApplicationWindow {
             }
             return
         }
+        if (controlProfileCombo.menuOpen) {
+            if (action === 0) controlProfileCombo.moveHighlight(-1)
+            else if (action === 1) controlProfileCombo.moveHighlight(1)
+            else if (action === 4) controlProfileCombo.acceptHighlight()
+            else if (action === 5) controlProfileCombo.closeMenu()
+            return
+        }
         if (action === 6) { setBigPicture(!bigPicture); return }
         const controls = pageControls()
-        if (focusZone === 1 && contentIndex < controls.length &&
-                ["volume", "mouse-sensitivity", "mouse-center-rate"].indexOf(controls[contentIndex].kind) >= 0 &&
-                (action === 2 || action === 3)) {
+        if (focusZone === 1 && contentIndex >= 0 && contentIndex < controls.length && (action === 2 || action === 3)) {
             const item = controls[contentIndex]
-            const direction = action === 3 ? 1 : -1
-            if (item.kind === "volume") controller.setVolume(Math.max(0, Math.min(100, controller.volume + direction * 5)))
-            else if (item.kind === "mouse-sensitivity") {
-                const sensitivity = Math.round(Math.max(0.0001, Math.min(1, controller.mouseSensitivity + direction * 0.0005)) * 10000) / 10000
-                controller.setMouseSettings(sensitivity, controller.mouseInvertX, controller.mouseInvertY, controller.mouseCenterRate)
-            } else {
-                const rate = Math.round(Math.max(0, Math.min(1, controller.mouseCenterRate + direction * 0.01)) * 100) / 100
-                controller.setMouseSettings(controller.mouseSensitivity, controller.mouseInvertX, controller.mouseInvertY, rate)
+            if (item.kind === "filter-keyboard" || item.kind === "filter-gamepad") {
+                window.profileFilter = window.profileFilter === "keyboard" ? "gamepad" : "keyboard"
+                window.contentIndex = window.profileFilter === "keyboard" ? 3 : 4
+                return
             }
-            return
+            if (item.kind === "profile") {
+                const options = window.filteredProfileOptions
+                if (options.length) {
+                    let at = -1
+                    for (let i = 0; i < options.length; ++i)
+                        if (options[i].id === controller.activeControlProfile) { at = i; break }
+                    const delta = action === 3 ? 1 : -1
+                    const next = at < 0
+                        ? (delta > 0 ? 0 : options.length - 1)
+                        : (at + delta + options.length) % options.length
+                    controller.selectControlProfile(options[next].id)
+                }
+                return
+            }
+            if (["volume", "mouse-sensitivity", "mouse-center-rate"].indexOf(item.kind) >= 0) {
+                const direction = action === 3 ? 1 : -1
+                if (item.kind === "volume") controller.setVolume(Math.max(0, Math.min(100, controller.volume + direction * 5)))
+                else if (item.kind === "mouse-sensitivity") {
+                    const sensitivity = Math.round(Math.max(0.0001, Math.min(1, controller.mouseSensitivity + direction * 0.0005)) * 10000) / 10000
+                    controller.setMouseSettings(sensitivity, controller.mouseInvertX, controller.mouseInvertY, controller.mouseCenterRate)
+                } else {
+                    const rate = Math.round(Math.max(0, Math.min(1, controller.mouseCenterRate + direction * 0.01)) * 100) / 100
+                    controller.setMouseSettings(controller.mouseSensitivity, controller.mouseInvertX, controller.mouseInvertY, rate)
+                }
+                return
+            }
+            if (controlTab === "Диагностика" && item.kind === "axis-deadzone") {
+                controller.adjustAxisDeadzone(item.axis, action === 3)
+                return
+            }
+            if (controlTab === "Диагностика" && item.kind === "axis-sensitivity") {
+                controller.adjustAxisSensitivity(item.axis, action === 3)
+                return
+            }
         }
         if (focusZone === 0) {
             if (action === 0) navIndex = (navIndex + pages.length - 1) % pages.length
@@ -283,6 +432,9 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
+        controlTabInitialized = true
+        profileFilter = controller.controlDeviceType
+        lastActiveProfile = controller.activeControlProfile
         const size = controller.loadUiGeometry()
         width = Math.max(minimumWidth, size[0])
         height = Math.max(minimumHeight, size[1])
@@ -320,6 +472,22 @@ ApplicationWindow {
             if (window.currentPage==="Сохранения" && controls.length &&
                     (window.contentIndex>=controls.length || !controls[window.contentIndex].enabled))
                 window.contentIndex=window.firstEnabled(controls,window.contentIndex,1)
+        }
+        function onActionBindingsChanged() {
+            const controls = window.pageControls()
+            if (window.currentPage === "Управление" && controls.length &&
+                    (window.contentIndex < 0 || window.contentIndex >= controls.length || !controls[window.contentIndex].enabled))
+                window.contentIndex = window.firstEnabled(controls, window.contentIndex, 1)
+        }
+        function onControlsChanged() {
+            if (controller.activeControlProfile !== window.lastActiveProfile) {
+                window.lastActiveProfile = controller.activeControlProfile
+                window.profileFilter = controller.controlDeviceType
+            }
+            const controls = window.pageControls()
+            if (window.currentPage === "Управление" && controls.length &&
+                    (window.contentIndex < 0 || window.contentIndex >= controls.length || !controls[window.contentIndex].enabled))
+                window.contentIndex = window.firstEnabled(controls, window.contentIndex, 1)
         }
         function onVerificationChanged() {
             const controls = window.pageControls()
@@ -426,7 +594,48 @@ ApplicationWindow {
                         font.family: window.serif
                         font.pixelSize: window.bigPicture ? 34 : 29
                     }
-                    Rectangle { Layout.fillWidth: true; height: 1; color: "#94784a" }
+                    Rectangle {
+                        objectName: "pageHeaderSeparator"
+                        Layout.fillWidth: true
+                        height: 1
+                        color: "#94784a"
+                    }
+                    RowLayout {
+                        objectName: "controlsTabsRow"
+                        visible: window.controlsTab && controller.configValid
+                        enabled: !(controller.gameActive || controller.buildActive)
+                        Layout.fillWidth: true
+                        spacing: 6
+                        GButton {
+                            objectName: "controlAssignmentsTabButton"
+                            text: "Назначения"
+                            current: window.controlTab === "Назначения"
+                            selected: window.focusZone === 1 && window.currentPage === "Управление" && window.contentIndex === 7
+                            implicitHeight: 36
+                            implicitWidth: 150
+                            onClicked: {
+                                window.closeProfileComboMenu()
+                                window.controlTab = "Назначения"
+                                window.focusZone = 1
+                                window.contentIndex = 7
+                            }
+                        }
+                        GButton {
+                            objectName: "controlDiagnosticsTabButton"
+                            text: "Диагностика"
+                            current: window.controlTab === "Диагностика"
+                            selected: window.focusZone === 1 && window.currentPage === "Управление" && window.contentIndex === 8
+                            implicitHeight: 36
+                            implicitWidth: 150
+                            onClicked: {
+                                window.closeProfileComboMenu()
+                                window.controlTab = "Диагностика"
+                                window.focusZone = 1
+                                window.contentIndex = 8
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
                     Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
@@ -626,145 +835,575 @@ ApplicationWindow {
                             GButton { text: "Язык: Русский"; enabled: false; selected: false }
                         }
                         ColumnLayout {
+                            objectName: "controlsPage"
                             anchors.fill: parent
                             enabled: !(controller.gameActive || controller.buildActive)
                             visible: controller.configValid && window.currentPage === "Управление"
                             spacing: 8
-                            Text { text: "Профиль " + controller.activeControlProfile + " · устройство " + (controller.controlDevice + 1); color: "#e0c47e"; font.pixelSize: 16 }
+                            Text {
+                                text: "Профиль " + controller.activeControlProfile + " · устройство " + controller.controlDeviceLabel
+                                color: "#e0c47e"; font.pixelSize: 16
+                            }
                             RowLayout {
                                 Layout.fillWidth: true; spacing: 5
-                                Repeater {
-                                    model: [
-                                        {text:"‹", enabled:controller.controlProfiles.length > 1},
-                                        {text:"›", enabled:controller.controlProfiles.length > 1},
-                                        {text:"Новый", enabled:true},
-                                        {text:"Удалить", enabled:controller.activeControlProfile !== "default"},
-                                        {text:"Устр. −", enabled:controller.controlDevice > 0},
-                                        {text:"Устр. +", enabled:controller.controlDevice < 3}
-                                    ]
-                                    delegate: GButton {
-                                        required property var modelData
-                                        required property int index
-                                        text:modelData.text; enabled:modelData.enabled
-                                        selected:window.focusZone===1&&window.contentIndex===index
-                                        implicitWidth:index===3?88:70; implicitHeight:38
-                                        onClicked:{window.focusZone=1;window.contentIndex=index;window.activateControl(index)}
+                                GComboBox {
+                                    id: controlProfileCombo
+                                    objectName: "controlProfileCombo"
+                                    options: window.profileComboOptions
+                                    currentIndex: window.profileComboIndex
+                                    placeholderText: "Выберите профиль"
+                                    selected: window.focusZone === 1 && window.currentPage === "Управление" && window.contentIndex === 0
+                                    implicitWidth: 220
+                                    implicitHeight: 38
+                                    onClicked: { window.focusZone = 1; window.contentIndex = 0 }
+                                    onActivated: function(index) {
+                                        window.focusZone = 1
+                                        window.contentIndex = 0
+                                        const rows = window.filteredProfileOptions
+                                        if (index >= 0 && index < rows.length)
+                                            controller.selectControlProfile(rows[index].id)
+                                    }
+                                }
+                                GButton {
+                                    objectName: "profileNewButton"
+                                    text: "Новый"
+                                    selected: window.focusZone === 1 && window.currentPage === "Управление" && window.contentIndex === 1
+                                    implicitWidth: 88
+                                    implicitHeight: 38
+                                    onClicked: { window.focusZone = 1; window.contentIndex = 1; window.activateControl(1) }
+                                }
+                                GButton {
+                                    objectName: "profileDeleteButton"
+                                    text: "Удалить"
+                                    enabled: controller.controlProfileDeletable
+                                    selected: window.focusZone === 1 && window.currentPage === "Управление" && window.contentIndex === 2
+                                    implicitWidth: 88
+                                    implicitHeight: 38
+                                    onClicked: { window.focusZone = 1; window.contentIndex = 2; window.activateControl(2) }
+                                }
+                                GRadioButton {
+                                    objectName: "deviceTypeKeyboardRadio"
+                                    text: "Клавиатура"
+                                    checked: window.profileFilter === "keyboard"
+                                    selected: window.focusZone === 1 && window.currentPage === "Управление" && window.contentIndex === 3
+                                    onClicked: {
+                                        window.focusZone = 1
+                                        window.contentIndex = 3
+                                        window.profileFilter = "keyboard"
+                                    }
+                                }
+                                GRadioButton {
+                                    objectName: "deviceTypeGamepadRadio"
+                                    text: "Геймпад"
+                                    checked: window.profileFilter === "gamepad"
+                                    selected: window.focusZone === 1 && window.currentPage === "Управление" && window.contentIndex === 4
+                                    onClicked: {
+                                        window.focusZone = 1
+                                        window.contentIndex = 4
+                                        window.profileFilter = "gamepad"
                                     }
                                 }
                             }
                             RowLayout {
-                                GButton { text:"Сбросить раскладку"; selected:window.focusZone===1&&window.contentIndex===6; implicitWidth:190; onClicked:{window.focusZone=1;window.contentIndex=6;controller.resetControlProfile()} }
-                                GButton { text:"Сохранить"; enabled:controller.controlsDirty&&controller.controlConflicts.length===0&&!controller.gameActive; selected:window.focusZone===1&&window.contentIndex===7; implicitWidth:120; onClicked:{window.focusZone=1;window.contentIndex=7;controller.saveControls()} }
-                                Item { Layout.fillWidth:true }
+                                Layout.fillWidth: true; spacing: 5
+                                GButton {
+                                    text: "Сбросить раскладку"
+                                    selected: window.focusZone === 1 && window.currentPage === "Управление" && window.contentIndex === 5
+                                    implicitWidth: 190
+                                    implicitHeight: 38
+                                    onClicked: { window.focusZone = 1; window.contentIndex = 5; controller.resetActionBindings() }
+                                }
+                                GButton {
+                                    text: "Сохранить"
+                                    enabled: (controller.controlsDirty || controller.actionBindingsDirty) && controller.controlConflicts.length === 0 && controller.actionBindingConflicts.length === 0 && !controller.gameActive
+                                    selected: window.focusZone === 1 && window.currentPage === "Управление" && window.contentIndex === 6
+                                    implicitWidth: 120
+                                    implicitHeight: 38
+                                    onClicked: { window.focusZone = 1; window.contentIndex = 6; controller.saveInputSettings() }
+                                }
+                                Item { Layout.fillWidth: true }
                             }
                             Text {
+                                objectName: "controlsErrorText"
                                 visible: controller.controlsError.length > 0 || controller.controlConflicts.length > 0
                                 text: controller.controlsError.length ? controller.controlsError : "Конфликты: " + controller.controlConflicts.join("; ")
                                 color: "#d58a81"; wrapMode: Text.WordWrap; Layout.fillWidth: true
                             }
+                            Text {
+                                objectName: "actionBindingsErrorText"
+                                visible: window.controlTab === "Назначения" && controller.actionBindingsError.length > 0
+                                text: controller.actionBindingsError
+                                color: "#d58a81"; wrapMode: Text.WordWrap; Layout.fillWidth: true
+                            }
+                            Text {
+                                objectName: "actionBindingConflictsText"
+                                visible: window.controlTab === "Назначения" && controller.actionBindingConflicts.length > 0
+                                text: "Конфликты: " + controller.actionBindingConflicts.join("; ")
+                                color: "#d58a81"; wrapMode: Text.WordWrap; Layout.fillWidth: true
+                            }
+                            Text {
+                                objectName: "actionBindingsMessageText"
+                                visible: window.controlTab === "Назначения" && controller.actionBindingsMessage.length > 0
+                                text: controller.actionBindingsMessage
+                                color: "#b9c982"; wrapMode: Text.WordWrap; Layout.fillWidth: true
+                            }
+                            ListView {
+                                id: controlBindingsList
+                                objectName: "controlBindingsList"
+                                visible: window.controlTab === "Назначения"
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+                                spacing: 10
+                                model: controller.actionBindingSections
+                                ScrollBar.vertical: ScrollBar {
+                                    id: bindingsScrollBar
+                                    objectName: "controlBindingsScrollBar"
+                                    policy: ScrollBar.AsNeeded
+                                    width: 8
+                                    background: Rectangle {
+                                        implicitWidth: 8
+                                        radius: 3
+                                        color: "#100a0b"
+                                        border.color: "#392326"
+                                    }
+                                    contentItem: Rectangle {
+                                        implicitWidth: 6
+                                        radius: 3
+                                        color: bindingsScrollBar.pressed ? "#ffe2a0" : "#c9a45c"
+                                    }
+                                }
+                                property real keepContentY: 0
+                                property bool restoringScroll: false
+                                onContentYChanged: {
+                                    if (!restoringScroll && contentY > 0)
+                                        keepContentY = contentY
+                                }
+                                onMovementEnded: {
+                                    if (!restoringScroll)
+                                        keepContentY = contentY
+                                }
+                                onModelChanged: {
+                                    const target = keepContentY
+                                    if (target > 0) {
+                                        restoringScroll = true
+                                        Qt.callLater(function() {
+                                            if (controlBindingsList.contentY === 0 && target > 0 && controlBindingsList.height > 0)
+                                                controlBindingsList.contentY = Math.min(target, Math.max(0, controlBindingsList.contentHeight - controlBindingsList.height))
+                                            controlBindingsList.restoringScroll = false
+                                        })
+                                    }
+                                }
+                                Connections {
+                                    target: window
+                                    function onContentIndexChanged() {
+                                        if (window.currentPage !== "Управление" || window.focusZone !== 1 ||
+                                                window.controlTab !== "Назначения" || window.contentIndex < 9)
+                                            return
+                                        if (window.contentIndex >= window.mouseControlBase &&
+                                                window.contentIndex < window.mouseControlBase + 4) {
+                                            const bottom = Math.max(0, controlBindingsList.contentHeight - controlBindingsList.height)
+                                            controlBindingsList.keepContentY = bottom
+                                            controlBindingsList.positionViewAtEnd()
+                                            controlBindingsList.contentY = bottom
+                                            return
+                                        }
+                                        const actionIndex = window.contentIndex - 9
+                                        let offset = 0
+                                        for (let i = 0; i < controller.actionBindingSections.length; ++i) {
+                                            const actions = controller.actionBindingSections[i].actions
+                                            if (actionIndex < offset + actions.length) {
+                                                const sectionIndex = i
+                                                controlBindingsList.keepContentY = 0
+                                                controlBindingsList.positionViewAtIndex(sectionIndex, ListView.Beginning)
+                                                const tryScroll = function(retries) {
+                                                    if (window.currentPage !== "Управление" || window.focusZone !== 1 ||
+                                                            window.controlTab !== "Назначения" ||
+                                                            window.contentIndex !== 9 + actionIndex)
+                                                        return
+                                                    const item = window.findVisualByName(controlBindingsList.contentItem,
+                                                                                          "binding-" + actionIndex)
+                                                    if (!item && retries > 0) {
+                                                        Qt.callLater(function() { tryScroll(retries - 1) })
+                                                        return
+                                                    }
+                                                    if (!item) return
+                                                    window.scrollItemIntoView(controlBindingsList, item, 12)
+                                                    controlBindingsList.keepContentY = controlBindingsList.contentY
+                                                }
+                                                Qt.callLater(function() { tryScroll(3) })
+                                                break
+                                            }
+                                            offset += actions.length
+                                        }
+                                    }
+                                }
+                                delegate: GPanel {
+                                    required property var modelData
+                                    width: ListView.view.width
+                                    height: 76 + modelData.actions.length * 38
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        anchors.margins: 10
+                                        spacing: 4
+                                        Text {
+                                            text: modelData.label
+                                            color: "#e0c47e"
+                                            font.pixelSize: 16
+                                        }
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+                                            Text { text: "Действие"; color: "#a99e8e"; font.pixelSize: 11; Layout.fillWidth: true }
+                                            Text { text: "Ввод"; color: "#a99e8e"; font.pixelSize: 11; Layout.alignment: Qt.AlignRight }
+                                        }
+                                        Repeater {
+                                            model: modelData.actions
+                                            delegate: RowLayout {
+                                                required property var modelData
+                                                required property int index
+                                                Layout.fillWidth: true
+                                                height: 32
+                                                spacing: 7
+                                                Text {
+                                                    text: modelData.label
+                                                    color: "#d8cfc0"
+                                                    font.pixelSize: 13
+                                                    Layout.fillWidth: true
+                                                    elide: Text.ElideRight
+                                                }
+                                                GButton {
+                                                    objectName: "binding-" + modelData.index
+                                                    text: modelData.tokenLabel
+                                                    implicitWidth: 263
+                                                    implicitHeight: 32
+                                                    selected: window.focusZone === 1 && window.currentPage === "Управление" &&
+                                                              window.controlTab === "Назначения" && window.contentIndex === 9 + modelData.index
+                                                    onClicked: {
+                                                        window.focusZone = 1
+                                                        window.contentIndex = 9 + modelData.index
+                                                        controller.startCapture("action:" + modelData.id, controller.controlCaptureKind)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                footer: GPanel {
+                                    objectName: "mouseSettingsPanel"
+                                    visible: window.controlTab === "Назначения"
+                                    width: controlBindingsList.width
+                                    height: mousePanelContent.implicitHeight + 16
+                                    ColumnLayout {
+                                        id: mousePanelContent
+                                        anchors.fill: parent
+                                        anchors.margins: 8
+                                        spacing: 3
+                                        Text { text: "МЫШЬ · ОБЗОР КАМЕРОЙ"; color: "#e0c47e"; font.pixelSize: 13 }
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+                                            Text {
+                                                text: "Чувствительность · " + Number(controller.mouseSensitivity).toFixed(4)
+                                                color: "#d8cfc0"
+                                                Layout.preferredWidth: 210
+                                            }
+                                            GSlider {
+                                                objectName: "mouseSensitivitySlider"
+                                                Layout.fillWidth: true
+                                                from: 0.0001; to: 1.0; stepSize: 0.0001
+                                                modelValue: controller.mouseSensitivity
+                                                selectedIndex: window.mouseControlBase
+                                                selected: window.focusZone === 1 && window.currentPage === "Управление" &&
+                                                          window.controlTab === "Назначения" && window.contentIndex === window.mouseControlBase
+                                                onCommitRequested: function(value) {
+                                                    window.focusZone = 1
+                                                    window.contentIndex = window.mouseControlBase
+                                                    controller.setMouseSettings(Math.round(value * 10000) / 10000, controller.mouseInvertX, controller.mouseInvertY, controller.mouseCenterRate)
+                                                }
+                                            }
+                                        }
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+                                            Text {
+                                                text: "Центрирование · " + Number(controller.mouseCenterRate).toFixed(2)
+                                                color: "#d8cfc0"
+                                                Layout.preferredWidth: 210
+                                            }
+                                            GSlider {
+                                                objectName: "mouseCenterRateSlider"
+                                                Layout.fillWidth: true
+                                                from: 0; to: 1; stepSize: 0.01
+                                                modelValue: controller.mouseCenterRate
+                                                selectedIndex: window.mouseControlBase + 1
+                                                selected: window.focusZone === 1 && window.currentPage === "Управление" &&
+                                                          window.controlTab === "Назначения" && window.contentIndex === window.mouseControlBase + 1
+                                                onCommitRequested: function(value) {
+                                                    window.focusZone = 1
+                                                    window.contentIndex = window.mouseControlBase + 1
+                                                    controller.setMouseSettings(controller.mouseSensitivity, controller.mouseInvertX, controller.mouseInvertY, Math.round(value * 100) / 100)
+                                                }
+                                            }
+                                        }
+                                        RowLayout {
+                                            spacing: 6
+                                            GButton {
+                                                objectName: "mouseInvertXButton"
+                                                text: "Инверсия X: " + (controller.mouseInvertX ? "вкл" : "выкл")
+                                                implicitHeight: 28
+                                                selected: window.focusZone === 1 && window.currentPage === "Управление" &&
+                                                          window.controlTab === "Назначения" && window.contentIndex === window.mouseControlBase + 2
+                                                onClicked: {
+                                                    window.focusZone = 1
+                                                    window.contentIndex = window.mouseControlBase + 2
+                                                    controller.setMouseSettings(controller.mouseSensitivity, !controller.mouseInvertX, controller.mouseInvertY, controller.mouseCenterRate)
+                                                }
+                                            }
+                                            GButton {
+                                                objectName: "mouseInvertYButton"
+                                                text: "Инверсия Y: " + (controller.mouseInvertY ? "вкл" : "выкл")
+                                                implicitHeight: 28
+                                                selected: window.focusZone === 1 && window.currentPage === "Управление" &&
+                                                          window.controlTab === "Назначения" && window.contentIndex === window.mouseControlBase + 3
+                                                onClicked: {
+                                                    window.focusZone = 1
+                                                    window.contentIndex = window.mouseControlBase + 3
+                                                    controller.setMouseSettings(controller.mouseSensitivity, controller.mouseInvertX, !controller.mouseInvertY, controller.mouseCenterRate)
+                                                }
+                                            }
+                                        }
+                                        Text {
+                                            objectName: "mouseErrorText"
+                                            text: controller.mouseError
+                                            visible: text.length > 0
+                                            color: "#d58a81"
+                                            wrapMode: Text.WordWrap
+                                            Layout.fillWidth: true
+                                        }
+                                    }
+                                }
+                            }
                             Flickable {
-                                id: controlsScroll
-                                objectName: "controlsScroll"
+                                id: controlDiagnosticsScroll
+                                objectName: "controlDiagnosticsScroll"
+                                visible: window.controlTab === "Диагностика"
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 clip: true
                                 contentWidth: width
-                                contentHeight: controlContent.implicitHeight
+                                contentHeight: diagnosticsContent.implicitHeight
                                 boundsBehavior: Flickable.StopAtBounds
-                                function revealControls() {
-                                    contentY = window.contentIndex >= 56 ? Math.max(0, contentHeight - height) : 0
+                                Connections {
+                                    target: window
+                                    function onContentIndexChanged() {
+                                        if (window.currentPage !== "Управление" || window.focusZone !== 1 ||
+                                                window.controlTab !== "Диагностика" ||
+                                                window.contentIndex < 9 || window.contentIndex > 23)
+                                            return
+                                        let targetName = ""
+                                        if (window.contentIndex === 9) targetName = "refreshGamepadButton"
+                                        else if (window.contentIndex === 10) targetName = "resetAxesButton"
+                                        else if (window.contentIndex === 23) targetName = "clearInputLogButton"
+                                        else {
+                                            const rel = window.contentIndex - 11
+                                            const axis = Math.floor(rel / 3)
+                                            const part = rel % 3
+                                            targetName = (part === 0 ? "axis-deadzone-" :
+                                                          part === 1 ? "axis-sensitivity-" : "axis-invert-") + axis
+                                        }
+                                        const tryScroll = function(retries) {
+                                            if (window.currentPage !== "Управление" || window.focusZone !== 1 ||
+                                                    window.controlTab !== "Диагностика" ||
+                                                    window.contentIndex < 9 || window.contentIndex > 23)
+                                                return
+                                            const item = window.findVisualByName(controlDiagnosticsScroll.contentItem,
+                                                                                  targetName)
+                                            if (!item && retries > 0) {
+                                                Qt.callLater(function() { tryScroll(retries - 1) })
+                                                return
+                                            }
+                                            if (!item) return
+                                            window.scrollItemIntoView(controlDiagnosticsScroll, item, 12)
+                                        }
+                                        Qt.callLater(function() { tryScroll(3) })
+                                    }
                                 }
                                 ColumnLayout {
-                                    id: controlContent
-                                    width: controlsScroll.width
-                                    spacing: 12
-                                    RowLayout {
+                                    id: diagnosticsContent
+                                    width: controlDiagnosticsScroll.width
+                                    spacing: 8
+                                    GPanel {
+                                        objectName: "inputDevicePanel"
                                         Layout.fillWidth: true
-                                        spacing: 14
+                                        Layout.preferredHeight: 58
                                         ColumnLayout {
-                                            Layout.fillWidth: true
-                                            Layout.minimumWidth: 0
-                                            spacing: 8
-                                            Text { text: "Назначения клавиатуры и геймпада"; color: "#e0c47e"; font.pixelSize: 16 }
-                                            ListView {
-                                                id: bindingsList
-                                                objectName: "controlBindingsList"
+                                            id: inputDeviceContent
+                                            anchors.fill: parent
+                                            anchors.margins: 8
+                                            spacing: 3
+                                            Text { text: "Устройство ввода"; color: "#e0c47e"; font.pixelSize: 12 }
+                                            RowLayout {
                                                 Layout.fillWidth: true
-                                                Layout.preferredHeight: window.width >= 1100 ? 357 : 330
-                                                clip: true
-                                                model: controller.controlBindings
-                                                interactive: true
-                                                spacing: 3
-                                                onModelChanged: positionViewAtIndex(Math.max(0, Math.min(count - 1, Math.floor((window.contentIndex - 8) / 2))), ListView.Contain)
-                                                Connections {
-                                                    target: window
-                                                    function onContentIndexChanged() {
-                                                        if (window.contentIndex >= 8 && window.contentIndex <= 55)
-                                                            bindingsList.positionViewAtIndex(Math.floor((window.contentIndex - 8) / 2), ListView.Contain)
-                                                        controlsScroll.revealControls()
+                                                spacing: 8
+                                                Rectangle {
+                                                    implicitWidth: 132
+                                                    implicitHeight: 22
+                                                    Layout.preferredWidth: 132
+                                                    Layout.preferredHeight: 22
+                                                    color: "#2a181b"
+                                                    border.color: "#806343"
+                                                    radius: 3
+                                                    Text {
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        anchors.left: parent.left
+                                                        anchors.leftMargin: 7
+                                                        text: controller.gamepadSourceLabel
+                                                        color: "#e8decd"
+                                                        font.pixelSize: 11
                                                     }
                                                 }
-                                                delegate: RowLayout {
-                                                    required property var modelData
-                                                    required property int index
-                                                    width: ListView.view.width
-                                                    height: 42
-                                                    spacing: 7
-                                                    Text { text: modelData.label; color: "#d8cfc0"; font.pixelSize: 14; Layout.fillWidth: true; elide: Text.ElideRight }
-                                                    GButton {
-                                                        objectName: "binding-key-" + index
-                                                        text: modelData.keyLabel; implicitWidth: 122; implicitHeight: 40
-                                                        selected: window.focusZone === 1 && window.contentIndex === 8 + index * 2
-                                                        onClicked: { window.focusZone=1; window.contentIndex=8+index*2; controller.startCapture(modelData.id,"key") }
-                                                    }
-                                                    GButton {
-                                                        objectName: "binding-pad-" + index
-                                                        text: modelData.padLabel; implicitWidth: 122; implicitHeight: 40
-                                                        selected: window.focusZone === 1 && window.contentIndex === 9 + index * 2
-                                                        onClicked: { window.focusZone=1; window.contentIndex=9+index*2; controller.startCapture(modelData.id,"pad") }
-                                                    }
+                                                Text {
+                                                    text: "Статус: " + (controller.gamepadConnected ? "подключено" : "не подключено")
+                                                    color: controller.gamepadConnected ? "#b9c982" : "#a99e8e"
+                                                    font.pixelSize: 11
+                                                }
+                                                Text {
+                                                    text: "Тип: " + (controller.gamepadConnected ? "Gamepad" : "—")
+                                                    color: "#d8cfc0"
+                                                    font.pixelSize: 11
+                                                }
+                                                Item { Layout.fillWidth: true }
+                                                GButton {
+                                                    objectName: "refreshGamepadButton"
+                                                    text: "Обновить"
+                                                    implicitWidth: 104
+                                                    implicitHeight: 22
+                                                    Layout.preferredWidth: 104
+                                                    Layout.preferredHeight: 22
+                                                    selected: window.focusZone === 1 && window.currentPage === "Управление" &&
+                                                              window.controlTab === "Диагностика" && window.contentIndex === 9
+                                                    onClicked: { window.focusZone = 1; window.contentIndex = 9; controller.refreshGamepad() }
                                                 }
                                             }
-                                            Text { visible: window.width < 1100; text: "Настройки осей"; color: "#e0c47e"; font.pixelSize: 16 }
-                                            ListView {
-                                                id: axesList
-                                                objectName: "controlAxesList"
-                                                visible: window.width < 1100
-                                                Layout.fillWidth: true
-                                                Layout.preferredHeight: 4 * 56
-                                                clip: true
-                                                model: controller.controlAxes
-                                                interactive: false
-                                                spacing: 5
-                                                delegate: ColumnLayout {
-                                                    required property var modelData
-                                                    required property int index
-                                                    readonly property bool axisInverted: modelData.invert
-                                                    width: ListView.view.width
-                                                    height: 56
-                                                    spacing: 3
-                                                    Text { text: modelData.label + " · зона " + Number(modelData.deadzone).toFixed(2) + " · чувств. " + Number(modelData.sensitivity).toFixed(1); color: "#d8cfc0"; font.pixelSize: 13 }
-                                                    RowLayout {
-                                                        spacing: 5
+                                        }
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 210
+                                        spacing: 8
+                                        GPanel {
+                                            objectName: "inputTestPanel"
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+                                            Layout.preferredHeight: 210
+                                            ColumnLayout {
+                                                id: inputTestContent
+                                                anchors.fill: parent
+                                                anchors.margins: 8
+                                                spacing: 4
+                                                Text { text: "Проверка ввода"; color: "#e0c47e"; font.pixelSize: 13 }
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    Layout.fillHeight: true
+                                                    spacing: 5
+                                                    ColumnLayout {
+                                                        spacing: 4
+                                                        GridLayout {
+                                                            columns: 4
+                                                            columnSpacing: 4
+                                                            rowSpacing: 4
+                                                            Repeater {
+                                                                model: [
+                                                                    {token:"L2",label:"L2"}, {token:"L1",label:"L1"}, {token:"R1",label:"R1"}, {token:"R2",label:"R2"},
+                                                                    {token:"SELECT",label:"SELECT"}, {token:"START",label:"START"}, {token:"L3",label:"L3"}, {token:"R3",label:"R3"},
+                                                                    {token:"NORTH",label:"△"}, {token:"WEST",label:"□"}, {token:"SOUTH",label:"×"}, {token:"EAST",label:"○"},
+                                                                    {token:"DPAD_UP",label:"↑"}, {token:"DPAD_LEFT",label:"←"}, {token:"DPAD_DOWN",label:"↓"}, {token:"DPAD_RIGHT",label:"→"}
+                                                                ]
+                                                                delegate: Rectangle {
+                                                                    required property var modelData
+                                                                    objectName: "inputTest-" + modelData.token
+                                                                    readonly property bool active: controller.gamepadPressedTokens.indexOf(modelData.token) >= 0
+                                                                    width: 52; height: 30
+                                                                    Layout.preferredWidth: 52
+                                                                    Layout.preferredHeight: 30
+                                                                    radius: 3
+                                                                    color: active ? "#6a1f2b" : "#2a181b"
+                                                                    border.color: active ? "#c9a45c" : "#806343"
+                                                                    Text {
+                                                                        anchors.centerIn: parent
+                                                                        text: parent.modelData.label
+                                                                        color: "#e8d6ae"
+                                                                        font.pixelSize: 9
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                         Repeater {
-                                                            model: ["− DZ", "+ DZ", "− Чувств.", "+ Чувств.", modelData.invert ? "Инверсия ✓" : "Инверсия"]
-                                                            delegate: GButton {
-                                                                required property int index
-                                                                required property string modelData
-                                                                readonly property int axisIndex: parent.parent.index
-                                                                text: modelData
-                                                                implicitWidth: index === 4 ? 100 : index > 1 ? 83 : 68
-                                                                implicitHeight: 38
-                                                                selected: window.focusZone === 1 && window.contentIndex === 56 + axisIndex * 5 + index
-                                                                onClicked: {
-                                                                    const axis = axisIndex
-                                                                    window.focusZone = 1
-                                                                    window.contentIndex = 56 + axis * 5 + index
-                                                                    if (index === 0) controller.adjustAxisDeadzone(axis, false)
-                                                                    else if (index === 1) controller.adjustAxisDeadzone(axis, true)
-                                                                    else if (index === 2) controller.adjustAxisSensitivity(axis, false)
-                                                                    else if (index === 3) controller.adjustAxisSensitivity(axis, true)
-                                                                    else controller.setAxisInvert(axis, !parent.parent.axisInverted)
+                                                            model: [
+                                                                {label:"L2", value: controller.gamepadLeftTrigger},
+                                                                {label:"R2", value: controller.gamepadRightTrigger}
+                                                            ]
+                                                            delegate: RowLayout {
+                                                                required property var modelData
+                                                                spacing: 3
+                                                                Text { text: modelData.label; color: "#d8cfc0"; font.pixelSize: 9; Layout.preferredWidth: 16 }
+                                                                Text { text: Number(modelData.value).toFixed(2); color: "#a99e8e"; font.pixelSize: 9; Layout.preferredWidth: 25 }
+                                                                Rectangle {
+                                                                    Layout.preferredWidth: 173
+                                                                    Layout.preferredHeight: 6
+                                                                    radius: 3
+                                                                    color: "#100a0b"
+                                                                    border.color: "#806343"
+                                                                    Rectangle {
+                                                                        width: parent.width * Math.max(0, Math.min(1, modelData.value))
+                                                                        height: parent.height
+                                                                        radius: parent.radius
+                                                                        color: "#c9a45c"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    RowLayout {
+                                                        spacing: 3
+                                                        Repeater {
+                                                            model: [
+                                                                {label:"Левый стик", x: controller.gamepadLeftX, y: controller.gamepadLeftY},
+                                                                {label:"Правый стик", x: controller.gamepadRightX, y: controller.gamepadRightY}
+                                                            ]
+                                                            delegate: ColumnLayout {
+                                                                required property var modelData
+                                                                spacing: 1
+                                                                Text {
+                                                                    text: modelData.label
+                                                                    color: "#a99e8e"
+                                                                    font.pixelSize: 9
+                                                                    Layout.alignment: Qt.AlignHCenter
+                                                                }
+                                                                Rectangle {
+                                                                    width: 52; height: 52
+                                                                    Layout.preferredWidth: 52
+                                                                    Layout.preferredHeight: 52
+                                                                    radius: 26
+                                                                    color: "#100a0b"
+                                                                    border.color: "#806343"
+                                                                    Layout.alignment: Qt.AlignHCenter
+                                                                    Rectangle {
+                                                                        width: 8; height: 8; radius: 4
+                                                                        color: "#e0c47e"
+                                                                        x: Math.max(1, Math.min(parent.width - width - 1,
+                                                                              (parent.width - width) / 2 + Math.max(-1, Math.min(1, modelData.x)) * (parent.width - width) / 2))
+                                                                        y: Math.max(1, Math.min(parent.height - height - 1,
+                                                                              (parent.height - height) / 2 + Math.max(-1, Math.min(1, modelData.y)) * (parent.height - height) / 2))
+                                                                    }
+                                                                }
+                                                                Text {
+                                                                    text: "X: " + Number(modelData.x).toFixed(2) + "\nY: " + Number(modelData.y).toFixed(2)
+                                                                    color: "#d8cfc0"
+                                                                    font.pixelSize: 9
+                                                                    horizontalAlignment: Text.AlignHCenter
+                                                                    Layout.alignment: Qt.AlignHCenter
                                                                 }
                                                             }
                                                         }
@@ -773,171 +1412,208 @@ ApplicationWindow {
                                             }
                                         }
                                         GPanel {
-                                            visible: window.width >= 1100
-                                            Layout.preferredWidth: 300
-                                            Layout.minimumWidth: 300
-                                            Layout.preferredHeight: 490
-                                            Layout.alignment: Qt.AlignTop
+                                            objectName: "axisCalibrationPanel"
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+                                            Layout.preferredHeight: 210
                                             ColumnLayout {
-                                                anchors.fill: parent; anchors.margins: 8; spacing: 4
-                                                Text { text:"ГЕЙМПАД"; color:"#e0c47e"; font.pixelSize:15; Layout.alignment:Qt.AlignHCenter }
-                                                GridLayout {
-                                                    columns: 4; Layout.alignment: Qt.AlignHCenter
-                                                    Repeater {
-                                                        model:[{token:"L2",label:"L2"},{token:"L1",label:"L1"},{token:"R1",label:"R1"},{token:"R2",label:"R2"},
-                                                               {token:"SELECT",label:"SELECT"},{token:"START",label:"START"},{token:"L3",label:"L3"},{token:"R3",label:"R3"},
-                                                               {token:"NORTH",label:"△"},{token:"WEST",label:"□"},{token:"SOUTH",label:"×"},{token:"EAST",label:"○"},
-                                                               {token:"DPAD_UP",label:"↑"},{token:"DPAD_LEFT",label:"←"},{token:"DPAD_DOWN",label:"↓"},{token:"DPAD_RIGHT",label:"→"}]
-                                                        delegate: Rectangle {
-                                                            required property var modelData
-                                                            width: 48; height: 20; radius: 4
-                                                            color: controller.gamepadPressedTokens.indexOf(modelData.token)>=0 ? "#9b6b32" : "#261719"
-                                                            border.color:"#806343"
-                                                            Text { anchors.centerIn:parent; text:parent.modelData.label; color:"#e8d6ae"; font.pixelSize:10 }
-                                                        }
-                                                    }
-                                                }
+                                                id: axisCalibrationContent
+                                                anchors.fill: parent
+                                                anchors.margins: 8
+                                                spacing: 3
+                                                Text { text: "Калибровка осей"; color: "#e0c47e"; font.pixelSize: 13 }
                                                 RowLayout {
                                                     Layout.fillWidth: true
-                                                    Repeater {
-                                                        model:[{label:"Левый стик",x:controller.gamepadLeftX,y:controller.gamepadLeftY},{label:"Правый стик",x:controller.gamepadRightX,y:controller.gamepadRightY}]
-                                                        delegate: ColumnLayout {
-                                                            required property var modelData
-                                                            Layout.fillWidth: true
-                                                            Text { text:modelData.label; color:"#a99e8e"; Layout.alignment:Qt.AlignHCenter }
-                                                            Rectangle {
-                                                                width:54; height:54; radius:27; color:"#100a0b"; border.color:"#806343"; Layout.alignment:Qt.AlignHCenter
-                                                                Rectangle { width:9; height:9; radius:5; color:"#e0c47e"; x:Math.max(1,Math.min(parent.width-width-1,(parent.width-width)/2+modelData.x*(parent.width-width)/2)); y:Math.max(1,Math.min(parent.height-height-1,(parent.height-height)/2+modelData.y*(parent.height-height)/2)) }
-                                                            }
-                                                        }
-                                                    }
+                                                    spacing: 3
+                                                    Text { text: "Ось"; color: "#a99e8e"; font.pixelSize: 10; Layout.preferredWidth: 70 }
+                                                    Text { text: "Мёртвая зона"; color: "#a99e8e"; font.pixelSize: 10; Layout.preferredWidth: 90 }
+                                                    Text { text: "Чувств."; color: "#a99e8e"; font.pixelSize: 10; Layout.preferredWidth: 90 }
+                                                    Text { text: "Инверсия"; color: "#a99e8e"; font.pixelSize: 10; Layout.preferredWidth: 56 }
                                                 }
-                                                Text { text: "НАСТРОЙКИ ОСЕЙ"; color: "#e0c47e"; font.pixelSize: 14; Layout.alignment: Qt.AlignHCenter }
-                                                ListView {
-                                                    Layout.fillWidth: true
-                                                    Layout.fillHeight: true
-                                                    clip: true
+                                                Repeater {
                                                     model: controller.controlAxes
-                                                    interactive: false
-                                                    spacing: 5
-                                                    delegate: ColumnLayout {
+                                                    delegate: RowLayout {
                                                         required property var modelData
                                                         required property int index
-                                                        readonly property bool axisInverted: modelData.invert
-                                                        width: ListView.view.width
-                                                        height: 46
-                                                        spacing: 1
-                                                        Text { text: modelData.label + " · " + Number(modelData.deadzone).toFixed(2) + " / " + Number(modelData.sensitivity).toFixed(1); color: "#d8cfc0"; font.pixelSize: 11 }
-                                                        GridLayout {
-                                                            columns: 5
-                                                            rowSpacing: 1; columnSpacing: 2
-                                                            Repeater {
-                                                                model: ["−DZ", "+DZ", "−Ч", "+Ч", modelData.invert ? "Инв. ✓" : "Инв."]
-                                                                delegate: GButton {
-                                                                    required property int index
-                                                                    required property string modelData
-                                                                    readonly property int axisIndex: parent.parent.index
-                                                                    objectName: "axis-option-" + axisIndex + "-" + index
-                                                                    text: modelData
-                                                                    implicitWidth: index === 4 ? 54 : 44
-                                                                    implicitHeight: 26
-                                                                    selected: window.focusZone === 1 && window.contentIndex === 56 + axisIndex * 5 + index
-                                                                    onClicked: {
-                                                                        const axis = axisIndex
-                                                                        window.focusZone = 1
-                                                                        window.contentIndex = 56 + axis * 5 + index
-                                                                        if (index === 0) controller.adjustAxisDeadzone(axis, false)
-                                                                        else if (index === 1) controller.adjustAxisDeadzone(axis, true)
-                                                                        else if (index === 2) controller.adjustAxisSensitivity(axis, false)
-                                                                        else if (index === 3) controller.adjustAxisSensitivity(axis, true)
-                                                                        else controller.setAxisInvert(axis, !parent.parent.axisInverted)
-                                                                    }
+                                                        spacing: 3
+                                                        readonly property string axisLabel: ["Левый X", "Левый Y", "Правый X", "Правый Y"][index] || modelData.label
+                                                        Text {
+                                                            text: axisLabel
+                                                            color: "#d8cfc0"
+                                                            font.pixelSize: 10
+                                                            Layout.preferredWidth: 70
+                                                            elide: Text.ElideRight
+                                                        }
+                                                        Rectangle {
+                                                            objectName: "axis-deadzone-" + index
+                                                            readonly property bool isSelected: window.focusZone === 1 && window.currentPage === "Управление" &&
+                                                                                               window.controlTab === "Диагностика" && window.contentIndex === 11 + index * 3
+                                                            Layout.preferredWidth: 90
+                                                            Layout.preferredHeight: 28
+                                                            color: "#2a181b"
+                                                            border.color: isSelected ? "#ffe2a0" : "#806343"
+                                                            border.width: isSelected ? 2 : 1
+                                                            radius: 3
+                                                            Text {
+                                                                anchors.centerIn: parent
+                                                                text: "− " + Number(modelData.deadzone).toFixed(2) + " +"
+                                                                color: "#e8decd"
+                                                                font.pixelSize: 10
+                                                            }
+                                                            MouseArea {
+                                                                anchors.left: parent.left
+                                                                width: parent.width / 2
+                                                                height: parent.height
+                                                                onClicked: {
+                                                                    window.focusZone = 1
+                                                                    window.contentIndex = 11 + index * 3
+                                                                    controller.adjustAxisDeadzone(index, false)
+                                                                }
+                                                            }
+                                                            MouseArea {
+                                                                anchors.right: parent.right
+                                                                width: parent.width / 2
+                                                                height: parent.height
+                                                                onClicked: {
+                                                                    window.focusZone = 1
+                                                                    window.contentIndex = 11 + index * 3
+                                                                    controller.adjustAxisDeadzone(index, true)
                                                                 }
                                                             }
                                                         }
+                                                        Rectangle {
+                                                            objectName: "axis-sensitivity-" + index
+                                                            readonly property bool isSelected: window.focusZone === 1 && window.currentPage === "Управление" &&
+                                                                                               window.controlTab === "Диагностика" && window.contentIndex === 12 + index * 3
+                                                            Layout.preferredWidth: 90
+                                                            Layout.preferredHeight: 28
+                                                            color: "#2a181b"
+                                                            border.color: isSelected ? "#ffe2a0" : "#806343"
+                                                            border.width: isSelected ? 2 : 1
+                                                            radius: 3
+                                                            Text {
+                                                                anchors.centerIn: parent
+                                                                text: "− " + Number(modelData.sensitivity).toFixed(1) + " +"
+                                                                color: "#e8decd"
+                                                                font.pixelSize: 10
+                                                            }
+                                                            MouseArea {
+                                                                anchors.left: parent.left
+                                                                width: parent.width / 2
+                                                                height: parent.height
+                                                                onClicked: {
+                                                                    window.focusZone = 1
+                                                                    window.contentIndex = 12 + index * 3
+                                                                    controller.adjustAxisSensitivity(index, false)
+                                                                }
+                                                            }
+                                                            MouseArea {
+                                                                anchors.right: parent.right
+                                                                width: parent.width / 2
+                                                                height: parent.height
+                                                                onClicked: {
+                                                                    window.focusZone = 1
+                                                                    window.contentIndex = 12 + index * 3
+                                                                    controller.adjustAxisSensitivity(index, true)
+                                                                }
+                                                            }
+                                                        }
+                                                        GButton {
+                                                            objectName: "axis-invert-" + index
+                                                            text: modelData.invert ? "Да" : "Нет"
+                                                            implicitWidth: 56
+                                                            implicitHeight: 28
+                                                            Layout.preferredWidth: 56
+                                                            Layout.preferredHeight: 28
+                                                            selected: window.focusZone === 1 && window.currentPage === "Управление" &&
+                                                                      window.controlTab === "Диагностика" && window.contentIndex === 13 + index * 3
+                                                            onClicked: {
+                                                                window.focusZone = 1
+                                                                window.contentIndex = 13 + index * 3
+                                                                controller.setAxisInvert(index, !modelData.invert)
+                                                            }
+                                                        }
                                                     }
+                                                }
+                                                GButton {
+                                                    objectName: "resetAxesButton"
+                                                    text: "Сбросить настройки осей"
+                                                    implicitWidth: 190
+                                                    implicitHeight: 30
+                                                    Layout.preferredWidth: 190
+                                                    Layout.preferredHeight: 30
+                                                    selected: window.focusZone === 1 && window.currentPage === "Управление" &&
+                                                              window.controlTab === "Диагностика" && window.contentIndex === 10
+                                                    onClicked: { window.focusZone = 1; window.contentIndex = 10; controller.resetControlAxes() }
                                                 }
                                             }
                                         }
                                     }
                                     GPanel {
-                                        visible: window.width < 1100
+                                        objectName: "inputEventLogPanel"
                                         Layout.fillWidth: true
-                                        Layout.preferredHeight: 180
+                                        Layout.preferredHeight: 118
                                         ColumnLayout {
-                                            anchors.fill: parent; anchors.margins: 10; spacing: 6
-                                            Text { text: "ГЕЙМПАД"; color: "#e0c47e"; Layout.alignment: Qt.AlignHCenter }
-                                            Flow {
-                                                Layout.fillWidth: true
-                                                spacing: 4
-                                                Repeater {
-                                                    model: ["L2","L1","R1","R2","SELECT","START","L3","R3","NORTH","WEST","SOUTH","EAST","DPAD_UP","DPAD_LEFT","DPAD_DOWN","DPAD_RIGHT"]
-                                                    delegate: Rectangle {
-                                                        required property string modelData
-                                                        width: 52; height: 26; radius: 4
-                                                        color: controller.gamepadPressedTokens.indexOf(modelData) >= 0 ? "#9b6b32" : "#261719"
-                                                        border.color: "#806343"
-                                                        Text { anchors.centerIn: parent; text: parent.modelData; color: "#e8d6ae"; font.pixelSize: 9 }
-                                                    }
-                                                }
-                                            }
-                                            Text { text: "Левый стик  " + controller.gamepadLeftX.toFixed(2) + ", " + controller.gamepadLeftY.toFixed(2) + "     Правый стик  " + controller.gamepadRightX.toFixed(2) + ", " + controller.gamepadRightY.toFixed(2); color: "#a99e8e"; Layout.alignment: Qt.AlignHCenter }
-                                        }
-                                    }
-                                    GPanel {
-                                        objectName: "mouseSettingsPanel"
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: 236
-                                        ColumnLayout {
-                                            anchors.fill: parent; anchors.margins: 10; spacing: 5
-                                            Text { text: "МЫШЬ · ОБЗОР КАМЕРОЙ"; color: "#e0c47e"; font.pixelSize: 15 }
+                                            id: inputEventLogContent
+                                            anchors.fill: parent
+                                            anchors.margins: 8
+                                            spacing: 3
                                             RowLayout {
                                                 Layout.fillWidth: true
-                                                Text { text: "Чувствительность · " + Number(controller.mouseSensitivity).toFixed(4); color: "#d8cfc0"; Layout.preferredWidth: 210 }
-                                                GSlider {
-                                                    objectName: "mouseSensitivitySlider"
-                                                    Layout.fillWidth: true
-                                                    from: 0.0001; to: 1.0; stepSize: 0.0001
-                                                    modelValue: controller.mouseSensitivity
-                                                    selectedIndex: 76
-                                                    selected: window.focusZone === 1 && window.contentIndex === 76
-                                                    onCommitRequested: function(value) {
-                                                        window.focusZone = 1; window.contentIndex = 76
-                                                        controller.setMouseSettings(Math.round(value * 10000) / 10000, controller.mouseInvertX, controller.mouseInvertY, controller.mouseCenterRate)
-                                                    }
-                                                }
-                                            }
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                Text { text: "Центрирование · " + Number(controller.mouseCenterRate).toFixed(2); color: "#d8cfc0"; Layout.preferredWidth: 210 }
-                                                GSlider {
-                                                    objectName: "mouseCenterRateSlider"
-                                                    Layout.fillWidth: true
-                                                    from: 0; to: 1; stepSize: 0.01
-                                                    modelValue: controller.mouseCenterRate
-                                                    selectedIndex: 77
-                                                    selected: window.focusZone === 1 && window.contentIndex === 77
-                                                    onCommitRequested: function(value) {
-                                                        window.focusZone = 1; window.contentIndex = 77
-                                                        controller.setMouseSettings(controller.mouseSensitivity, controller.mouseInvertX, controller.mouseInvertY, Math.round(value * 100) / 100)
-                                                    }
-                                                }
-                                            }
-                                            RowLayout {
+                                                spacing: 6
+                                                Text { text: "Журнал событий ввода"; color: "#e0c47e"; font.pixelSize: 13; Layout.fillWidth: true }
                                                 GButton {
-                                                    objectName: "mouseInvertXButton"
-                                                    text: "Инверсия X: " + (controller.mouseInvertX ? "вкл" : "выкл")
-                                                    selected: window.focusZone === 1 && window.contentIndex === 78
-                                                    onClicked: { window.focusZone = 1; window.contentIndex = 78; controller.setMouseSettings(controller.mouseSensitivity, !controller.mouseInvertX, controller.mouseInvertY, controller.mouseCenterRate) }
-                                                }
-                                                GButton {
-                                                    objectName: "mouseInvertYButton"
-                                                    text: "Инверсия Y: " + (controller.mouseInvertY ? "вкл" : "выкл")
-                                                    selected: window.focusZone === 1 && window.contentIndex === 79
-                                                    onClicked: { window.focusZone = 1; window.contentIndex = 79; controller.setMouseSettings(controller.mouseSensitivity, controller.mouseInvertX, !controller.mouseInvertY, controller.mouseCenterRate) }
+                                                    objectName: "clearInputLogButton"
+                                                    text: "Очистить"
+                                                    implicitWidth: 100
+                                                    implicitHeight: 24
+                                                    Layout.preferredWidth: 100
+                                                    Layout.preferredHeight: 24
+                                                    selected: window.focusZone === 1 && window.currentPage === "Управление" &&
+                                                              window.controlTab === "Диагностика" && window.contentIndex === 23
+                                                    onClicked: { window.focusZone = 1; window.contentIndex = 23; controller.clearGamepadEventLog() }
                                                 }
                                             }
-                                            Text { objectName: "mouseErrorText"; text: controller.mouseError; visible: text.length > 0; color: "#d58a81"; wrapMode: Text.WordWrap }
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 6
+                                                Text { text: "Время"; color: "#a99e8e"; font.pixelSize: 11; Layout.preferredWidth: 90 }
+                                                Text { text: "Устройство"; color: "#a99e8e"; font.pixelSize: 11; Layout.preferredWidth: 130 }
+                                                Text { text: "Событие"; color: "#a99e8e"; font.pixelSize: 11; Layout.fillWidth: true }
+                                                Text { text: "Значение"; color: "#a99e8e"; font.pixelSize: 11; Layout.preferredWidth: 100 }
+                                            }
+                                            ListView {
+                                                id: inputEventLogList
+                                                objectName: "inputEventLogList"
+                                                visible: controller.gamepadEventLog.length > 0
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: 54
+                                                clip: true
+                                                model: controller.gamepadEventLog
+                                                spacing: 3
+                                                onCountChanged: positionViewAtEnd()
+                                                delegate: RowLayout {
+                                                    required property var modelData
+                                                    required property int index
+                                                    width: ListView.view.width
+                                                    height: 20
+                                                    spacing: 6
+                                                    Text { text: modelData.time; color: "#d8cfc0"; font.pixelSize: 12; Layout.preferredWidth: 90; elide: Text.ElideRight }
+                                                    Text { text: modelData.device; color: "#d8cfc0"; font.pixelSize: 12; Layout.preferredWidth: 130; elide: Text.ElideRight }
+                                                    Text { text: modelData.event; color: "#d8cfc0"; font.pixelSize: 12; Layout.fillWidth: true; elide: Text.ElideRight }
+                                                    Text { text: modelData.value; color: "#d8cfc0"; font.pixelSize: 12; Layout.preferredWidth: 100; elide: Text.ElideRight }
+                                                }
+                                            }
+                                            Text {
+                                                text: "Событий пока нет"
+                                                visible: controller.gamepadEventLog.length === 0
+                                                color: "#a99e8e"
+                                                font.pixelSize: 12
+                                                horizontalAlignment: Text.AlignHCenter
+                                                verticalAlignment: Text.AlignVCenter
+                                                Layout.fillWidth: true
+                                                Layout.fillHeight: true
+                                            }
                                         }
                                     }
                                 }
@@ -1257,6 +1933,64 @@ ApplicationWindow {
                         selected: false
                         onClicked: controller.cancelImportChoice()
                     }
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        objectName: "newProfileDialogOverlay"
+        anchors.fill: parent
+        visible: window.newProfileDialogOpen
+        z: 35
+        color: "#e00b0708"
+        MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            onPressed: function(mouse) { mouse.accepted = true }
+            onWheel: function(wheel) { wheel.accepted = true }
+        }
+        GPanel {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 40, 560)
+            height: Math.min(parent.height - 60, 360)
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 24
+                spacing: 12
+                Text {
+                    text: "Из какого профиля по умолчанию создать?"
+                    color: "#e0c47e"
+                    font.family: window.serif
+                    font.pixelSize: 22
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+                Text {
+                    text: "Новый профиль получит выбранное устройство, назначения и настройки осей."
+                    color: "#d8cfc0"
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+                Repeater {
+                    model: controller.defaultControlProfileOptions
+                    delegate: GButton {
+                        required property var modelData
+                        required property int index
+                        objectName: "newProfileChoice-" + index
+                        Layout.fillWidth: true
+                        text: modelData.label
+                        selected: window.newProfileChoiceIndex === index
+                        onClicked: window.chooseNewProfile(index)
+                    }
+                }
+                Item { Layout.fillHeight: true }
+                GButton {
+                    objectName: "newProfileCancelButton"
+                    text: "Отмена"
+                    selected: false
+                    Layout.alignment: Qt.AlignRight
+                    onClicked: window.closeNewProfileDialog()
                 }
             }
         }

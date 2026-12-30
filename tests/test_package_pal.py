@@ -56,6 +56,59 @@ class PackageTests(unittest.TestCase):
             target = out / ("Drakengard.exe" if runner.suffix.lower() == ".exe" else "Drakengard")
             self.assertTrue(target.is_file())
 
+    def test_packaging_ships_default_bindings_and_preserves_user_bindings(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "config").mkdir()
+            (root / "config/Drakengard.ini").write_text(
+                "[Config]\nversion=1\n[Firmware]\nboot_elf=data/boot.elf\niso=old.iso\n")
+            templates = {
+                "Bindings.default_keyboard.ini": "[Bindings]\nversion=2\nprofile=default_keyboard\n",
+                "Bindings.default_gamepad.ini": "[Bindings]\nversion=2\nprofile=default_gamepad\n",
+            }
+            for name, template in templates.items():
+                (root / "config" / name).write_text(template)
+            iso = root / "disc.iso"
+            iso.write_bytes(b"iso")
+            runner = build_paths.runner_executable(root)
+            runner.parent.mkdir(parents=True)
+            runner.write_bytes(b"exe")
+            out = root / "out"
+
+            def fingerprint(path):
+                return {"sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+            with patch.object(package_pal, "ROOT", root), \
+                    patch.object(package_pal, "fingerprint", side_effect=fingerprint), \
+                    patch.object(package_pal, "expected", return_value=fingerprint(iso)["sha256"]), \
+                    patch.object(sys, "argv", ["package_pal.py", str(iso), "--out", str(out)]):
+                package_pal.main()
+            destinations = {name: out / "config" / name for name in templates}
+            for name, destination in destinations.items():
+                self.assertEqual(destination.read_text(encoding="utf-8"), templates[name])
+                destination.write_text("user bindings\n", encoding="utf-8")
+            with patch.object(package_pal, "ROOT", root), \
+                    patch.object(package_pal, "fingerprint", side_effect=fingerprint), \
+                    patch.object(package_pal, "expected", return_value=fingerprint(iso)["sha256"]), \
+                    patch.object(sys, "argv", ["package_pal.py", str(iso), "--out", str(out)]):
+                package_pal.main()
+            for destination in destinations.values():
+                self.assertEqual(destination.read_text(encoding="utf-8"), "user bindings\n")
+            if os.name != "nt":
+                victim = root / "victim.ini"
+                victim.write_text("victim\n", encoding="utf-8")
+                destination = destinations["Bindings.default_keyboard.ini"]
+                destination.unlink()
+                destination.symlink_to(victim)
+                with patch.object(package_pal, "ROOT", root), \
+                        patch.object(package_pal, "fingerprint", side_effect=fingerprint), \
+                        patch.object(package_pal, "expected", return_value=fingerprint(iso)["sha256"]), \
+                        patch.object(sys, "argv", ["package_pal.py", str(iso), "--out", str(out)]), \
+                        self.assertRaises(SystemExit):
+                    package_pal.main()
+                self.assertEqual(victim.read_text(encoding="utf-8"), "victim\n")
+                self.assertTrue(destination.is_symlink())
+
     def test_rejects_bad_iso_before_output_creation(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

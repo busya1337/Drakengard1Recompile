@@ -206,6 +206,13 @@ bool writeAtomic(const std::filesystem::path& path, std::string_view bytes, std:
     return true;
 }
 FileLock::FileLock(const std::filesystem::path& path, std::string* error) {
+    std::error_code ec;
+    const auto status=std::filesystem::symlink_status(path,ec);
+    if (!ec && std::filesystem::is_symlink(status)) { fail(error,"config lock must not be a symlink"); return; }
+    if (!ec && std::filesystem::exists(status) && !std::filesystem::is_regular_file(status)) {
+        fail(error,"config lock path is not a regular file"); return;
+    }
+    if (ec && ec != std::errc::no_such_file_or_directory) { fail(error,"cannot inspect config lock"); return; }
 #ifdef _WIN32
     HANDLE h=CreateFileW(path.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
     if (h==INVALID_HANDLE_VALUE) { fail(error,"cannot open config lock"); return; }
@@ -213,7 +220,7 @@ FileLock::FileLock(const std::filesystem::path& path, std::string* error) {
     if (!LockFileEx(h,LOCKFILE_EXCLUSIVE_LOCK,0,1,0,&ov)) { CloseHandle(h); fail(error,"cannot lock config"); return; }
     handle=reinterpret_cast<long long>(h);
 #else
-    int fd=::open(path.c_str(),O_CREAT|O_RDWR,0600);
+    int fd=::open(path.c_str(),O_CREAT|O_RDWR|O_NOFOLLOW,0600);
     if (fd<0 || flock(fd,LOCK_EX)<0) { if(fd>=0)::close(fd); fail(error,"cannot lock config"); return; }
     handle=fd;
 #endif

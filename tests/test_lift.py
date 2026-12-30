@@ -69,8 +69,13 @@ class LiftTests(unittest.TestCase):
             exe = root / "build/ps2_recomp"
             exe.parent.mkdir(parents=True)
             exe.write_bytes(b"tool")
+            root_alias = Path(directory) / "kit-alias"
+            try:
+                root_alias.symlink_to(root, target_is_directory=True)
+            except OSError:
+                root_alias = root
             digest = "a" * 64
-            with patch.object(lift, "ROOT", root), \
+            with patch.object(lift, "ROOT", root_alias), \
                     patch.object(lift, "expected", return_value=digest), \
                     patch.object(lift, "inspect_elf", return_value={
                         "sha256": digest,
@@ -100,7 +105,7 @@ class LiftTests(unittest.TestCase):
             command = run.call_args.args[0]
             self.assertEqual(command[-1], "work/lift-011/config.toml")
             self.assertFalse(Path(command[-1]).is_absolute())
-            self.assertEqual(Path(run.call_args.kwargs["cwd"]), root)
+            self.assertEqual(Path(run.call_args.kwargs["cwd"]).resolve(), root.resolve())
 
     def test_map_rejects_bounding_interval_with_hole(self):
         with tempfile.TemporaryDirectory() as directory:

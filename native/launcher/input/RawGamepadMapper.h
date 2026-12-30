@@ -18,6 +18,7 @@ public:
         QStringList pressedTokens;
         QStringList newPresses;
         std::array<float, 4> axes{};
+        std::array<float, 2> triggers{};
     };
     static bool isXboxEvdevDriver(const QString& canonicalDriverPath);
     static bool mapLinuxFaceButton(unsigned evdevCode, bool xboxLayout, Button& button);

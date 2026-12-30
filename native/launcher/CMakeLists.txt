@@ -81,9 +81,11 @@ target_link_libraries(DrakengardLauncher PRIVATE launcher_core drakengard_launch
   drakengard_controls drakengard_saves Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
 set_source_files_properties(qml/Main.qml PROPERTIES QT_RESOURCE_ALIAS Main.qml)
 set_source_files_properties(qml/GSlider.qml PROPERTIES QT_RESOURCE_ALIAS GSlider.qml)
+set_source_files_properties(qml/GComboBox.qml PROPERTIES QT_RESOURCE_ALIAS GComboBox.qml)
+set_source_files_properties(qml/GRadioButton.qml PROPERTIES QT_RESOURCE_ALIAS GRadioButton.qml)
 qt_add_qml_module(DrakengardLauncher URI DrakengardLauncher VERSION 0.1 RESOURCE_PREFIX "/qt/qml"
-  QML_FILES qml/Main.qml qml/GButton.qml qml/GPanel.qml qml/GSlider.qml
-           qml/FileStatusRow.qml qml/FilePathRow.qml qml/SavesPage.qml)
+  QML_FILES qml/Main.qml qml/GButton.qml qml/GPanel.qml qml/GSlider.qml qml/GComboBox.qml
+           qml/GRadioButton.qml qml/FileStatusRow.qml qml/FilePathRow.qml qml/SavesPage.qml)
 set_target_properties(DrakengardLauncher PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin")
 if(WIN32)

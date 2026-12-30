@@ -24,6 +24,7 @@ bool directInputQueryRaw(uint8_t* rdram, R5900Context* ctx);
 bool directInputReadByte(uint8_t* rdram, R5900Context* ctx);
 void directInputAccumulateMouse(float dx, float dy);
 void directInputResetMouseAccumulation();
+void directInputResetMouseLook();
 bool directInputCameraControlActive();
 void directInputMouseTick(uint8_t* rdram, R5900Context* ctx);
 void directInputApplyMouseLook(uint8_t* rdram, R5900Context* ctx);

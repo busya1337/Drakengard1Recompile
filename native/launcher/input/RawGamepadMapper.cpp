@@ -33,6 +33,7 @@ RawGamepadMapper::Result RawGamepadMapper::update(const State& state)
     Result result;
     result.axes = state.axes;
     for (float& axis : result.axes) axis = std::clamp(axis, -1.0f, 1.0f);
+    for (int i = 0; i < 2; ++i) result.triggers[i] = std::clamp(state.triggers[i], 0.0f, 1.0f);
     for (int i = 0; i < ButtonCount; ++i) {
         const bool pressed = i == L2 ? state.buttons[i] || state.triggers[0] > 0.5f :
                              i == R2 ? state.buttons[i] || state.triggers[1] > 0.5f : state.buttons[i];

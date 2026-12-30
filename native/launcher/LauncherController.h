@@ -3,11 +3,13 @@
 #include "Launcher.h"
 #include "Verification.h"
 #include "ControlSettings.h"
+#include "ActionBindings.h"
 #include "input/GamepadInput.h"
 #include "saves/SaveManager.h"
 #include <QObject>
 #include <QFutureWatcher>
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QStringList>
 #include <QUrl>
 #include <QVariantList>
@@ -37,24 +39,45 @@ class LauncherController : public QObject {
     Q_PROPERTY(QString launchError READ launchError NOTIFY statusChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusChanged)
     Q_PROPERTY(QString gamepadStatus READ gamepadStatus NOTIFY gamepadStatusChanged)
+    Q_PROPERTY(QString gamepadSourceLabel READ gamepadSourceLabel NOTIFY gamepadStatusChanged)
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
     Q_PROPERTY(bool browserOpen READ browserOpen NOTIFY browserChanged)
     Q_PROPERTY(QStringList controlProfiles READ controlProfiles NOTIFY controlsChanged)
     Q_PROPERTY(QString activeControlProfile READ activeControlProfile NOTIFY controlsChanged)
-    Q_PROPERTY(int controlDevice READ controlDevice NOTIFY controlsChanged)
+    Q_PROPERTY(QString controlDevice READ controlDevice NOTIFY controlsChanged)
+    Q_PROPERTY(QString controlDeviceLabel READ controlDeviceLabel NOTIFY controlsChanged)
+    Q_PROPERTY(QString controlDeviceType READ controlDeviceType NOTIFY controlsChanged)
+    Q_PROPERTY(QString controlCaptureKind READ controlCaptureKind NOTIFY controlsChanged)
+    Q_PROPERTY(QVariantList controlProfileOptions READ controlProfileOptions NOTIFY controlsChanged)
+    Q_PROPERTY(QVariantList inputDeviceOptions READ inputDeviceOptions NOTIFY controlsChanged)
+    Q_PROPERTY(QVariantList defaultControlProfileOptions READ defaultControlProfileOptions NOTIFY controlsChanged)
+    Q_PROPERTY(bool controlProfileDeletable READ controlProfileDeletable NOTIFY controlsChanged)
     Q_PROPERTY(bool controlsDirty READ controlsDirty NOTIFY controlsChanged)
     Q_PROPERTY(QStringList controlConflicts READ controlConflicts NOTIFY controlsChanged)
     Q_PROPERTY(QString controlsError READ controlsError NOTIFY controlsChanged)
     Q_PROPERTY(QVariantList controlBindings READ controlBindings NOTIFY controlsChanged)
     Q_PROPERTY(QVariantList controlAxes READ controlAxes NOTIFY controlsChanged)
+    Q_PROPERTY(QVariantList actionContexts READ actionContexts NOTIFY actionBindingsChanged)
+    Q_PROPERTY(QString activeActionContext READ activeActionContext NOTIFY actionBindingsChanged)
+    Q_PROPERTY(QString activeActionContextLabel READ activeActionContextLabel NOTIFY actionBindingsChanged)
+    Q_PROPERTY(QVariantList actionBindings READ actionBindings NOTIFY actionBindingsChanged)
+    Q_PROPERTY(QVariantList actionBindingSections READ actionBindingSections NOTIFY actionBindingsChanged)
+    Q_PROPERTY(bool actionBindingsDirty READ actionBindingsDirty NOTIFY actionBindingsChanged)
+    Q_PROPERTY(QStringList actionBindingConflicts READ actionBindingConflicts NOTIFY actionBindingsChanged)
+    Q_PROPERTY(QString actionBindingsError READ actionBindingsError NOTIFY actionBindingsChanged)
+    Q_PROPERTY(QString actionBindingsMessage READ actionBindingsMessage NOTIFY actionBindingsChanged)
     Q_PROPERTY(bool capturing READ capturing NOTIFY controlsChanged)
     Q_PROPERTY(QString captureKind READ captureKind NOTIFY controlsChanged)
     Q_PROPERTY(QString captureBindingId READ captureBindingId NOTIFY controlsChanged)
     Q_PROPERTY(QStringList gamepadPressedTokens READ gamepadPressedTokens NOTIFY gamepadRawChanged)
+    Q_PROPERTY(bool gamepadConnected READ gamepadConnected NOTIFY gamepadStatusChanged)
     Q_PROPERTY(double gamepadLeftX READ gamepadLeftX NOTIFY gamepadRawChanged)
     Q_PROPERTY(double gamepadLeftY READ gamepadLeftY NOTIFY gamepadRawChanged)
     Q_PROPERTY(double gamepadRightX READ gamepadRightX NOTIFY gamepadRawChanged)
     Q_PROPERTY(double gamepadRightY READ gamepadRightY NOTIFY gamepadRawChanged)
+    Q_PROPERTY(double gamepadLeftTrigger READ gamepadLeftTrigger NOTIFY gamepadRawChanged)
+    Q_PROPERTY(double gamepadRightTrigger READ gamepadRightTrigger NOTIFY gamepadRawChanged)
+    Q_PROPERTY(QVariantList gamepadEventLog READ gamepadEventLog NOTIFY gamepadLogChanged)
     Q_PROPERTY(int volume READ volume NOTIFY audioChanged)
     Q_PROPERTY(bool muted READ muted NOTIFY audioChanged)
     Q_PROPERTY(QString audioError READ audioError NOTIFY audioChanged)
@@ -104,24 +127,45 @@ public:
     QString launchError() const { return launchErr; }
     QString statusMessage() const { return status; }
     QString gamepadStatus() const { return pad.statusText(); }
+    QString gamepadSourceLabel() const { return pad.sourceLabel(); }
     QString appVersion() const { return "0.1.0"; }
     bool browserOpen() const { return pickerOpen; }
     QStringList controlProfiles() const;
     QString activeControlProfile() const;
-    int controlDevice() const;
-    bool controlsDirty() const { return controlsDirtyState; }
+    QString controlDevice() const;
+    QString controlDeviceLabel() const;
+    QString controlDeviceType() const;
+    QString controlCaptureKind() const;
+    QVariantList controlProfileOptions() const;
+    QVariantList inputDeviceOptions() const;
+    QVariantList defaultControlProfileOptions() const;
+    bool controlProfileDeletable() const;
+    bool controlsDirty() const { return controlsDirtyState || !pendingBindingsRemovals.isEmpty(); }
     QStringList controlConflicts() const;
     QString controlsError() const { return controlError; }
     QVariantList controlBindings() const;
     QVariantList controlAxes() const;
+    QVariantList actionContexts() const;
+    QString activeActionContext() const { return actionContextId; }
+    QString activeActionContextLabel() const;
+    QVariantList actionBindings() const;
+    QVariantList actionBindingSections() const;
+    bool actionBindingsDirty() const { return actionBindingsDirtyState; }
+    QStringList actionBindingConflicts() const;
+    QString actionBindingsError() const { return actionBindingsErrorText; }
+    QString actionBindingsMessage() const { return actionBindingsMessageText; }
     bool capturing() const { return captureActive; }
     QString captureKind() const { return captureType; }
     QString captureBindingId() const { return captureId; }
     QStringList gamepadPressedTokens() const { return pad.pressedTokens(); }
+    bool gamepadConnected() const { return pad.connected(); }
     double gamepadLeftX() const { return pad.leftX(); }
     double gamepadLeftY() const { return pad.leftY(); }
     double gamepadRightX() const { return pad.rightX(); }
     double gamepadRightY() const { return pad.rightY(); }
+    double gamepadLeftTrigger() const { return pad.leftTrigger(); }
+    double gamepadRightTrigger() const { return pad.rightTrigger(); }
+    QVariantList gamepadEventLog() const { return gamepadEventLogRows; }
     int volume() const { return gameVolume; }
     bool muted() const { return gameVolume == 0; }
     QString audioError() const { return audioErrorText; }
@@ -161,11 +205,15 @@ public:
     Q_INVOKABLE void saveUiGeometry(int w, int h);
     Q_INVOKABLE QVariantList loadUiGeometry() const;
     Q_INVOKABLE void triggerGamepadAction(int action);
+    Q_INVOKABLE void refreshGamepad();
+    Q_INVOKABLE void clearGamepadEventLog();
     Q_INVOKABLE void selectControlProfile(const QString& name);
-    Q_INVOKABLE void createControlProfile();
+    Q_INVOKABLE void createControlProfile(const QString& baseProfile);
     Q_INVOKABLE void deleteControlProfile(const QString& name);
     Q_INVOKABLE void resetControlProfile();
-    Q_INVOKABLE void setControlDevice(int device);
+    Q_INVOKABLE void resetControlAxes();
+    Q_INVOKABLE void setControlDevice(const QString& device);
+    Q_INVOKABLE void stepControlDevice(int delta);
     Q_INVOKABLE void startCapture(const QString& bindingId, const QString& kind);
     Q_INVOKABLE void captureKey(int qtKey);
     Q_INVOKABLE void capturePadToken(const QString& token);
@@ -174,6 +222,11 @@ public:
     Q_INVOKABLE void adjustAxisSensitivity(int axis, bool up);
     Q_INVOKABLE void setAxisInvert(int axis, bool invert);
     Q_INVOKABLE bool saveControls();
+    Q_INVOKABLE bool saveInputSettings();
+    Q_INVOKABLE bool selectActionContext(const QString& contextId);
+    Q_INVOKABLE void cycleActionContext(int delta);
+    Q_INVOKABLE void resetActionBindings();
+    Q_INVOKABLE bool saveActionBindings();
     Q_INVOKABLE void setVolume(int value);
     Q_INVOKABLE void setMuted(bool muted);
     Q_INVOKABLE bool setMouseSettings(double sensitivity, bool invertX, bool invertY, double centerRate);
@@ -200,7 +253,9 @@ signals:
     void browserChanged();
     void pickerRequested(const QString& mode, const QUrl& startFolder, const QString& title, const QStringList& nameFilters, bool folderMode);
     void controlsChanged();
+    void actionBindingsChanged();
     void gamepadRawChanged();
+    void gamepadLogChanged();
     void audioChanged();
     void mouseChanged();
     void debugSettingsChanged();
@@ -223,6 +278,17 @@ private:
     void setSelection(QString* target, const QString& path);
     bool persistLastVolume(int value);
     SaveManager savesManager() const;
+    QString actionBindingsFilePath(const QString& profile) const;
+    void loadActionBindingsForProfile(const QString& profile);
+    void syncGamepadTarget();
+    void refreshAfterGame();
+    bool actionBindingsAllowProfileChange();
+    bool preflightControlsSave(QString* error);
+    bool preflightActionBindingsSave(QString* error);
+    bool writeControlsFile(QString* error);
+    bool writeActionBindingsFile(QString* error);
+    void finalizeActionBindingsSuccess(bool clearsControlError);
+    bool flushPendingBindingsRemovals();
     void maybeStartKitBuild();
     void failKitBuild(const QString& reason);
     void handleKitBuildOutput(const QByteArray& output);
@@ -236,13 +302,19 @@ private:
     QByteArray configOriginalBytes;
     QString controlError, captureType, captureId;
     bool captureActive = false;
+    drakengard::ActionBindings actionBindingsData;
+    QString actionBindingsProfile, actionBindingsBaselineText, actionBindingsErrorText, actionBindingsMessageText;
+    QByteArray actionBindingsBaselineBytes;
+    bool actionBindingsBaselineExists = false, actionBindingsIOError = false, actionBindingsDirtyState = false;
+    QString actionContextId, captureActionId, captureActionContext;
+    QStringList pendingBindingsRemovals;
     int gameVolume = 5, lastNonZeroVolume = 5;
     QString audioErrorText;
     QString mouseErrorText, debugSettingsErrorText;
     ExpectedHashes expected;
     GameConfig config;
     bool validConfig = false, verifying = false, pending = false, isDirty = false;
-    bool launching = false, launchAfter = false;
+    bool launching = false, launchAfter = false, gameStartedForRefresh = false;
     QString errorConfig, launchErr, status, verificationMessageText;
     VerificationResult verified;
     QVariantList fileRows;
@@ -259,6 +331,9 @@ private:
     QString cachedIsoPath, cachedIsoHash;
     qint64 cachedIsoSize = -1, cachedIsoMtime = -1;
     drakengard::GamepadInput pad;
+    QElapsedTimer gamepadLogClock;
+    QStringList gamepadLogPreviousTokens;
+    QVariantList gamepadEventLogRows;
     bool pickerOpen = false;
     QString pickerMode;
     QString savesErrorText, savesMessageText, savesFolder, activeSaveSlotInfoText;

@@ -226,7 +226,7 @@ bool ensureConfig(const std::filesystem::path& gameDir, std::string* err) {
         doc.set("Input","active",controls.get("Input","active","default"));
         doc.eraseSectionsWithPrefix("Input.profile.");
         for(const auto& [s, kv]:controls.sections()) if(s.starts_with("Input.profile.")) {
-            doc.set(s,"device",kv.contains("device")?kv.at("device"):"0");
+            doc.set(s,"device",kv.contains("device")?kv.at("device"):"keyboard");
             for(const auto& [k,v]:kv) if(k!="device")doc.set(s,k,v);
         }
     }

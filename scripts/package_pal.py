@@ -106,6 +106,18 @@ def main():
             continue
         if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
             parser.error(f"Refusing unsafe config/legacy path: {path}")
+    bindings_sources = []
+    for bindings_name in ("Bindings.default_keyboard.ini", "Bindings.default_gamepad.ini"):
+        bindings_source = ROOT / "config" / bindings_name
+        if not (bindings_source.exists() or bindings_source.is_symlink()):
+            continue
+        if bindings_source.is_symlink() or not bindings_source.is_file():
+            parser.error(f"Refusing unsafe bindings template: {bindings_source}")
+        try:
+            _check_destination(config_dir / bindings_name)
+        except ValueError as error:
+            parser.error(str(error))
+        bindings_sources.append((bindings_source, config_dir / bindings_name))
     boot_elf.unlink(missing_ok=True)
     # A packaged executable needs a usable path even across Windows drives.
     try:
@@ -128,6 +140,9 @@ def main():
         for stale in legacy:
             if stale.exists() and stale != ini_path:
                 stale.unlink()
+        for bindings_source, bindings_destination in bindings_sources:
+            if not bindings_destination.exists():
+                atomic_copy(bindings_source, bindings_destination)
         if runner.suffix.lower() == ".exe":
             for dll in runner.parent.glob("*.dll"):
                 atomic_copy(dll, out / dll.name)

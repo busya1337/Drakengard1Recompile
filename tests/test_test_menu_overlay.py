@@ -40,6 +40,20 @@ class TestMenuOverlayTests(unittest.TestCase):
         self.assertIn("SetExitKey(hostPadWindowHiddenRequested() || escapeBound() ? KEY_NULL : KEY_ESCAPE)", host)
         self.assertEqual(source.count("EnableCursor()"), 1)
         self.assertNotIn("DRAKENGARD_TEST_MENU", source)
+        for label in ('"Profiles"', '"Actions"', '"Axes"', '"Mouse"'):
+            self.assertIn(label, source)
+        self.assertIn("ActionBindings::fromProfile", source)
+        self.assertIn("saveFile", source)
+        self.assertIn("configureTestMenuControls", source)
+        self.assertNotIn("Create keyboard profile", source)
+        self.assertNotIn("Create gamepad profile", source)
+        self.assertNotIn("Delete profile", source)
+        self.assertIn("std::string(action->id)", source)
+        self.assertIn("row < 12", source)
+        self.assertIn("static_cast<int>(actions.size()) - 12", source)
+        self.assertNotIn("GAMEPAD_AXIS_LEFT_X", source)
+        self.assertNotIn("Input event", source)
+        self.assertNotIn("Raw gamepad", source)
 
     def test_presenter_and_test_menu_share_fps_display_state(self):
         rate = (ROOT / "native/runner/gs_present_rate.h").read_text()
