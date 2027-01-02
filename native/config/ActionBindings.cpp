@@ -531,9 +531,16 @@ bool ActionBindings::setBinding(std::string_view context, std::string_view id, A
     return true;
 }
 
+bool ActionBindings::isDefault() const {
+    if (!validInputDevice(device)) return false;
+    for (const auto& descriptor : actionCatalog())
+        if (effectiveBinding(*this, descriptor) != descriptor.defaultBinding(device)) return false;
+    return true;
+}
+
 ControlProfile applyActionBindings(const ControlProfile& profile, const ActionBindings& bindings) {
     ControlProfile result = profile;
-    if (profile.device != bindings.device) return result;
+    if (profile.device != bindings.device || bindings.isDefault()) return result;
     for (const auto& descriptor : actionCatalog()) {
         std::size_t slot = 0;
         if (!buttonSlot(descriptor.output, slot)) continue;

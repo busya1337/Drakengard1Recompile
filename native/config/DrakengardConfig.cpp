@@ -227,6 +227,8 @@ bool ensureConfig(const std::filesystem::path& gameDir, std::string* err) {
     IniFile controls; if(IniFile::parse(text,&controls,err)) {
         doc.set("Input","version",controls.get("Input","version","1"));
         doc.set("Input","active",controls.get("Input","active","default"));
+        doc.set("Input","active_keyboard",controls.get("Input","active_keyboard"));
+        doc.set("Input","active_gamepad",controls.get("Input","active_gamepad"));
         doc.eraseSectionsWithPrefix("Input.profile.");
         for(const auto& [s, kv]:controls.sections()) if(s.starts_with("Input.profile.")) {
             doc.set(s,"device",kv.contains("device")?kv.at("device"):"keyboard");
@@ -265,6 +267,8 @@ bool updateConfig(const std::filesystem::path& gameDir,const std::string& expect
     doc.set("Config","version",std::to_string(c.configVersion));
     if (controlsChanged) {
         doc.set("Input","version",std::to_string(c.controls.version)); doc.set("Input","active",c.controls.active);
+        doc.set("Input","active_keyboard",c.controls.activeKeyboard);
+        doc.set("Input","active_gamepad",c.controls.activeGamepad);
         doc.eraseSectionsWithPrefix("Input.profile.");
         IniFile ci;if(!IniFile::parse(c.controls.serialize(),&ci,err))return false;
         for(const auto& [s,kv]:ci.sections())if(s.starts_with("Input.profile."))for(const auto& [k,v]:kv)doc.set(s,k,v);

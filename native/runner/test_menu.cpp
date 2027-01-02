@@ -290,6 +290,8 @@ void queueDeviceChange(config::DrakengardConfig snapshot, std::string profileNam
     const auto axes = profile.axes;
     profile = ControlSettings::defaultProfile(next);
     profile.axes = axes;
+    snapshot.controls.setActiveProfile(profileName);
+    snapshot.controls.normalizeActiveProfiles();
     auto bindingsCandidate = ActionBindings::defaults(profileName, next);
     bindingsCandidate.profile = profileName;
     bindingsCandidate.device = next;
@@ -553,12 +555,12 @@ void testMenuLayout() {
                 int index = selected == names.end() ? 0 : static_cast<int>(selected - names.begin());
                 if (editableButton({32, 110, 42, 28}, "<") && names.size() > 1) {
                     captureType = captureIndex = -1;
-                    controls.active = names[(index + static_cast<int>(names.size()) - 1) % names.size()];
+                    controls.setActiveProfile(names[(index + static_cast<int>(names.size()) - 1) % names.size()]);
                     if (updateSettings(snapshot, &error)) error.clear();
                 }
                 if (editableButton({78, 110, 42, 28}, ">") && names.size() > 1) {
                     captureType = captureIndex = -1;
-                    controls.active = names[(index + 1) % names.size()];
+                    controls.setActiveProfile(names[(index + 1) % names.size()]);
                     if (updateSettings(snapshot, &error)) error.clear();
                 }
                 text(132, 116, formatText("Profile: %s", controls.active.c_str()));

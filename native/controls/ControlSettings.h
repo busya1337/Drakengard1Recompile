@@ -75,7 +75,9 @@ struct ControlProfile {
 
 struct ControlSettings {
     int version{1};
-    std::string active{"default"};
+    std::string active{"default_keyboard"};
+    std::string activeKeyboard{"default_keyboard"};
+    std::string activeGamepad{"default_gamepad"};
     std::map<std::string, ControlProfile> profiles;
 
     static ControlProfile defaultProfile(std::string_view device = "keyboard");
@@ -83,7 +85,11 @@ struct ControlSettings {
     static ControlSettings parse(std::string_view text);
     bool loadFile(const std::string& path);
     std::string serialize() const;
+    void normalizeActiveProfiles();
+    void setActiveProfile(const std::string& name);
     const ControlProfile& activeProfile() const;
+    const ControlProfile& activeKeyboardProfile() const;
+    const ControlProfile& activeGamepadProfile() const;
     std::vector<std::string> validate() const;
     std::vector<std::string> findConflicts() const;
 };

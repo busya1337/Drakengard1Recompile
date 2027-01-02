@@ -241,6 +241,7 @@ LauncherController::LauncherController(QString gameDir, ExpectedHashes hashes, Q
     if (!controls.profiles.contains(controls.active))
         controls.active = controls.profiles.contains("default_keyboard")
             ? "default_keyboard" : profileDefaults.active;
+    controls.normalizeActiveProfiles();
     savedControls = controls;
     loadActionBindingsForProfile(QString::fromStdString(controls.active));
     syncGamepadTarget();
@@ -767,6 +768,7 @@ void LauncherController::refreshAfterGame() {
         if (!controls.profiles.contains(controls.active))
             controls.active = controls.profiles.contains("default_keyboard")
                 ? "default_keyboard" : defaults.active;
+        controls.normalizeActiveProfiles();
         savedControls = controls;
         controlsIOError = false;
         controlError.clear();
@@ -1158,7 +1160,7 @@ void LauncherController::selectControlProfile(const QString& name) {
     const auto it = controls.profiles.find(name.toStdString());
     if (it == controls.profiles.end() || controls.active == name.toStdString()) return;
     if (!actionBindingsAllowProfileChange()) return;
-    controls.active = name.toStdString();
+    controls.setActiveProfile(name.toStdString());
     captureActive = false; captureType.clear(); captureId.clear(); controlError.clear();
     captureActionId.clear(); captureActionContext.clear();
     controlsDirtyState = controls.serialize() != savedControls.serialize();
@@ -1187,7 +1189,7 @@ void LauncherController::createControlProfile(const QString& baseProfile) {
     const auto baseIt = controls.profiles.find(base);
     const auto profile = baseIt != controls.profiles.end() ? baseIt->second : defaults.profiles.at(base);
     controls.profiles.emplace(name.toStdString(), profile);
-    controls.active = name.toStdString();
+    controls.setActiveProfile(name.toStdString());
     controlsDirtyState = true;
     controlError.clear();
     captureActive = false; captureType.clear(); captureId.clear();
@@ -1253,10 +1255,13 @@ void LauncherController::deleteControlProfile(const QString& name) {
         pendingBindingsRemovals.push_back(name);
     const bool wasActive = controls.active == name.toStdString();
     controls.profiles.erase(name.toStdString());
+    if (controls.activeKeyboard == name.toStdString()) controls.activeKeyboard.clear();
+    if (controls.activeGamepad == name.toStdString()) controls.activeGamepad.clear();
     if (wasActive) {
         controls.active = controls.profiles.contains("default_keyboard")
             ? "default_keyboard" : defaults.active;
     }
+    controls.normalizeActiveProfiles();
     controlsDirtyState = controls.serialize() != savedControls.serialize();
     controlError.clear(); captureActive = false; captureType.clear(); captureId.clear();
     captureActionId.clear(); captureActionContext.clear();
@@ -1307,6 +1312,8 @@ void LauncherController::setControlDevice(const QString& device) {
     auto profile = drakengard::ControlSettings::defaultProfile(next);
     profile.axes = controls.activeProfile().axes;
     controls.profiles[active] = profile;
+    controls.setActiveProfile(active);
+    controls.normalizeActiveProfiles();
     controlsDirtyState = controls.serialize() != savedControls.serialize();
     captureActive = false; captureType.clear(); captureId.clear();
     captureActionId.clear(); captureActionContext.clear();

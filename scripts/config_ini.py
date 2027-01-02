@@ -167,9 +167,10 @@ class Ini:
             value = self.get(section, key)
             if value is not None and (not value or any(c in value for c in "\r\n\0")):
                 raise ValueError(f"invalid {section}/{key}")
-        active = self.get("Input", "active")
-        if active is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", active):
-            raise ValueError("invalid Input/active")
+        for key in ("active", "active_keyboard", "active_gamepad"):
+            active = self.get("Input", key)
+            if active is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", active):
+                raise ValueError(f"invalid Input/{key}")
         for section, ranges in self._sections().items():
             if section.casefold().startswith("input.profile."):
                 if not re.fullmatch(r"Input\.profile\.[A-Za-z0-9_-]{1,32}", section):

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -48,6 +49,16 @@ bool safeProfileName(std::string_view name) {
     return std::all_of(name.begin(), name.end(), [](unsigned char c) {
         return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
     });
+}
+
+std::string legacyProfileName(std::string_view name, std::string_view suffix) {
+    if (name.size() + suffix.size() + 1 <= 32) return std::string(name) + "_" + std::string(suffix);
+    std::uint64_t hash = 14695981039346656037ull;
+    for (const unsigned char c : name) hash = (hash ^ c) * 1099511628211ull;
+    std::ostringstream out;
+    out << name.substr(0, 32 - suffix.size() - 18) << '_' << std::hex << std::setw(16)
+        << std::setfill('0') << hash << '_' << suffix;
+    return out.str();
 }
 
 bool parseInt(std::string_view text, int& value) {
@@ -173,6 +184,8 @@ ControlProfile ControlSettings::defaultProfile(std::string_view device) {
 ControlSettings ControlSettings::defaults() {
     ControlSettings settings;
     settings.active = "default_keyboard";
+    settings.activeKeyboard = "default_keyboard";
+    settings.activeGamepad = "default_gamepad";
     settings.profiles.emplace("default_keyboard", defaultProfile("keyboard"));
     settings.profiles.emplace("default_gamepad", defaultProfile("gamepad0"));
     return settings;
@@ -182,6 +195,7 @@ ControlSettings ControlSettings::parse(std::string_view text) {
     auto result = defaults();
     std::map<std::string, ControlProfile> parsed;
     std::map<std::string, std::string> profileDevices;
+    std::map<std::string, bool> legacyProfiles;
     {
         // The device can appear after any binding in sorted INI files; resolve it first.
         std::istringstream pre{std::string(text)};
@@ -207,7 +221,6 @@ ControlSettings ControlSettings::parse(std::string_view text) {
             const auto equals = item.find('=');
             if (equals == std::string::npos) continue;
             const auto key = trim(std::string_view(item).substr(0, equals));
-            if (key != "device") continue;
             const auto prefix = preSection.starts_with("Input.profile.") ? 14
                 : preSection.starts_with("profile.") ? 8 : std::string::npos;
             if (prefix == std::string::npos) continue;
@@ -215,13 +228,20 @@ ControlSettings ControlSettings::parse(std::string_view text) {
             const auto it = profileDevices.find(name);
             if (it == profileDevices.end()) continue;
             const auto value = trim(std::string_view(item).substr(equals + 1));
-            std::string next(value);
-            if (value.size() == 1 && value[0] >= '0' && value[0] <= '3')
-                next = "gamepad" + std::string(value);
-            if (validInputDevice(next)) it->second = next;
+            if (key == "device") {
+                std::string next(value);
+                if (value.size() == 1 && value[0] >= '0' && value[0] <= '3') {
+                    next = "gamepad" + std::string(value);
+                    legacyProfiles[name] = true;
+                }
+                if (validInputDevice(next)) it->second = next;
+            } else if (key.ends_with(".key") || key.ends_with(".pad")) {
+                legacyProfiles[name] = true;
+            }
         }
     }
-    std::string active = "default";
+    std::string active = "default_keyboard";
+    std::string activeKeyboard, activeGamepad;
     int version = 1;
     std::string section;
     std::istringstream input{std::string(text)};
@@ -238,7 +258,14 @@ ControlSettings ControlSettings::parse(std::string_view text) {
             const auto profilePrefix = section.starts_with("Input.profile.") ? 14 : section.starts_with("profile.") ? 8 : std::string::npos;
             if (profilePrefix != std::string::npos) {
                 const auto name = section.substr(profilePrefix);
-                if (safeProfileName(name) && !parsed.contains(name)) {
+                if (safeProfileName(name) && legacyProfiles[name]) {
+                    const auto keyboardName = legacyProfileName(name, "keyboard");
+                    const auto gamepadName = legacyProfileName(name, "gamepad");
+                    parsed.try_emplace(keyboardName, defaultProfile("keyboard"));
+                    const auto device = profileDevices[name];
+                    auto gamepad = parsed.try_emplace(gamepadName, defaultProfile(gamepadIndex(device) >= 0 ? device : "gamepad0")).first;
+                    if (gamepadIndex(device) >= 0) gamepad->second.device = device;
+                } else if (safeProfileName(name) && !parsed.contains(name)) {
                     const auto device = profileDevices.find(name);
                     parsed.emplace(name, defaultProfile(device != profileDevices.end() ? device->second : "keyboard"));
                 }
@@ -254,12 +281,17 @@ ControlSettings ControlSettings::parse(std::string_view text) {
                 int parsedVersion = 0;
                 version = parseInt(value, parsedVersion) ? parsedVersion : 0;
             } else if (key == "active") active = value;
+            else if (key == "active_keyboard") activeKeyboard = value;
+            else if (key == "active_gamepad") activeGamepad = value;
             continue;
         }
         const auto profilePrefix = section.starts_with("Input.profile.") ? 14 : section.starts_with("profile.") ? 8 : std::string::npos;
         if (profilePrefix == std::string::npos) continue;
         const auto name = section.substr(profilePrefix);
-        const auto p = parsed.find(name);
+        const bool legacy = legacyProfiles[name];
+        const auto targetName = legacy ? legacyProfileName(name,
+            key.ends_with(".pad") ? "gamepad" : "keyboard") : name;
+        const auto p = parsed.find(targetName);
         if (p == parsed.end()) continue;
         auto& profile = p->second;
         if (key == "device") continue;
@@ -317,15 +349,24 @@ ControlSettings ControlSettings::parse(std::string_view text) {
                 }
             }
             handled = true;
+            if (legacy && (part == "deadzone" || part == "sensitivity" || part == "invert"))
+                parsed.at(legacyProfileName(name, "gamepad")).axes[i] = profile.axes[i];
         }
     }
     if (version != 1) return defaults();
     if (parsed.empty()) return defaults();
     result.profiles = std::move(parsed);
-    result.active = active;
+    if (legacyProfiles[active]) {
+        result.active = legacyProfileName(active, "keyboard");
+        activeKeyboard = legacyProfileName(active, "keyboard");
+        activeGamepad = legacyProfileName(active, "gamepad");
+    } else result.active = active;
     if (!result.profiles.contains(result.active))
         result.active = result.profiles.contains("default_keyboard") ? "default_keyboard"
             : result.profiles.contains("default") ? "default" : result.profiles.begin()->first;
+    result.activeKeyboard = activeKeyboard.empty() ? result.active : activeKeyboard;
+    result.activeGamepad = activeGamepad.empty() ? result.active : activeGamepad;
+    result.normalizeActiveProfiles();
     return result;
 }
 
@@ -347,6 +388,8 @@ bool ControlSettings::loadFile(const std::string& path) {
 std::string ControlSettings::serialize() const {
     std::ostringstream out;
     out << "[Input]\nversion=" << version << "\nactive=" << active << "\n";
+    if (!activeKeyboard.empty()) out << "active_keyboard=" << activeKeyboard << "\n";
+    if (!activeGamepad.empty()) out << "active_gamepad=" << activeGamepad << "\n";
     for (const auto& [name, profile] : profiles) {
         out << "\n[Input.profile." << name << "]\ndevice=" << profile.device << "\n";
         for (std::size_t i = 0; i < buttonNames.size(); ++i)
@@ -372,12 +415,64 @@ const ControlProfile& ControlSettings::activeProfile() const {
     return empty;
 }
 
+void ControlSettings::normalizeActiveProfiles() {
+    if (!profiles.contains(active))
+        active = profiles.contains("default_keyboard") ? "default_keyboard"
+            : profiles.empty() ? std::string{} : profiles.begin()->first;
+    const auto findDevice = [&](std::string& slot, bool keyboard, std::string_view fallback) {
+        const auto matches = [&](const auto& entry) {
+            return keyboard ? isKeyboardDevice(entry.second.device) : gamepadIndex(entry.second.device) >= 0;
+        };
+        auto it = profiles.find(slot);
+        if (it == profiles.end() || !matches(*it)) {
+            it = profiles.find(std::string(fallback));
+            if (it == profiles.end() || !matches(*it))
+                it = std::find_if(profiles.begin(), profiles.end(), matches);
+            slot = it == profiles.end() ? std::string{} : it->first;
+        }
+    };
+    findDevice(activeKeyboard, true, "default_keyboard");
+    findDevice(activeGamepad, false, "default_gamepad");
+}
+
+void ControlSettings::setActiveProfile(const std::string& name) {
+    const auto it = profiles.find(name);
+    if (it == profiles.end()) return;
+    active = name;
+    if (isKeyboardDevice(it->second.device)) activeKeyboard = name;
+    else activeGamepad = name;
+}
+
+const ControlProfile& ControlSettings::activeKeyboardProfile() const {
+    const auto it = profiles.find(activeKeyboard);
+    if (it != profiles.end() && isKeyboardDevice(it->second.device)) return it->second;
+    if (const auto d = profiles.find("default_keyboard"); d != profiles.end() && isKeyboardDevice(d->second.device)) return d->second;
+    for (const auto& [name, profile] : profiles) if (isKeyboardDevice(profile.device)) return profile;
+    static const ControlProfile fallback = defaultProfile("keyboard");
+    return fallback;
+}
+
+const ControlProfile& ControlSettings::activeGamepadProfile() const {
+    const auto it = profiles.find(activeGamepad);
+    if (it != profiles.end() && gamepadIndex(it->second.device) >= 0) return it->second;
+    if (const auto d = profiles.find("default_gamepad"); d != profiles.end() && gamepadIndex(d->second.device) >= 0) return d->second;
+    for (const auto& [name, profile] : profiles) if (gamepadIndex(profile.device) >= 0) return profile;
+    static const ControlProfile fallback = defaultProfile("gamepad0");
+    return fallback;
+}
+
 std::vector<std::string> ControlSettings::validate() const {
     std::vector<std::string> errors;
     if (version != 1) errors.emplace_back("Unsupported controls version");
     if (!safeProfileName(active)) errors.emplace_back("Invalid active profile name");
     if (profiles.empty()) errors.emplace_back("No profiles configured");
     else if (!profiles.contains(active)) errors.emplace_back("Active profile does not exist: " + active);
+    if (!activeKeyboard.empty() &&
+        (!profiles.contains(activeKeyboard) || !isKeyboardDevice(profiles.at(activeKeyboard).device)))
+        errors.emplace_back("Active keyboard profile is missing or is not a keyboard profile");
+    if (!activeGamepad.empty() &&
+        (!profiles.contains(activeGamepad) || gamepadIndex(profiles.at(activeGamepad).device) < 0))
+        errors.emplace_back("Active gamepad profile is missing or is not a gamepad profile");
     for (const auto& [name, profile] : profiles) {
         if (!safeProfileName(name)) errors.emplace_back("Invalid profile name: " + name);
         if (!validInputDevice(profile.device))

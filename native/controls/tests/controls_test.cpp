@@ -23,6 +23,7 @@ int main() {
         CHECK(!isReservedControlKey(key));
     const auto defaults = ControlSettings::defaults();
     CHECK(defaults.active == "default_keyboard");
+    CHECK(defaults.activeKeyboard == "default_keyboard" && defaults.activeGamepad == "default_gamepad");
     CHECK(defaults.profiles.size() == 2);
     CHECK(defaults.profiles.contains("default_keyboard") && defaults.profiles.contains("default_gamepad"));
     CHECK(defaults.validate().empty() && defaults.findConflicts().empty());
@@ -106,8 +107,49 @@ int main() {
     CHECK(fallbackActive.active == "default_keyboard");
     // Legacy numeric device and key/pad fields remain readable during migration.
     const auto legacy = ControlSettings::parse("[controls]\nversion=1\nactive=default\n[profile.default]\ndevice=0\ncross.key=Q\ncross.pad=SOUTH\n");
-    CHECK(legacy.activeProfile().device == "gamepad0");
-    CHECK(legacy.activeProfile().buttons[14] == Binding{PadToken::SOUTH});
+    CHECK(legacy.active == "default_keyboard");
+    CHECK(legacy.activeKeyboardProfile().device == "keyboard");
+    CHECK(legacy.activeKeyboardProfile().buttons[14] == Binding{ControlKey::Q});
+    CHECK(legacy.activeGamepadProfile().device == "gamepad0");
+    CHECK(legacy.activeGamepadProfile().buttons[14] == Binding{PadToken::SOUTH});
+    const auto legacyKeyboardDevice = ControlSettings::parse(
+        "[controls]\nversion=1\nactive=default\n[profile.default]\ndevice=keyboard\ncross.key=Q\n");
+    CHECK(legacyKeyboardDevice.activeKeyboard == "default_keyboard" &&
+          legacyKeyboardDevice.activeGamepad == "default_gamepad");
+    CHECK(legacyKeyboardDevice.profiles.at("default_keyboard").device == "keyboard" &&
+          legacyKeyboardDevice.profiles.at("default_keyboard").buttons[14] == Binding{ControlKey::Q});
+    CHECK(legacyKeyboardDevice.profiles.at("default_gamepad").device == "gamepad0" &&
+          legacyKeyboardDevice.validate().empty());
+    const auto legacyInvalidDevice = ControlSettings::parse(
+        "[controls]\nversion=1\nactive=default\n[profile.default]\ndevice=bad-device\ncross.key=Q\n");
+    CHECK(legacyInvalidDevice.profiles.at("default_gamepad").device == "gamepad0" &&
+          legacyInvalidDevice.validate().empty());
+    const auto mergedLegacy = ControlSettings::parse(
+        "[Input]\nversion=1\nactive=default\n"
+        "[Input.profile.default_keyboard]\ndevice=keyboard\ncross=X\n"
+        "[Input.profile.default_gamepad]\ndevice=gamepad0\ncross=EAST\n"
+        "[Input.profile.default]\ndevice=0\ncross.key=Q\ncross.pad=SOUTH\nlx.deadzone=0.25\n");
+    CHECK(mergedLegacy.active == "default_keyboard");
+    CHECK(mergedLegacy.activeKeyboard == "default_keyboard" && mergedLegacy.activeGamepad == "default_gamepad");
+    CHECK(mergedLegacy.activeKeyboardProfile().buttons[14] == Binding{ControlKey::Q});
+    CHECK(mergedLegacy.activeGamepadProfile().buttons[14] == Binding{PadToken::SOUTH});
+    CHECK(mergedLegacy.activeKeyboardProfile().axes[0].deadzone == 0.25 &&
+          mergedLegacy.activeGamepadProfile().axes[0].deadzone == 0.25);
+    const auto mergedLegacyGamepadIndex = ControlSettings::parse(
+        "[Input.profile.default_gamepad]\ndevice=gamepad0\n"
+        "[Input.profile.default]\ndevice=2\ncross.pad=SOUTH\n");
+    CHECK(mergedLegacyGamepadIndex.activeGamepadProfile().device == "gamepad2");
+    CHECK(mergedLegacyGamepadIndex.validate().empty());
+    const auto longLegacyNames = ControlSettings::parse(
+        "[controls]\nversion=1\nactive=abcdefghijklmnopqrstuvwxyz123456\n"
+        "[profile.abcdefghijklmnopqrstuvwxyz123456]\ndevice=2\ncross.pad=SOUTH\n"
+        "[profile.shared-prefix-abcdefghijklmnopq]\ndevice=1\ncross.pad=EAST\n"
+        "[profile.shared-prefix-abcdefghijklmnopr]\ndevice=3\ncross.pad=NORTH\n");
+    CHECK(longLegacyNames.validate().empty());
+    CHECK(longLegacyNames.activeKeyboardProfile().device == "keyboard");
+    CHECK(longLegacyNames.activeGamepadProfile().device == "gamepad2");
+    CHECK(longLegacyNames.activeKeyboard.size() <= 32 && longLegacyNames.activeGamepad.size() <= 32);
+    CHECK(longLegacyNames.profiles.size() == 6);
     CHECK(ControlSettings::parse("; comment\n# comment\n[other]\nabc=1\n[controls]\nversion=1\nactive=gone\n[profile.zed]\ndevice=99\nwat=x\n").active == "zed");
     CHECK(ControlSettings::parse("[controls]\nversion=2\n[profile.default]\n").serialize() == defaults.serialize());
     const auto brokenHeader = ControlSettings::parse("[profile.default]\ncross=X\n[profile.other\ncross=Q\n");
@@ -118,6 +160,16 @@ int main() {
     CHECK((malformed.activeProfile().axes[0] == AxisSettings{0.15, 1.0, false}));
     CHECK(malformed.activeProfile().device == "keyboard");
     CHECK(ControlSettings::parse("[controls]\nactive=absent\n[profile.other]\n").active == "other");
+    auto slots = defaults;
+    slots.profiles.emplace("pad2", ControlSettings::defaultProfile("gamepad2"));
+    slots.setActiveProfile("pad2");
+    CHECK(slots.active == "pad2" && slots.activeGamepad == "pad2");
+    slots.setActiveProfile("default_keyboard");
+    CHECK(slots.activeKeyboard == "default_keyboard" && slots.activeGamepad == "pad2");
+    CHECK(ControlSettings::parse(slots.serialize()).activeGamepad == "pad2");
+    auto wrongSlot = defaults;
+    wrongSlot.activeGamepad = "default_keyboard";
+    CHECK(!wrongSlot.validate().empty());
 
     const auto path = std::filesystem::temp_directory_path() / "drakengard-controls-test-missing.ini";
     std::filesystem::remove(path);
@@ -216,4 +268,11 @@ int main() {
     CHECK(mapInput(remappedAxis, raw).axes[2] > 127);
     remappedAxis.buttons[0] = Binding{PadToken::RX_POS};
     CHECK((mapInput(remappedAxis, raw).buttons & 1u) != 0);
+
+    RawInputState both;
+    both.keyDown[static_cast<std::size_t>(ControlKey::Q)] = true;
+    both.gamepadConnected = true;
+    both.padButtons[static_cast<std::size_t>(PhysicalPadButton::South)] = true;
+    const auto combined = mapInput(legacy.activeKeyboardProfile(), legacy.activeGamepadProfile(), both);
+    CHECK((combined.buttons & (1u << 14)) == 0);
 }

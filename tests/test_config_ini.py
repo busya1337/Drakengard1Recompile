@@ -49,6 +49,15 @@ class IniDuplicateSectionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid Saves/active_slot"):
                 Ini(TEMPLATE.replace("active_slot=1", f"active_slot={slot}")).validate()
 
+    def test_active_input_profile_names(self):
+        Ini(TEMPLATE).validate()
+        for key in ("active", "active_keyboard", "active_gamepad"):
+            for value in ("", "bad name", "x" * 33):
+                candidate = Ini(TEMPLATE)
+                candidate.set("Input", key, value)
+                with self.assertRaisesRegex(ValueError, f"Input/{key}"):
+                    candidate.validate()
+
     def test_mouse_validation_and_old_template_compatibility(self):
         Ini(TEMPLATE).validate()
         self.assertEqual(Ini(TEMPLATE).get("Mouse", "invert_y"), "1")

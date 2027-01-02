@@ -268,13 +268,14 @@ void refreshActionBindings(ActionBindingRuntime& state, const std::filesystem::p
 }
 
 drakengard::ControlSettings effectiveControls(const drakengard::config::DrakengardConfig& cfg,
-                                              const ActionBindingRuntime& state) {
+                                              const ActionBindingRuntime& keyboardState,
+                                              const ActionBindingRuntime& gamepadState) {
     auto controls = cfg.controls;
-    if (state.applied && state.profile == controls.active &&
-        state.device == controls.activeProfile().device) {
-        if (const auto it = controls.profiles.find(controls.active); it != controls.profiles.end())
-            it->second = drakengard::applyActionBindings(it->second, state.bindings);
-    }
+    for (const auto* state : {&keyboardState, &gamepadState})
+        if (state->applied && controls.profiles.contains(state->profile) &&
+            controls.profiles.at(state->profile).device == state->device)
+            controls.profiles.at(state->profile) =
+                drakengard::applyActionBindings(controls.profiles.at(state->profile), state->bindings);
     return controls;
 }
 }
@@ -376,29 +377,40 @@ int main(int argc, char** argv) {
     }
     if (!nativeSlotExplicit)
         nativeSlot = config.activeSlot > 0 ? config.activeSlot : 1;
-    ActionBindingRuntime actionBindings;
+    ActionBindingRuntime keyboardBindings, gamepadBindings;
     const auto configDir = base / "config";
-    refreshActionBindings(actionBindings, configDir, config.controls.active, config.controls.activeProfile().device);
+    refreshActionBindings(keyboardBindings, configDir, config.controls.activeKeyboard,
+                          config.controls.activeKeyboardProfile().device);
+    refreshActionBindings(gamepadBindings, configDir, config.controls.activeGamepad,
+                          config.controls.activeGamepadProfile().device);
     drakengard::configurePerfOverlay(config.perfOverlay);
     configManager.addListener([&](const drakengard::config::DrakengardConfig& cfg) {
-        const auto previousDevice = actionBindings.device;
+        const auto previousKeyboardProfile = keyboardBindings.profile;
+        const auto previousDevice = keyboardBindings.device;
         drakengard::configurePerfOverlay(cfg.perfOverlay);
         drakengard::configureDirectInput({cfg.mouse.sensitivity, cfg.mouse.invertX,
                                           cfg.mouse.invertY, cfg.mouse.centerRate});
-        refreshActionBindings(actionBindings, configDir, cfg.controls.active, cfg.controls.activeProfile().device);
-        if (previousDevice != cfg.controls.activeProfile().device)
+        refreshActionBindings(keyboardBindings, configDir, cfg.controls.activeKeyboard,
+                              cfg.controls.activeKeyboardProfile().device);
+        refreshActionBindings(gamepadBindings, configDir, cfg.controls.activeGamepad,
+                              cfg.controls.activeGamepadProfile().device);
+        if (previousKeyboardProfile != cfg.controls.activeKeyboard ||
+            previousDevice != cfg.controls.activeKeyboardProfile().device)
             drakengard::testMenuQueueUiAction(drakengard::HostUiAction::ResetDirectInputMouseLook);
-        applyHostPadControls(effectiveControls(cfg, actionBindings));
+        applyHostPadControls(effectiveControls(cfg, keyboardBindings, gamepadBindings));
     });
     drakengard::configureDirectInput({config.mouse.sensitivity, config.mouse.invertX,
                                       config.mouse.invertY, config.mouse.centerRate});
-    applyHostPadControls(effectiveControls(config, actionBindings));
+    applyHostPadControls(effectiveControls(config, keyboardBindings, gamepadBindings));
     drakengard::configureTestMenu(config.debug.testMenu, &configManager);
     drakengard::configureTestMenuControls(configDir,
         [&](const drakengard::ActionBindings& candidate, std::string* error) {
             const auto snapshot = configManager.snapshot();
-            if (candidate.profile != snapshot.controls.active ||
-                candidate.device != snapshot.controls.activeProfile().device) {
+            const bool keyboard = candidate.profile == snapshot.controls.activeKeyboard &&
+                candidate.device == snapshot.controls.activeKeyboardProfile().device;
+            const bool gamepad = candidate.profile == snapshot.controls.activeGamepad &&
+                candidate.device == snapshot.controls.activeGamepadProfile().device;
+            if (!keyboard && !gamepad) {
                 if (error) *error = "Active profile or device changed";
                 return false;
             }
@@ -408,12 +420,13 @@ int main(int argc, char** argv) {
                 if (error) *error = !validation.empty() ? validation.front() : conflicts.front();
                 return false;
             }
-            actionBindings.profile = candidate.profile;
-            actionBindings.device = candidate.device;
-            actionBindings.bindings = candidate;
-            actionBindings.applied = true;
-            actionBindings.attempted = true;
-            applyHostPadControls(effectiveControls(snapshot, actionBindings));
+            auto& runtime = keyboard ? keyboardBindings : gamepadBindings;
+            runtime.profile = candidate.profile;
+            runtime.device = candidate.device;
+            runtime.bindings = candidate;
+            runtime.applied = true;
+            runtime.attempted = true;
+            applyHostPadControls(effectiveControls(snapshot, keyboardBindings, gamepadBindings));
             if (error) error->clear();
             return true;
         });

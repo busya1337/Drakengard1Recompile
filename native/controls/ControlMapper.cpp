@@ -124,4 +124,19 @@ MappedPadState mapInput(const ControlProfile& profile, const RawInputState& raw)
     return result;
 }
 
+MappedPadState mapInput(const ControlProfile& keyboardProfile, const ControlProfile& gamepadProfile,
+                        const RawInputState& raw) {
+    const auto keyboard = mapInput(keyboardProfile, raw);
+    const auto gamepad = mapInput(gamepadProfile, raw);
+    MappedPadState result;
+    result.buttons = keyboard.buttons & gamepad.buttons;
+    for (std::size_t i = 0; i < result.axes.size(); ++i)
+        result.axes[i] = static_cast<std::uint8_t>(std::clamp(
+            static_cast<int>(keyboard.axes[i]) + static_cast<int>(gamepad.axes[i]) - 127, 0, 255));
+    constexpr std::array<unsigned, 12> pressureBits{5, 7, 4, 6, 12, 13, 14, 15, 10, 11, 8, 9};
+    for (std::size_t i = 0; i < pressureBits.size(); ++i)
+        result.pressure[i] = (result.buttons & (1u << pressureBits[i])) ? 0 : 255;
+    return result;
+}
+
 } // namespace drakengard

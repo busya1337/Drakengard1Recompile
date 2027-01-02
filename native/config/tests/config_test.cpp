@@ -112,13 +112,22 @@ int main() {
         CHECK(manager.updateMouse(Mouse{.25f,false,true,.3f}));
         DrakengardConfig reloaded;CHECK(loadConfig(managerDir,&reloaded));
         CHECK(reloaded.mouse.sensitivity==.25f&&reloaded.mouse.invertY);
+        auto bothDevices=manager.snapshot().controls;
+        bothDevices.profiles.emplace("pad2",drakengard::ControlSettings::defaultProfile("gamepad2"));
+        bothDevices.setActiveProfile("pad2");
+        bothDevices.setActiveProfile("default_keyboard");
+        CHECK(manager.updateControls(bothDevices));
+        CHECK(loadConfig(managerDir,&reloaded));
+        CHECK(reloaded.controls.active=="default_keyboard" &&
+              reloaded.controls.activeKeyboard=="default_keyboard" &&
+              reloaded.controls.activeGamepad=="pad2");
         CHECK(!manager.updateMouse(Mouse{2.f,false,false,.1f}));
         CHECK(manager.snapshot().mouse.sensitivity==.25f);
         auto invalidControls=manager.snapshot().controls;
         invalidControls.profiles.at(invalidControls.active).buttons[0] = drakengard::Binding{drakengard::PadToken::SOUTH};
         CHECK(!manager.updateControls(invalidControls));
         CHECK(manager.snapshot().controls.validate().empty());
-        CHECK(notifications==2);
+        CHECK(notifications==3);
     }
     CHECK(std::filesystem::exists(temp/"config"/"Drakengard.ini.lock"));
     const auto atomicTarget=temp/"atomic.ini", victim=temp/"victim";
@@ -178,11 +187,16 @@ int main() {
     {std::ifstream f(temp/"config"/"Drakengard.ini");std::stringstream bytes;bytes<<f.rdbuf();CHECK(bytes.str()=="invalid\n");}
     std::filesystem::remove(temp/"config"/"Drakengard.ini");
     {std::ofstream f(temp/"Drakengard.ini");f<<"boot.elf\niso.iso\nplan.bin\nlegacy-extra\n";}
-    {std::ofstream f(temp/"config"/"controls.ini");f<<"[controls]\nversion=1\nactive=default\n[profile.default]\ndevice=keyboard\ncross.key=Q\n";}
+    {std::ofstream f(temp/"config"/"controls.ini");f<<"[controls]\nversion=1\nactive=custom\n[profile.custom]\ndevice=keyboard\ncross.key=Q\ncross.pad=SOUTH\n";}
     {std::ofstream f(temp/"config"/"launcher.ini");f<<"[window]\nwidth=1111\nheight=777\n[audio]\nlastVolume=22\n[saves]\nactiveCard=saves/custom.ps2\n";}
     {std::ofstream f(temp/"volume.txt");f<<"44 junk\n";}{std::ofstream f(temp/"gs-live-scale.txt");f<<"3\n4\n";}
     CHECK(ensureConfig(temp));CHECK(loadConfig(temp,&c));
     CHECK(c.firmware.bootElf=="boot.elf"&&c.controls.activeProfile().buttons[14]==drakengard::Binding{drakengard::ControlKey::Q});
+    CHECK(c.controls.active == "custom_keyboard" &&
+          c.controls.activeKeyboard == "custom_keyboard" &&
+          c.controls.activeGamepad == "custom_gamepad");
+    CHECK(c.controls.activeKeyboardProfile().buttons[14]==drakengard::Binding{drakengard::ControlKey::Q});
+    CHECK(c.controls.activeGamepadProfile().buttons[14]==drakengard::Binding{drakengard::PadToken::SOUTH});
     CHECK(c.volume==5&&c.lastVolume==22&&c.liveScale==1&&c.windowWidth==1111&&c.activeCard=="saves/custom.ps2");
     CHECK(std::filesystem::exists(temp/"config"/"controls.ini")&&std::filesystem::exists(temp/"volume.txt"));
     CHECK(loadConfig(temp,&c,&raw));
@@ -476,6 +490,16 @@ int main() {
             }
         }
         CHECK(foundRebound);
+        const auto shippedDefaults = ActionBindings::defaults("default_keyboard", "keyboard");
+        CHECK(shippedDefaults.isDefault());
+        auto modifiedBindings = shippedDefaults;
+        CHECK(modifiedBindings.setBinding("Menu", "menu_confirm", Binding{ControlKey::Q}));
+        const auto migrated = ControlSettings::parse(
+            "[profile.default]\ndevice=keyboard\ncross.key=Q\n");
+        CHECK(applyActionBindings(migrated.activeKeyboardProfile(), shippedDefaults).buttons[14] ==
+              Binding{ControlKey::Q});
+        CHECK(!modifiedBindings.isDefault());
+        CHECK(applyActionBindings(custom, modifiedBindings).buttons[14] == Binding{ControlKey::Q});
         auto customGamepad = ControlSettings::defaultProfile("gamepad12");
         customGamepad.axes[1].invert = true;
         const auto appliedGamepad = applyActionBindings(customGamepad, ActionBindings::defaults("pad7", "gamepad12"));

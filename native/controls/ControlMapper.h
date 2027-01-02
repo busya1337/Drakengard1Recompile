@@ -22,5 +22,7 @@ struct MappedPadState {
 };
 
 MappedPadState mapInput(const ControlProfile& profile, const RawInputState& raw);
+MappedPadState mapInput(const ControlProfile& keyboardProfile, const ControlProfile& gamepadProfile,
+                        const RawInputState& raw);
 
 } // namespace drakengard
