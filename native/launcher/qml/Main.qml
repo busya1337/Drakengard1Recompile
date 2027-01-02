@@ -1397,15 +1397,15 @@ ApplicationWindow {
                                                                 model: [
                                                                     {token:"L2",label:"L2"}, {token:"L1",label:"L1"}, {token:"R1",label:"R1"}, {token:"R2",label:"R2"},
                                                                     {token:"SELECT",label:"SELECT"}, {token:"START",label:"START"}, {token:"L3",label:"L3"}, {token:"R3",label:"R3"},
-                                                                    {token:"NORTH",label:"△"}, {token:"WEST",label:"□"}, {token:"SOUTH",label:"×"}, {token:"EAST",label:"○"},
+                                                                    {token:"TRIANGLE",label:"Triangle/Y"}, {token:"SQUARE",label:"Square/X"}, {token:"CROSS",label:"Cross/A"}, {token:"CIRCLE",label:"Circle/B"},
                                                                     {token:"DPAD_UP",label:"↑"}, {token:"DPAD_LEFT",label:"←"}, {token:"DPAD_DOWN",label:"↓"}, {token:"DPAD_RIGHT",label:"→"}
                                                                 ]
                                                                 delegate: Rectangle {
                                                                     required property var modelData
                                                                     objectName: "inputTest-" + modelData.token
                                                                     readonly property bool active: controller.gamepadPressedTokens.indexOf(modelData.token) >= 0
-                                                                    width: 52; height: 30
-                                                                    Layout.preferredWidth: 52
+                                                                     width: 64; height: 30
+                                                                     Layout.preferredWidth: 64
                                                                     Layout.preferredHeight: 30
                                                                     radius: 3
                                                                     color: active ? "#6a1f2b" : "#2a181b"

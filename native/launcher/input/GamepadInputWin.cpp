@@ -49,10 +49,10 @@ struct GamepadInput::Backend::Impl {
         s.accept=b&XINPUT_GAMEPAD_A; s.back=b&XINPUT_GAMEPAD_B;
         s.start=b&XINPUT_GAMEPAD_START; s.select=b&XINPUT_GAMEPAD_BACK;
         RawGamepadMapper::State buttons;
-        buttons.buttons[RawGamepadMapper::South] = b & XINPUT_GAMEPAD_A;
-        buttons.buttons[RawGamepadMapper::East] = b & XINPUT_GAMEPAD_B;
-        buttons.buttons[RawGamepadMapper::North] = b & XINPUT_GAMEPAD_Y;
-        buttons.buttons[RawGamepadMapper::West] = b & XINPUT_GAMEPAD_X;
+        buttons.buttons[RawGamepadMapper::Cross] = b & XINPUT_GAMEPAD_A;
+        buttons.buttons[RawGamepadMapper::Circle] = b & XINPUT_GAMEPAD_B;
+        buttons.buttons[RawGamepadMapper::Triangle] = b & XINPUT_GAMEPAD_Y;
+        buttons.buttons[RawGamepadMapper::Square] = b & XINPUT_GAMEPAD_X;
         buttons.buttons[RawGamepadMapper::L1] = b & XINPUT_GAMEPAD_LEFT_SHOULDER;
         buttons.buttons[RawGamepadMapper::R1] = b & XINPUT_GAMEPAD_RIGHT_SHOULDER;
         buttons.buttons[RawGamepadMapper::L3] = b & XINPUT_GAMEPAD_LEFT_THUMB;

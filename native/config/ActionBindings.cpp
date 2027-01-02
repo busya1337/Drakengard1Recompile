@@ -16,7 +16,7 @@ constexpr std::array<std::pair<PadToken, std::size_t>, 16> buttonSlots{{
     {PadToken::SELECT, 0}, {PadToken::L3, 1}, {PadToken::R3, 2}, {PadToken::START, 3},
     {PadToken::DPAD_UP, 4}, {PadToken::DPAD_RIGHT, 5}, {PadToken::DPAD_DOWN, 6}, {PadToken::DPAD_LEFT, 7},
     {PadToken::L2, 8}, {PadToken::R2, 9}, {PadToken::L1, 10}, {PadToken::R1, 11},
-    {PadToken::NORTH, 12}, {PadToken::EAST, 13}, {PadToken::SOUTH, 14}, {PadToken::WEST, 15},
+    {PadToken::TRIANGLE, 12}, {PadToken::CIRCLE, 13}, {PadToken::CROSS, 14}, {PadToken::SQUARE, 15},
 }};
 
 std::string normalizeDevice(std::string_view device) {
@@ -146,18 +146,18 @@ void updateIni(config::IniFile& ini, const ActionBindings& bindings) {
 
 const std::vector<ActionDescriptor>& actionCatalog() {
 static const std::vector<ActionDescriptor> catalog{
-        {"Menu", "Меню", "menu_confirm", "Подтвердить / выбрать", PadToken::SOUTH, ControlKey::X, PadToken::SOUTH},
-        {"Menu", "Меню", "menu_back", "Назад", PadToken::NORTH, ControlKey::V, PadToken::NORTH},
+        {"Menu", "Меню", "menu_confirm", "Подтвердить / выбрать", PadToken::CROSS, ControlKey::X, PadToken::CROSS},
+        {"Menu", "Меню", "menu_back", "Назад", PadToken::TRIANGLE, ControlKey::V, PadToken::TRIANGLE},
         {"Menu", "Меню", "menu_start", "Начать / продолжить", PadToken::START, ControlKey::Enter, PadToken::START},
         {"Menu", "Меню", "menu_up", "Вверх", PadToken::DPAD_UP, ControlKey::Up, PadToken::DPAD_UP},
         {"Menu", "Меню", "menu_down", "Вниз", PadToken::DPAD_DOWN, ControlKey::Down, PadToken::DPAD_DOWN},
         {"Menu", "Меню", "menu_left", "Влево", PadToken::DPAD_LEFT, ControlKey::Left, PadToken::DPAD_LEFT},
         {"Menu", "Меню", "menu_right", "Вправо", PadToken::DPAD_RIGHT, ControlKey::Right, PadToken::DPAD_RIGHT},
 
-        {"Ground", "Наземный бой", "ground_jump_talk", "Прыжок / разговор", PadToken::SOUTH, ControlKey::X, PadToken::SOUTH},
-        {"Ground", "Наземный бой", "ground_attack", "Атака", PadToken::WEST, ControlKey::Z, PadToken::WEST},
-        {"Ground", "Наземный бой", "ground_magic_finish", "Магия / добивание", PadToken::NORTH, ControlKey::V, PadToken::NORTH},
-        {"Ground", "Наземный бой", "ground_ally", "Команда союзнику", PadToken::EAST, ControlKey::C, PadToken::EAST},
+        {"Ground", "Наземный бой", "ground_jump_talk", "Прыжок / разговор", PadToken::CROSS, ControlKey::X, PadToken::CROSS},
+        {"Ground", "Наземный бой", "ground_attack", "Атака", PadToken::SQUARE, ControlKey::Z, PadToken::SQUARE},
+        {"Ground", "Наземный бой", "ground_magic_finish", "Магия / добивание", PadToken::TRIANGLE, ControlKey::V, PadToken::TRIANGLE},
+        {"Ground", "Наземный бой", "ground_ally", "Команда союзнику", PadToken::CIRCLE, ControlKey::C, PadToken::CIRCLE},
         {"Ground", "Наземный бой", "ground_dodge_left", "Уклонение влево", PadToken::L1, ControlKey::Q, PadToken::L1},
         {"Ground", "Наземный бой", "ground_dodge_right", "Уклонение вправо", PadToken::R1, ControlKey::E, PadToken::R1},
         {"Ground", "Наземный бой", "ground_guard", "Защита", PadToken::L2, ControlKey::Num1, PadToken::L2},
@@ -167,20 +167,20 @@ static const std::vector<ActionDescriptor> catalog{
         {"Ground", "Наземный бой", "ground_mount", "Оседлать дракона", PadToken::SELECT, ControlKey::Backspace, PadToken::SELECT},
         {"Ground", "Наземный бой", "ground_pause", "Пауза", PadToken::START, ControlKey::Enter, PadToken::START},
 
-        {"Strafe", "Полёт/стрейф", "strafe_fire", "Выстрел / залп", PadToken::WEST, ControlKey::Z, PadToken::WEST},
-        {"Strafe", "Полёт/стрейф", "strafe_magic", "Магия", PadToken::NORTH, ControlKey::V, PadToken::NORTH},
-        {"Strafe", "Полёт/стрейф", "strafe_accelerate_turn", "Ускорение / поворот", PadToken::SOUTH, ControlKey::X, PadToken::SOUTH},
+        {"Strafe", "Полёт/стрейф", "strafe_fire", "Выстрел / залп", PadToken::SQUARE, ControlKey::Z, PadToken::SQUARE},
+        {"Strafe", "Полёт/стрейф", "strafe_magic", "Магия", PadToken::TRIANGLE, ControlKey::V, PadToken::TRIANGLE},
+        {"Strafe", "Полёт/стрейф", "strafe_accelerate_turn", "Ускорение / поворот", PadToken::CROSS, ControlKey::X, PadToken::CROSS},
         {"Strafe", "Полёт/стрейф", "strafe_roll_left", "Бочка влево", PadToken::L1, ControlKey::Q, PadToken::L1},
         {"Strafe", "Полёт/стрейф", "strafe_roll_right", "Бочка вправо", PadToken::R1, ControlKey::E, PadToken::R1},
         {"Strafe", "Полёт/стрейф", "strafe_dismount", "Спешиться", PadToken::SELECT, ControlKey::Backspace, PadToken::SELECT},
         {"Strafe", "Полёт/стрейф", "strafe_pause", "Пауза", PadToken::START, ControlKey::Enter, PadToken::START},
 
-        {"Aerial", "Воздушный бой", "aerial_fire", "Выстрел / залп", PadToken::WEST, ControlKey::Z, PadToken::WEST},
-        {"Aerial", "Воздушный бой", "aerial_magic", "Магия", PadToken::NORTH, ControlKey::V, PadToken::NORTH},
-        {"Aerial", "Воздушный бой", "aerial_accelerate_turn", "Ускорение / поворот", PadToken::SOUTH, ControlKey::X, PadToken::SOUTH},
+        {"Aerial", "Воздушный бой", "aerial_fire", "Выстрел / залп", PadToken::SQUARE, ControlKey::Z, PadToken::SQUARE},
+        {"Aerial", "Воздушный бой", "aerial_magic", "Магия", PadToken::TRIANGLE, ControlKey::V, PadToken::TRIANGLE},
+        {"Aerial", "Воздушный бой", "aerial_accelerate_turn", "Ускорение / поворот", PadToken::CROSS, ControlKey::X, PadToken::CROSS},
         {"Aerial", "Воздушный бой", "aerial_roll_left", "Бочка влево", PadToken::L1, ControlKey::Q, PadToken::L1},
         {"Aerial", "Воздушный бой", "aerial_roll_right", "Бочка вправо", PadToken::R1, ControlKey::E, PadToken::R1},
-        {"Aerial", "Воздушный бой", "aerial_target_next", "Сменить цель", PadToken::EAST, ControlKey::C, PadToken::EAST},
+        {"Aerial", "Воздушный бой", "aerial_target_next", "Сменить цель", PadToken::CIRCLE, ControlKey::C, PadToken::CIRCLE},
         {"Aerial", "Воздушный бой", "aerial_target_camera", "Камера на цель", PadToken::L2, ControlKey::Num1, PadToken::L2},
         {"Aerial", "Воздушный бой", "aerial_face_enemy", "Развернуться к врагу", PadToken::R2, ControlKey::Num3, PadToken::R2},
         {"Aerial", "Воздушный бой", "aerial_mount_dismount", "Оседлать / спешиться", PadToken::SELECT, ControlKey::Backspace, PadToken::SELECT},
@@ -188,14 +188,14 @@ static const std::vector<ActionDescriptor> catalog{
 
         {"WeaponWheel", "Колесо оружия", "weapon_wheel_open", "Открыть колесо оружия", PadToken::R2, ControlKey::Num3, PadToken::R2},
 
-        {"Special.Rings", "Особые кольца", "rings_white", "Белое кольцо", PadToken::WEST, ControlKey::Z, PadToken::WEST},
-        {"Special.Rings", "Особые кольца", "rings_black", "Чёрное кольцо", PadToken::NORTH, ControlKey::V, PadToken::NORTH},
+        {"Special.Rings", "Особые кольца", "rings_white", "Белое кольцо", PadToken::SQUARE, ControlKey::Z, PadToken::SQUARE},
+        {"Special.Rings", "Особые кольца", "rings_black", "Чёрное кольцо", PadToken::TRIANGLE, ControlKey::V, PadToken::TRIANGLE},
 
-        {"Cutscene", "Сцены", "cutscene_skip", "Пропустить сцену", PadToken::SOUTH, ControlKey::X, PadToken::SOUTH},
+        {"Cutscene", "Сцены", "cutscene_skip", "Пропустить сцену", PadToken::CROSS, ControlKey::X, PadToken::CROSS},
         {"Cutscene", "Сцены", "cutscene_start", "Продолжить / старт", PadToken::START, ControlKey::Enter, PadToken::START},
 
-        {"Pause", "Пауза", "pause_resume", "Вернуться в игру", PadToken::SOUTH, ControlKey::X, PadToken::SOUTH},
-        {"Pause", "Пауза", "pause_back", "Назад / закрыть меню", PadToken::NORTH, ControlKey::V, PadToken::NORTH},
+        {"Pause", "Пауза", "pause_resume", "Вернуться в игру", PadToken::CROSS, ControlKey::X, PadToken::CROSS},
+        {"Pause", "Пауза", "pause_back", "Назад / закрыть меню", PadToken::TRIANGLE, ControlKey::V, PadToken::TRIANGLE},
 
         {"Common", "Общие", "common_start", "Пауза / старт", PadToken::START, ControlKey::Enter, PadToken::START},
         {"Common", "Общие", "common_select", "Select", PadToken::SELECT, ControlKey::Backspace, PadToken::SELECT},
@@ -239,11 +239,7 @@ ActionBindings ActionBindings::fromProfile(std::string_view profileName, const C
         std::size_t slot = 0;
         if (buttonSlot(descriptor.output, slot)) {
             const auto& profileBinding = profile.buttons[slot];
-            if (isKeyboardDevice(result.device) &&
-                std::holds_alternative<ControlKey>(profileBinding.token) &&
-                isReservedControlKey(bindingKey(profileBinding)))
-                binding = Binding{ControlKey::None};
-            else if (validActionBindingForDevice(result.device, profileBinding))
+            if (validActionBindingForDevice(result.device, profileBinding))
                 binding = profileBinding;
         }
         result.bindings[std::string(descriptor.context)][std::string(descriptor.id)] = binding;
@@ -288,7 +284,6 @@ ActionBindings ActionBindings::parse(std::string_view text, std::string_view exp
     ActionBindings result = defaults(profile, parsedDevice);
     result.preserveFormat_ = true;
     result.preservedText_ = std::string(text);
-    std::vector<PadToken> reservedOutputs;
     for (const auto& descriptor : actionCatalog()) {
         const std::string section(descriptor.context);
         const std::string key(descriptor.id);
@@ -300,12 +295,10 @@ ActionBindings ActionBindings::parse(std::string_view text, std::string_view exp
                     return failed("invalid keyboard binding for " + section + "/" + key + ": " + value,
                                   profile, parsedDevice);
                 const auto parsedKey = parseControlKey(value);
-                if (isReservedControlKey(parsedKey)) {
-                    binding = Binding{ControlKey::None};
-                    reservedOutputs.push_back(descriptor.output);
-                } else {
-                    binding = Binding{parsedKey};
-                }
+                if (isReservedControlKey(parsedKey))
+                    return failed("reserved keyboard binding for " + section + "/" + key + ": " + value,
+                                  profile, parsedDevice);
+                binding = Binding{parsedKey};
             } else {
                 if (!validPadName(value))
                     return failed("invalid pad binding for " + section + "/" + key + ": " + value,
@@ -315,11 +308,6 @@ ActionBindings ActionBindings::parse(std::string_view text, std::string_view exp
         }
         result.bindings[section][key] = binding;
     }
-    for (const auto output : reservedOutputs)
-        for (const auto& descriptor : actionCatalog())
-            if (descriptor.output == output)
-                result.bindings[std::string(descriptor.context)][std::string(descriptor.id)] =
-                    Binding{ControlKey::None};
     std::string mismatch;
     if (aliasMismatch(result, mismatch)) return failed(mismatch, profile, parsedDevice);
     if (error) error->clear();
@@ -531,16 +519,9 @@ bool ActionBindings::setBinding(std::string_view context, std::string_view id, A
     return true;
 }
 
-bool ActionBindings::isDefault() const {
-    if (!validInputDevice(device)) return false;
-    for (const auto& descriptor : actionCatalog())
-        if (effectiveBinding(*this, descriptor) != descriptor.defaultBinding(device)) return false;
-    return true;
-}
-
 ControlProfile applyActionBindings(const ControlProfile& profile, const ActionBindings& bindings) {
     ControlProfile result = profile;
-    if (profile.device != bindings.device || bindings.isDefault()) return result;
+    if (profile.device != bindings.device) return result;
     for (const auto& descriptor : actionCatalog()) {
         std::size_t slot = 0;
         if (!buttonSlot(descriptor.output, slot)) continue;

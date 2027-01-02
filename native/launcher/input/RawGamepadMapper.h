@@ -7,7 +7,7 @@ namespace drakengard {
 
 class RawGamepadMapper {
 public:
-    enum Button { South, East, North, West, L1, R1, L2, R2, L3, R3, Start, Select,
+    enum Button { Cross, Circle, Triangle, Square, L1, R1, L2, R2, L3, R3, Start, Select,
                   DpadUp, DpadDown, DpadLeft, DpadRight, ButtonCount };
     struct State {
         std::array<bool, ButtonCount> buttons{};

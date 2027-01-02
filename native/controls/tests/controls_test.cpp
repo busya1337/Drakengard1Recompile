@@ -35,7 +35,7 @@ int main() {
     };
     const std::array<PadToken, 16> tokens{
         PadToken::SELECT, PadToken::L3, PadToken::R3, PadToken::START, PadToken::DPAD_UP, PadToken::DPAD_RIGHT, PadToken::DPAD_DOWN, PadToken::DPAD_LEFT,
-        PadToken::L2, PadToken::R2, PadToken::L1, PadToken::R1, PadToken::NORTH, PadToken::EAST, PadToken::SOUTH, PadToken::WEST
+        PadToken::L2, PadToken::R2, PadToken::L1, PadToken::R1, PadToken::TRIANGLE, PadToken::CIRCLE, PadToken::CROSS, PadToken::SQUARE
     };
     for (std::size_t i = 0; i < keys.size(); ++i) CHECK((p.buttons[i] == Binding{keys[i]}));
     CHECK((p.directions[0][0] == Binding{ControlKey::A}));
@@ -59,32 +59,34 @@ int main() {
     CHECK(gamepadIndex("keyboard") == -1 && gamepadIndex("gamepad0") == 0 && gamepadIndex("gamepad12") == 12);
     CHECK(isKeyboardDevice("keyboard") && !isKeyboardDevice("gamepad0"));
     CHECK(parseControlKey("X") == ControlKey::X && controlKeyName(ControlKey::Num2) == "2");
-    CHECK(parsePadToken("LX-") == PadToken::LX_NEG && padTokenName(PadToken::SOUTH) == "SOUTH");
+    CHECK(parsePadToken("LX-") == PadToken::LX_NEG && padTokenName(PadToken::CROSS) == "CROSS");
+    CHECK(parsePadToken("SOUTH") == PadToken::None && parsePadToken("EAST") == PadToken::None &&
+          parsePadToken("NORTH") == PadToken::None && parsePadToken("WEST") == PadToken::None);
     CHECK(bindingKey(Binding{ControlKey::X}) == ControlKey::X);
-    CHECK(bindingPad(Binding{PadToken::SOUTH}) == PadToken::SOUTH);
-    CHECK(bindingName(Binding{ControlKey::X}) == "X" && bindingName(Binding{PadToken::SOUTH}) == "SOUTH");
+    CHECK(bindingPad(Binding{PadToken::CROSS}) == PadToken::CROSS);
+    CHECK(bindingName(Binding{ControlKey::X}) == "X" && bindingName(Binding{PadToken::CROSS}) == "CROSS");
 
     const auto sample = ControlSettings::parse(
         "[inputs]\nversion=1\nactive=default_keyboard\n"
         "[profile.default_keyboard]\ndevice=keyboard\ncross=X\nlx.negative=A\nlx.deadzone=0.15\nlx.sensitivity=1.0\nlx.invert=false\n"
-        "[profile.pad]\ndevice=gamepad2\ncross=SOUTH\nlx.negative=LX-\n");
+        "[profile.pad]\ndevice=gamepad2\ncross=CROSS\nlx.negative=LX-\n");
     CHECK(sample.activeProfile().buttons[14] == Binding{ControlKey::X});
     CHECK(sample.profiles.at("pad").device == "gamepad2");
-    CHECK(sample.profiles.at("pad").buttons[14] == Binding{PadToken::SOUTH});
+    CHECK(sample.profiles.at("pad").buttons[14] == Binding{PadToken::CROSS});
     CHECK(sample.profiles.at("pad").directions[0][0] == Binding{PadToken::LX_NEG});
     CHECK(sample.serialize() == ControlSettings::parse(sample.serialize()).serialize());
     CHECK(sample.serialize().starts_with("[Input]\nversion=1\nactive=default_keyboard\n"));
     const auto reserved = ControlSettings::parse(
         "[Input]\nversion=1\nactive=default_keyboard\n"
         "[Input.profile.default_keyboard]\ndevice=keyboard\ncross=F8\nlx.negative=F9\ncircle=Q\n");
-    CHECK(reserved.activeProfile().buttons[14] == Binding{ControlKey::None});
-    CHECK(reserved.activeProfile().directions[0][0] == Binding{ControlKey::None});
+    CHECK(reserved.activeProfile().buttons[14] == Binding{ControlKey::X});
+    CHECK(reserved.activeProfile().directions[0][0] == Binding{ControlKey::A});
     CHECK(reserved.activeProfile().buttons[13] == Binding{ControlKey::Q});
     const auto reservedConflict = ControlSettings::parse(
         "[Input]\nversion=1\nactive=default_keyboard\n"
-        "[Input.profile.default_keyboard]\ndevice=keyboard\ncross=F8\ncircle=X\n");
-    CHECK(reservedConflict.activeProfile().buttons[14] == Binding{ControlKey::None});
-    CHECK(reservedConflict.activeProfile().buttons[13] == Binding{ControlKey::X});
+        "[Input.profile.default_keyboard]\ndevice=keyboard\ncross=F8\ncircle=P\n");
+    CHECK(reservedConflict.activeProfile().buttons[14] == Binding{ControlKey::X});
+    CHECK(reservedConflict.activeProfile().buttons[13] == Binding{ControlKey::P});
     CHECK(reservedConflict.validate().empty() && reservedConflict.findConflicts().empty());
     auto invalidReserved = defaults;
     invalidReserved.profiles["default_keyboard"].buttons[0] = Binding{ControlKey::F8};
@@ -96,60 +98,19 @@ int main() {
     CHECK(ControlSettings::parse("[Input]\nversion=1\nactive=default_keyboard\n[Input.profile.default_keyboard]\ndevice=keyboard\ncross=Q\n").activeProfile().buttons[14] == Binding{ControlKey::Q});
     const auto reordered = ControlSettings::parse(
         "[Input]\nversion=1\nactive=default_gamepad\n"
-        "[Input.profile.default_gamepad]\ncircle=EAST\ncross=NORTH\ndevice=gamepad0\n");
+        "[Input.profile.default_gamepad]\ncircle=CIRCLE\ncross=TRIANGLE\ndevice=gamepad0\n");
     CHECK(reordered.profiles.at("default_gamepad").device == "gamepad0");
-    CHECK(reordered.profiles.at("default_gamepad").buttons[13] == Binding{PadToken::EAST});
-    CHECK(reordered.profiles.at("default_gamepad").buttons[14] == Binding{PadToken::NORTH});
+    CHECK(reordered.profiles.at("default_gamepad").buttons[13] == Binding{PadToken::CIRCLE});
+    CHECK(reordered.profiles.at("default_gamepad").buttons[14] == Binding{PadToken::TRIANGLE});
+    const auto rejectedFaceName = ControlSettings::parse(
+        "[Input]\nversion=1\nactive=default_gamepad\n"
+        "[Input.profile.default_gamepad]\ndevice=gamepad0\ncross=SOUTH\n");
+    CHECK(rejectedFaceName.profiles.at("default_gamepad").buttons[14] == Binding{PadToken::CROSS});
     const auto fallbackActive = ControlSettings::parse(
         "[Input]\nversion=1\nactive=missing\n"
         "[Input.profile.default_gamepad]\ndevice=gamepad0\n"
         "[Input.profile.default_keyboard]\ndevice=keyboard\n");
     CHECK(fallbackActive.active == "default_keyboard");
-    // Legacy numeric device and key/pad fields remain readable during migration.
-    const auto legacy = ControlSettings::parse("[controls]\nversion=1\nactive=default\n[profile.default]\ndevice=0\ncross.key=Q\ncross.pad=SOUTH\n");
-    CHECK(legacy.active == "default_keyboard");
-    CHECK(legacy.activeKeyboardProfile().device == "keyboard");
-    CHECK(legacy.activeKeyboardProfile().buttons[14] == Binding{ControlKey::Q});
-    CHECK(legacy.activeGamepadProfile().device == "gamepad0");
-    CHECK(legacy.activeGamepadProfile().buttons[14] == Binding{PadToken::SOUTH});
-    const auto legacyKeyboardDevice = ControlSettings::parse(
-        "[controls]\nversion=1\nactive=default\n[profile.default]\ndevice=keyboard\ncross.key=Q\n");
-    CHECK(legacyKeyboardDevice.activeKeyboard == "default_keyboard" &&
-          legacyKeyboardDevice.activeGamepad == "default_gamepad");
-    CHECK(legacyKeyboardDevice.profiles.at("default_keyboard").device == "keyboard" &&
-          legacyKeyboardDevice.profiles.at("default_keyboard").buttons[14] == Binding{ControlKey::Q});
-    CHECK(legacyKeyboardDevice.profiles.at("default_gamepad").device == "gamepad0" &&
-          legacyKeyboardDevice.validate().empty());
-    const auto legacyInvalidDevice = ControlSettings::parse(
-        "[controls]\nversion=1\nactive=default\n[profile.default]\ndevice=bad-device\ncross.key=Q\n");
-    CHECK(legacyInvalidDevice.profiles.at("default_gamepad").device == "gamepad0" &&
-          legacyInvalidDevice.validate().empty());
-    const auto mergedLegacy = ControlSettings::parse(
-        "[Input]\nversion=1\nactive=default\n"
-        "[Input.profile.default_keyboard]\ndevice=keyboard\ncross=X\n"
-        "[Input.profile.default_gamepad]\ndevice=gamepad0\ncross=EAST\n"
-        "[Input.profile.default]\ndevice=0\ncross.key=Q\ncross.pad=SOUTH\nlx.deadzone=0.25\n");
-    CHECK(mergedLegacy.active == "default_keyboard");
-    CHECK(mergedLegacy.activeKeyboard == "default_keyboard" && mergedLegacy.activeGamepad == "default_gamepad");
-    CHECK(mergedLegacy.activeKeyboardProfile().buttons[14] == Binding{ControlKey::Q});
-    CHECK(mergedLegacy.activeGamepadProfile().buttons[14] == Binding{PadToken::SOUTH});
-    CHECK(mergedLegacy.activeKeyboardProfile().axes[0].deadzone == 0.25 &&
-          mergedLegacy.activeGamepadProfile().axes[0].deadzone == 0.25);
-    const auto mergedLegacyGamepadIndex = ControlSettings::parse(
-        "[Input.profile.default_gamepad]\ndevice=gamepad0\n"
-        "[Input.profile.default]\ndevice=2\ncross.pad=SOUTH\n");
-    CHECK(mergedLegacyGamepadIndex.activeGamepadProfile().device == "gamepad2");
-    CHECK(mergedLegacyGamepadIndex.validate().empty());
-    const auto longLegacyNames = ControlSettings::parse(
-        "[controls]\nversion=1\nactive=abcdefghijklmnopqrstuvwxyz123456\n"
-        "[profile.abcdefghijklmnopqrstuvwxyz123456]\ndevice=2\ncross.pad=SOUTH\n"
-        "[profile.shared-prefix-abcdefghijklmnopq]\ndevice=1\ncross.pad=EAST\n"
-        "[profile.shared-prefix-abcdefghijklmnopr]\ndevice=3\ncross.pad=NORTH\n");
-    CHECK(longLegacyNames.validate().empty());
-    CHECK(longLegacyNames.activeKeyboardProfile().device == "keyboard");
-    CHECK(longLegacyNames.activeGamepadProfile().device == "gamepad2");
-    CHECK(longLegacyNames.activeKeyboard.size() <= 32 && longLegacyNames.activeGamepad.size() <= 32);
-    CHECK(longLegacyNames.profiles.size() == 6);
     CHECK(ControlSettings::parse("; comment\n# comment\n[other]\nabc=1\n[controls]\nversion=1\nactive=gone\n[profile.zed]\ndevice=99\nwat=x\n").active == "zed");
     CHECK(ControlSettings::parse("[controls]\nversion=2\n[profile.default]\n").serialize() == defaults.serialize());
     const auto brokenHeader = ControlSettings::parse("[profile.default]\ncross=X\n[profile.other\ncross=Q\n");
@@ -180,7 +141,7 @@ int main() {
     invalid.profiles["default_keyboard"].axes[0].deadzone = 2;
     CHECK(!invalid.validate().empty());
     invalid = defaults;
-    invalid.profiles["default_keyboard"].buttons[0] = Binding{PadToken::SOUTH};
+    invalid.profiles["default_keyboard"].buttons[0] = Binding{PadToken::CROSS};
     CHECK(!invalid.validate().empty());
     invalid = defaults;
     invalid.profiles["default_gamepad"].buttons[0] = Binding{ControlKey::X};
@@ -191,8 +152,8 @@ int main() {
     CHECK(conflict.findConflicts().size() == 1);
     conflict = defaults;
     conflict.active = "default_gamepad";
-    conflict.profiles["default_gamepad"].buttons[0] = Binding{PadToken::SOUTH};
-    conflict.profiles["default_gamepad"].directions[0][0] = Binding{PadToken::SOUTH};
+    conflict.profiles["default_gamepad"].buttons[0] = Binding{PadToken::CROSS};
+    conflict.profiles["default_gamepad"].directions[0][0] = Binding{PadToken::CROSS};
     CHECK(conflict.findConflicts().size() == 1);
 
     RawInputState raw;
@@ -213,7 +174,7 @@ int main() {
 
     // Keyboard profiles ignore gamepad input, and gamepad profiles ignore keyboard input.
     raw.gamepadConnected = true;
-    raw.padButtons[static_cast<std::size_t>(PhysicalPadButton::South)] = true;
+    raw.padButtons[static_cast<std::size_t>(PhysicalPadButton::Cross)] = true;
     raw.padAxes[0] = 0.15f;
     CHECK((mapInput(p, raw).buttons & (1u << 14)) != 0 && mapInput(p, raw).axes[2] == 127);
     auto gpProfile = ControlSettings::defaultProfile("gamepad3");
@@ -252,9 +213,9 @@ int main() {
     raw.padAxes[0] = 0.8f;
     mapped = mapInput(remapped, raw);
     CHECK((mapped.buttons & 1u) == 0);
-    remapped.directions[0][0] = Binding{PadToken::SOUTH};
+    remapped.directions[0][0] = Binding{PadToken::CROSS};
     remapped.directions[0][1] = Binding{PadToken::None};
-    raw.padButtons[static_cast<std::size_t>(PhysicalPadButton::South)] = true;
+    raw.padButtons[static_cast<std::size_t>(PhysicalPadButton::Cross)] = true;
     raw.padAxes[0] = 0;
     CHECK(mapInput(remapped, raw).axes[2] == 0);
 
@@ -272,7 +233,9 @@ int main() {
     RawInputState both;
     both.keyDown[static_cast<std::size_t>(ControlKey::Q)] = true;
     both.gamepadConnected = true;
-    both.padButtons[static_cast<std::size_t>(PhysicalPadButton::South)] = true;
-    const auto combined = mapInput(legacy.activeKeyboardProfile(), legacy.activeGamepadProfile(), both);
+    both.padButtons[static_cast<std::size_t>(PhysicalPadButton::Cross)] = true;
+    auto keyboard = ControlSettings::defaultProfile("keyboard");
+    auto gamepad = ControlSettings::defaultProfile("gamepad0");
+    const auto combined = mapInput(keyboard, gamepad, both);
     CHECK((combined.buttons & (1u << 14)) == 0);
 }

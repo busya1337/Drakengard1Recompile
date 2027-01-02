@@ -175,7 +175,7 @@ int main() {
 int main() {
     using namespace drakengard;
     auto profile=ControlSettings::defaultProfile("gamepad0");
-    profile.buttons[14]=Binding{PadToken::SOUTH};
+    profile.buttons[14]=Binding{PadToken::CROSS};
     bool previousConnected=false;
     RawInputState raw{}; raw.gamepadConnected=true; raw.padButtons[0]=true;
     assert(!hostFallbackPadDisconnected(true,true,previousConnected,raw.gamepadConnected));
@@ -215,7 +215,7 @@ int main() {
 int main() {
     using namespace drakengard;
     auto profile=ControlSettings::defaultProfile("gamepad0");
-    profile.buttons[14]=Binding{PadToken::SOUTH};
+    profile.buttons[14]=Binding{PadToken::CROSS};
     RawInputState raw{}; raw.gamepadConnected=true; raw.padTapped[0]=true;
     auto mapped=mapInput(profile,raw);
     assert((mapped.buttons&(1u<<14))==0);

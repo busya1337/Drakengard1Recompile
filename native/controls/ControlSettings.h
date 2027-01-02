@@ -25,13 +25,13 @@ inline bool isReservedControlKey(ControlKey key) {
 }
 
 enum class PadToken {
-    None, SOUTH, EAST, NORTH, WEST, L1, R1, L2, R2, L3, R3, START, SELECT,
+    None, CROSS, CIRCLE, SQUARE, TRIANGLE, L1, R1, L2, R2, L3, R3, START, SELECT,
     DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT, LX_NEG, LX_POS, LY_NEG, LY_POS,
     RX_NEG, RX_POS, RY_NEG, RY_POS, Count
 };
 
 enum class PhysicalPadButton {
-    South, East, North, West, DpadUp, DpadDown, DpadLeft, DpadRight,
+    Cross, Circle, Triangle, Square, DpadUp, DpadDown, DpadLeft, DpadRight,
     Start, Select, L1, R1, L2, R2, L3, R3
 };
 

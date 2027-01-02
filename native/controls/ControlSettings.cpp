@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
-#include <cstdint>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -19,7 +18,7 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ControlKey::Coun
     "LeftShift", "RightShift", "LeftCtrl", "RightCtrl", "LeftAlt", "RightAlt"
 };
 constexpr std::array<std::string_view, static_cast<std::size_t>(PadToken::Count)> padNames{
-    "None", "SOUTH", "EAST", "NORTH", "WEST", "L1", "R1", "L2", "R2", "L3", "R3", "START", "SELECT", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT",
+    "None", "CROSS", "CIRCLE", "SQUARE", "TRIANGLE", "L1", "R1", "L2", "R2", "L3", "R3", "START", "SELECT", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT",
     "LX-", "LX+", "LY-", "LY+", "RX-", "RX+", "RY-", "RY+"
 };
 constexpr std::array<std::string_view, 16> buttonNames{
@@ -29,7 +28,7 @@ constexpr std::array<std::string_view, 16> buttonNames{
 constexpr std::array<std::string_view, 4> axisNames{"lx", "ly", "rx", "ry"};
 constexpr std::array<PadToken, 16> buttonTokens{
     PadToken::SELECT, PadToken::L3, PadToken::R3, PadToken::START, PadToken::DPAD_UP, PadToken::DPAD_RIGHT, PadToken::DPAD_DOWN, PadToken::DPAD_LEFT,
-    PadToken::L2, PadToken::R2, PadToken::L1, PadToken::R1, PadToken::NORTH, PadToken::EAST, PadToken::SOUTH, PadToken::WEST
+    PadToken::L2, PadToken::R2, PadToken::L1, PadToken::R1, PadToken::TRIANGLE, PadToken::CIRCLE, PadToken::CROSS, PadToken::SQUARE
 };
 constexpr std::array<ControlKey, 16> buttonKeys{
     ControlKey::Backspace, ControlKey::Num2, ControlKey::Num4, ControlKey::Enter, ControlKey::Up, ControlKey::Right, ControlKey::Down, ControlKey::Left,
@@ -49,16 +48,6 @@ bool safeProfileName(std::string_view name) {
     return std::all_of(name.begin(), name.end(), [](unsigned char c) {
         return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
     });
-}
-
-std::string legacyProfileName(std::string_view name, std::string_view suffix) {
-    if (name.size() + suffix.size() + 1 <= 32) return std::string(name) + "_" + std::string(suffix);
-    std::uint64_t hash = 14695981039346656037ull;
-    for (const unsigned char c : name) hash = (hash ^ c) * 1099511628211ull;
-    std::ostringstream out;
-    out << name.substr(0, 32 - suffix.size() - 18) << '_' << std::hex << std::setw(16)
-        << std::setfill('0') << hash << '_' << suffix;
-    return out.str();
 }
 
 bool parseInt(std::string_view text, int& value) {
@@ -83,10 +72,7 @@ bool parseBindingValue(std::string_view device, std::string_view value, Binding&
     if (isKeyboardDevice(device)) {
         const auto key = parseControlKey(value);
         if (controlKeyName(key) != value) return false;
-        if (isReservedControlKey(key)) {
-            out = Binding{ControlKey::None};
-            return true;
-        }
+        if (isReservedControlKey(key)) return false;
         out = key;
         return true;
     }
@@ -195,7 +181,6 @@ ControlSettings ControlSettings::parse(std::string_view text) {
     auto result = defaults();
     std::map<std::string, ControlProfile> parsed;
     std::map<std::string, std::string> profileDevices;
-    std::map<std::string, bool> legacyProfiles;
     {
         // The device can appear after any binding in sorted INI files; resolve it first.
         std::istringstream pre{std::string(text)};
@@ -221,6 +206,7 @@ ControlSettings ControlSettings::parse(std::string_view text) {
             const auto equals = item.find('=');
             if (equals == std::string::npos) continue;
             const auto key = trim(std::string_view(item).substr(0, equals));
+            if (key != "device") continue;
             const auto prefix = preSection.starts_with("Input.profile.") ? 14
                 : preSection.starts_with("profile.") ? 8 : std::string::npos;
             if (prefix == std::string::npos) continue;
@@ -228,16 +214,10 @@ ControlSettings ControlSettings::parse(std::string_view text) {
             const auto it = profileDevices.find(name);
             if (it == profileDevices.end()) continue;
             const auto value = trim(std::string_view(item).substr(equals + 1));
-            if (key == "device") {
-                std::string next(value);
-                if (value.size() == 1 && value[0] >= '0' && value[0] <= '3') {
-                    next = "gamepad" + std::string(value);
-                    legacyProfiles[name] = true;
-                }
-                if (validInputDevice(next)) it->second = next;
-            } else if (key.ends_with(".key") || key.ends_with(".pad")) {
-                legacyProfiles[name] = true;
-            }
+            std::string next(value);
+            if (value.size() == 1 && value[0] >= '0' && value[0] <= '3')
+                next = "gamepad" + std::string(value);
+            if (validInputDevice(next)) it->second = next;
         }
     }
     std::string active = "default_keyboard";
@@ -258,14 +238,7 @@ ControlSettings ControlSettings::parse(std::string_view text) {
             const auto profilePrefix = section.starts_with("Input.profile.") ? 14 : section.starts_with("profile.") ? 8 : std::string::npos;
             if (profilePrefix != std::string::npos) {
                 const auto name = section.substr(profilePrefix);
-                if (safeProfileName(name) && legacyProfiles[name]) {
-                    const auto keyboardName = legacyProfileName(name, "keyboard");
-                    const auto gamepadName = legacyProfileName(name, "gamepad");
-                    parsed.try_emplace(keyboardName, defaultProfile("keyboard"));
-                    const auto device = profileDevices[name];
-                    auto gamepad = parsed.try_emplace(gamepadName, defaultProfile(gamepadIndex(device) >= 0 ? device : "gamepad0")).first;
-                    if (gamepadIndex(device) >= 0) gamepad->second.device = device;
-                } else if (safeProfileName(name) && !parsed.contains(name)) {
+                if (safeProfileName(name) && !parsed.contains(name)) {
                     const auto device = profileDevices.find(name);
                     parsed.emplace(name, defaultProfile(device != profileDevices.end() ? device->second : "keyboard"));
                 }
@@ -288,10 +261,7 @@ ControlSettings ControlSettings::parse(std::string_view text) {
         const auto profilePrefix = section.starts_with("Input.profile.") ? 14 : section.starts_with("profile.") ? 8 : std::string::npos;
         if (profilePrefix == std::string::npos) continue;
         const auto name = section.substr(profilePrefix);
-        const bool legacy = legacyProfiles[name];
-        const auto targetName = legacy ? legacyProfileName(name,
-            key.ends_with(".pad") ? "gamepad" : "keyboard") : name;
-        const auto p = parsed.find(targetName);
+        const auto p = parsed.find(name);
         if (p == parsed.end()) continue;
         auto& profile = p->second;
         if (key == "device") continue;
@@ -349,18 +319,12 @@ ControlSettings ControlSettings::parse(std::string_view text) {
                 }
             }
             handled = true;
-            if (legacy && (part == "deadzone" || part == "sensitivity" || part == "invert"))
-                parsed.at(legacyProfileName(name, "gamepad")).axes[i] = profile.axes[i];
         }
     }
     if (version != 1) return defaults();
     if (parsed.empty()) return defaults();
     result.profiles = std::move(parsed);
-    if (legacyProfiles[active]) {
-        result.active = legacyProfileName(active, "keyboard");
-        activeKeyboard = legacyProfileName(active, "keyboard");
-        activeGamepad = legacyProfileName(active, "gamepad");
-    } else result.active = active;
+    result.active = active;
     if (!result.profiles.contains(result.active))
         result.active = result.profiles.contains("default_keyboard") ? "default_keyboard"
             : result.profiles.contains("default") ? "default" : result.profiles.begin()->first;

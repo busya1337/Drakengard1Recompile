@@ -41,18 +41,16 @@ QString keyLabel(const QString& key) {
 }
 QString padLabel(const QString& token) {
     if (token == "None") return "—";
-    if (token == "SOUTH") return "Юг";
-    if (token == "EAST") return "Восток";
-    if (token == "NORTH") return "Север";
-    if (token == "WEST") return "Запад";
+    if (token == "CROSS") return QStringLiteral("Cross/A");
+    if (token == "CIRCLE") return QStringLiteral("Circle/B");
+    if (token == "SQUARE") return QStringLiteral("Square/X");
+    if (token == "TRIANGLE") return QStringLiteral("Triangle/Y");
     if (token.startsWith("DPAD_")) return token.mid(5);
     return token;
 }
 QString gamepadEventLabel(const QString& token) {
-    if (token == "SOUTH") return QStringLiteral("Button X");
-    if (token == "EAST") return QStringLiteral("Button O");
-    if (token == "NORTH") return QStringLiteral("Button Triangle");
-    if (token == "WEST") return QStringLiteral("Button Square");
+    if (token == "CROSS" || token == "CIRCLE" || token == "SQUARE" || token == "TRIANGLE")
+        return padLabel(token);
     if (token == "L1" || token == "R1" || token == "L2" || token == "R2" ||
         token == "L3" || token == "R3") return token;
     if (token == "START") return QStringLiteral("Start");

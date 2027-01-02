@@ -712,7 +712,7 @@ void testMenuLayout() {
                             GAMEPAD_BUTTON_MIDDLE_RIGHT,GAMEPAD_BUTTON_MIDDLE_LEFT,GAMEPAD_BUTTON_LEFT_TRIGGER_1,
                             GAMEPAD_BUTTON_RIGHT_TRIGGER_1,GAMEPAD_BUTTON_LEFT_TRIGGER_2,GAMEPAD_BUTTON_RIGHT_TRIGGER_2,
                             GAMEPAD_BUTTON_LEFT_THUMB,GAMEPAD_BUTTON_RIGHT_THUMB};
-                        constexpr PadToken tokens[]{PadToken::SOUTH,PadToken::EAST,PadToken::NORTH,PadToken::WEST,
+                        constexpr PadToken tokens[]{PadToken::CROSS,PadToken::CIRCLE,PadToken::TRIANGLE,PadToken::SQUARE,
                             PadToken::DPAD_UP,PadToken::DPAD_DOWN,PadToken::DPAD_LEFT,PadToken::DPAD_RIGHT,
                             PadToken::START,PadToken::SELECT,PadToken::L1,PadToken::R1,PadToken::L2,PadToken::R2,
                             PadToken::L3,PadToken::R3};

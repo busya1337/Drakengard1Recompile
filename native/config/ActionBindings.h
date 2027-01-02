@@ -52,7 +52,6 @@ public:
     std::vector<std::string> findConflicts() const;
     ActionBinding binding(std::string_view context, std::string_view id) const;
     bool setBinding(std::string_view context, std::string_view id, ActionBinding binding);
-    bool isDefault() const;
 
 private:
     bool preserveFormat_{false};

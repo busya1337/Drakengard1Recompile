@@ -13,10 +13,10 @@ bool keyActive(ControlKey key, const RawInputState& raw) {
 
 int physicalButton(PadToken token) {
     switch (token) {
-    case PadToken::SOUTH: return static_cast<int>(PhysicalPadButton::South);
-    case PadToken::EAST: return static_cast<int>(PhysicalPadButton::East);
-    case PadToken::NORTH: return static_cast<int>(PhysicalPadButton::North);
-    case PadToken::WEST: return static_cast<int>(PhysicalPadButton::West);
+    case PadToken::CROSS: return static_cast<int>(PhysicalPadButton::Cross);
+    case PadToken::CIRCLE: return static_cast<int>(PhysicalPadButton::Circle);
+    case PadToken::TRIANGLE: return static_cast<int>(PhysicalPadButton::Triangle);
+    case PadToken::SQUARE: return static_cast<int>(PhysicalPadButton::Square);
     case PadToken::DPAD_UP: return static_cast<int>(PhysicalPadButton::DpadUp);
     case PadToken::DPAD_DOWN: return static_cast<int>(PhysicalPadButton::DpadDown);
     case PadToken::DPAD_LEFT: return static_cast<int>(PhysicalPadButton::DpadLeft);

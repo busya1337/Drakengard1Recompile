@@ -152,21 +152,24 @@ class IniDuplicateSectionTests(unittest.TestCase):
                 candidate.validate()
 
     def test_profile_bindings_must_match_selected_device_type(self):
-        legacy_reserved = TEMPLATE.replace(
+        reserved = TEMPLATE.replace(
             "[Input.profile.default_keyboard]\ndevice=keyboard\n",
             "[Input.profile.default_keyboard]\ndevice=keyboard\nselect=F11\n")
-        Ini(legacy_reserved).validate()
+        with self.assertRaisesRegex(ValueError, "invalid Input.profile"):
+            Ini(reserved).validate()
         keyboard = TEMPLATE.replace(
             "[Input.profile.default_keyboard]\ndevice=keyboard\n",
             "[Input.profile.default_keyboard]\ndevice=keyboard\nselect=Backspace\nlx.negative=A\n")
         Ini(keyboard).validate()
         gamepad = TEMPLATE.replace(
             "[Input.profile.default_gamepad]\ndevice=gamepad0\n",
-            "[Input.profile.default_gamepad]\ndevice=gamepad0\nselect=SELECT\nlx.negative=LX-\n")
+            "[Input.profile.default_gamepad]\ndevice=gamepad0\nselect=SELECT\ncross=CROSS\nlx.negative=LX-\n")
         Ini(gamepad).validate()
         for bad in (
                 TEMPLATE.replace("[Input.profile.default_keyboard]\ndevice=keyboard\n",
-                                 "[Input.profile.default_keyboard]\ndevice=keyboard\nselect=SOUTH\n"),
+                                 "[Input.profile.default_keyboard]\ndevice=keyboard\nselect=CROSS\n"),
+                TEMPLATE.replace("[Input.profile.default_gamepad]\ndevice=gamepad0\n",
+                                 "[Input.profile.default_gamepad]\ndevice=gamepad0\ncross=SOUTH\n"),
                 TEMPLATE.replace("[Input.profile.default_gamepad]\ndevice=gamepad0\n",
                                  "[Input.profile.default_gamepad]\ndevice=gamepad0\nselect=Backspace\n")):
             with self.assertRaisesRegex(ValueError, "invalid Input.profile"):

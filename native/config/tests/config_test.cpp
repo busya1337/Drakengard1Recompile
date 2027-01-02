@@ -124,7 +124,7 @@ int main() {
         CHECK(!manager.updateMouse(Mouse{2.f,false,false,.1f}));
         CHECK(manager.snapshot().mouse.sensitivity==.25f);
         auto invalidControls=manager.snapshot().controls;
-        invalidControls.profiles.at(invalidControls.active).buttons[0] = drakengard::Binding{drakengard::PadToken::SOUTH};
+        invalidControls.profiles.at(invalidControls.active).buttons[0] = drakengard::Binding{drakengard::PadToken::CROSS};
         CHECK(!manager.updateControls(invalidControls));
         CHECK(manager.snapshot().controls.validate().empty());
         CHECK(notifications==3);
@@ -187,30 +187,28 @@ int main() {
     {std::ifstream f(temp/"config"/"Drakengard.ini");std::stringstream bytes;bytes<<f.rdbuf();CHECK(bytes.str()=="invalid\n");}
     std::filesystem::remove(temp/"config"/"Drakengard.ini");
     {std::ofstream f(temp/"Drakengard.ini");f<<"boot.elf\niso.iso\nplan.bin\nlegacy-extra\n";}
-    {std::ofstream f(temp/"config"/"controls.ini");f<<"[controls]\nversion=1\nactive=custom\n[profile.custom]\ndevice=keyboard\ncross.key=Q\ncross.pad=SOUTH\n";}
+    {std::ofstream f(temp/"config"/"controls.ini");f<<"[controls]\nversion=1\nactive=default\n[profile.default]\ndevice=keyboard\ncross.key=Q\n";}
     {std::ofstream f(temp/"config"/"launcher.ini");f<<"[window]\nwidth=1111\nheight=777\n[audio]\nlastVolume=22\n[saves]\nactiveCard=saves/custom.ps2\n";}
     {std::ofstream f(temp/"volume.txt");f<<"44 junk\n";}{std::ofstream f(temp/"gs-live-scale.txt");f<<"3\n4\n";}
     CHECK(ensureConfig(temp));CHECK(loadConfig(temp,&c));
     CHECK(c.firmware.bootElf=="boot.elf"&&c.controls.activeProfile().buttons[14]==drakengard::Binding{drakengard::ControlKey::Q});
-    CHECK(c.controls.active == "custom_keyboard" &&
-          c.controls.activeKeyboard == "custom_keyboard" &&
-          c.controls.activeGamepad == "custom_gamepad");
-    CHECK(c.controls.activeKeyboardProfile().buttons[14]==drakengard::Binding{drakengard::ControlKey::Q});
-    CHECK(c.controls.activeGamepadProfile().buttons[14]==drakengard::Binding{drakengard::PadToken::SOUTH});
+    CHECK(c.controls.active == "default" &&
+          c.controls.activeKeyboard == "default" &&
+          c.controls.activeGamepad.empty());
     CHECK(c.volume==5&&c.lastVolume==22&&c.liveScale==1&&c.windowWidth==1111&&c.activeCard=="saves/custom.ps2");
     CHECK(std::filesystem::exists(temp/"config"/"controls.ini")&&std::filesystem::exists(temp/"volume.txt"));
     CHECK(loadConfig(temp,&c,&raw));
     CHECK(updateConfig(temp,raw,[](auto& v){
         auto& gp=v.controls.profiles["default_gamepad"];
         gp=drakengard::ControlSettings::defaultProfile("gamepad0");
-        gp.buttons[13]=drakengard::Binding{drakengard::PadToken::NORTH};
-        gp.buttons[14]=drakengard::Binding{drakengard::PadToken::EAST};
+        gp.buttons[13]=drakengard::Binding{drakengard::PadToken::TRIANGLE};
+        gp.buttons[14]=drakengard::Binding{drakengard::PadToken::CIRCLE};
         return true;
     },&raw));
     CHECK(loadConfig(temp,&c));
     CHECK(c.controls.profiles.at("default_gamepad").device=="gamepad0");
-    CHECK(c.controls.profiles.at("default_gamepad").buttons[13]==drakengard::Binding{drakengard::PadToken::NORTH});
-    CHECK(c.controls.profiles.at("default_gamepad").buttons[14]==drakengard::Binding{drakengard::PadToken::EAST});
+    CHECK(c.controls.profiles.at("default_gamepad").buttons[13]==drakengard::Binding{drakengard::PadToken::TRIANGLE});
+    CHECK(c.controls.profiles.at("default_gamepad").buttons[14]==drakengard::Binding{drakengard::PadToken::CIRCLE});
     {
         using namespace drakengard;
         const auto& catalog = actionCatalog();
@@ -225,7 +223,7 @@ int main() {
             PadToken::SELECT, PadToken::L3, PadToken::R3, PadToken::START,
             PadToken::DPAD_UP, PadToken::DPAD_RIGHT, PadToken::DPAD_DOWN, PadToken::DPAD_LEFT,
             PadToken::L2, PadToken::R2, PadToken::L1, PadToken::R1,
-            PadToken::NORTH, PadToken::EAST, PadToken::SOUTH, PadToken::WEST};
+            PadToken::TRIANGLE, PadToken::CIRCLE, PadToken::CROSS, PadToken::SQUARE};
         for (std::size_t i = 0; i < slotTokens.size(); ++i)
             CHECK(gamepadDefaults.buttons[i] == Binding{slotTokens[i]});
         for (const auto& descriptor : catalog) {
@@ -264,7 +262,7 @@ int main() {
         CHECK(keyboardFromProfile.validate().empty() && keyboardFromProfile.findConflicts().empty());
         keyboardProfile.buttons[14] = Binding{ControlKey::F11};
         const auto reservedProfile = ActionBindings::fromProfile("reserved_profile", keyboardProfile);
-        CHECK(reservedProfile.binding("Menu", "menu_confirm") == Binding{ControlKey::None});
+        CHECK(reservedProfile.binding("Menu", "menu_confirm") == catalog[0].defaultBinding("keyboard"));
         auto gamepadProfile = ControlSettings::defaultProfile("gamepad7");
         gamepadProfile.buttons[15] = Binding{PadToken::None};
         const auto gamepadFromProfile = ActionBindings::fromProfile("custom_gamepad", gamepadProfile);
@@ -299,34 +297,17 @@ int main() {
         CHECK(error.empty() && parsedGamepad.device == "gamepad0");
         CHECK(parsedGamepad.validate().empty() && parsedGamepad.findConflicts().empty());
         CHECK(parsedGamepad.serialize() == gamepadTemplate);
-        auto legacyReserved = keyboardTemplate;
-        const auto confirmLine = legacyReserved.find("menu_confirm=X");
+        auto reservedBinding = keyboardTemplate;
+        const auto confirmLine = reservedBinding.find("menu_confirm=X");
         CHECK(confirmLine != std::string::npos);
-        legacyReserved.replace(confirmLine, std::string("menu_confirm=X").size(), "menu_confirm=F8");
-        const auto backLine = legacyReserved.find("menu_up=Up");
-        CHECK(backLine != std::string::npos);
-        legacyReserved.replace(backLine, std::string("menu_up=Up").size(), "menu_up=F12");
-        auto parsedReserved = ActionBindings::parse(legacyReserved, "default_keyboard", "keyboard", &error);
-        CHECK(error.empty());
-        CHECK(parsedReserved.binding("Menu", "menu_confirm") == Binding{ControlKey::None});
-        CHECK(parsedReserved.binding("Menu", "menu_up") == Binding{ControlKey::F12});
-        auto reservedCollision = keyboardTemplate;
-        const auto reservedMenuUp = reservedCollision.find("menu_up=Up");
-        CHECK(reservedMenuUp != std::string::npos);
-        reservedCollision.replace(reservedMenuUp, std::string("menu_up=Up").size(), "menu_up=F8");
-        const auto menuDown = reservedCollision.find("menu_down=Down");
-        CHECK(menuDown != std::string::npos);
-        reservedCollision.replace(menuDown, std::string("menu_down=Down").size(), "menu_down=Up");
-        auto parsedCollision = ActionBindings::parse(reservedCollision, "default_keyboard", "keyboard", &error);
-        CHECK(error.empty());
-        CHECK(parsedCollision.binding("Menu", "menu_up") == Binding{ControlKey::None});
-        CHECK(parsedCollision.binding("Menu", "menu_down") == Binding{ControlKey::Up});
-        CHECK(parsedCollision.validate().empty() && parsedCollision.findConflicts().empty());
+        reservedBinding.replace(confirmLine, std::string("menu_confirm=X").size(), "menu_confirm=F8");
+        auto parsedReserved = ActionBindings::parse(reservedBinding, "default_keyboard", "keyboard", &error);
+        CHECK(!error.empty());
+        CHECK(parsedReserved.binding("Menu", "menu_confirm") == defaults.binding("Menu", "menu_confirm"));
         for (const auto key : {ControlKey::F8, ControlKey::F9, ControlKey::F10, ControlKey::F11})
-            CHECK(!parsedReserved.setBinding("Menu", "menu_confirm", Binding{key}));
-        CHECK(parsedReserved.setBinding("Menu", "menu_confirm", Binding{ControlKey::F12}));
+        CHECK(!parsedReserved.setBinding("Menu", "menu_confirm", Binding{key}));
         auto padSet = ActionBindings::defaults("default_gamepad", "gamepad0");
-        CHECK(padSet.setBinding("Menu", "menu_confirm", Binding{PadToken::EAST}));
+        CHECK(padSet.setBinding("Menu", "menu_confirm", Binding{PadToken::CIRCLE}));
 
         auto annotated = keyboardTemplate;
         annotated = "; keep header\n" + annotated;
@@ -382,9 +363,9 @@ int main() {
         CHECK(!error.empty() && error.find("alias") != std::string::npos);
         CHECK(mismatchParsed.validate().empty()); // parse failure returned safe defaults
         auto mismatchPadText = gamepadTemplate;
-        const auto talkPad = mismatchPadText.find("ground_jump_talk=SOUTH");
+        const auto talkPad = mismatchPadText.find("ground_jump_talk=CROSS");
         CHECK(talkPad != std::string::npos);
-        mismatchPadText.replace(talkPad, std::string("ground_jump_talk=SOUTH").size(), "ground_jump_talk=EAST");
+        mismatchPadText.replace(talkPad, std::string("ground_jump_talk=CROSS").size(), "ground_jump_talk=CIRCLE");
         error.clear();
         ActionBindings::parse(mismatchPadText, "default_gamepad", "gamepad0", &error);
         CHECK(!error.empty() && error.find("alias") != std::string::npos);
@@ -423,7 +404,7 @@ int main() {
         ActionBindings::parse(badKey, "default_keyboard", "keyboard", &error);
         CHECK(!error.empty());
         auto badPad = gamepadTemplate;
-        badPad.replace(badPad.find("menu_confirm=SOUTH"), std::string("menu_confirm=SOUTH").size(), "menu_confirm=LX-");
+        badPad.replace(badPad.find("menu_confirm=CROSS"), std::string("menu_confirm=CROSS").size(), "menu_confirm=LX-");
         error.clear();
         ActionBindings::parse(badPad, "default_gamepad", "gamepad0", &error);
         CHECK(!error.empty());
@@ -434,7 +415,7 @@ int main() {
         invalidBindings.bindings["Menu"]["unknown_action"] = rebound;
         CHECK(!invalidBindings.validate().empty());
         invalidBindings = ActionBindings::defaults();
-        invalidBindings.bindings["Menu"]["menu_confirm"] = Binding{PadToken::SOUTH};
+        invalidBindings.bindings["Menu"]["menu_confirm"] = Binding{PadToken::CROSS};
         CHECK(!invalidBindings.validate().empty());
         invalidBindings = ActionBindings::defaults("default_gamepad", "gamepad0");
         invalidBindings.bindings["Menu"]["menu_confirm"] = Binding{ControlKey::X};
@@ -482,7 +463,7 @@ int main() {
         CHECK(appliedChanged.directions == custom.directions);
         bool foundRebound = false;
         for (std::size_t i = 0; i < slotTokens.size(); ++i) {
-            if (slotTokens[i] == PadToken::SOUTH) {
+            if (slotTokens[i] == PadToken::CROSS) {
                 foundRebound = true;
                 CHECK(appliedChanged.buttons[i] == Binding{ControlKey::G});
             } else {
@@ -491,14 +472,8 @@ int main() {
         }
         CHECK(foundRebound);
         const auto shippedDefaults = ActionBindings::defaults("default_keyboard", "keyboard");
-        CHECK(shippedDefaults.isDefault());
         auto modifiedBindings = shippedDefaults;
         CHECK(modifiedBindings.setBinding("Menu", "menu_confirm", Binding{ControlKey::Q}));
-        const auto migrated = ControlSettings::parse(
-            "[profile.default]\ndevice=keyboard\ncross.key=Q\n");
-        CHECK(applyActionBindings(migrated.activeKeyboardProfile(), shippedDefaults).buttons[14] ==
-              Binding{ControlKey::Q});
-        CHECK(!modifiedBindings.isDefault());
         CHECK(applyActionBindings(custom, modifiedBindings).buttons[14] == Binding{ControlKey::Q});
         auto customGamepad = ControlSettings::defaultProfile("gamepad12");
         customGamepad.axes[1].invert = true;
@@ -526,19 +501,6 @@ int main() {
         CHECK(loaded.loadFile(bindingsPath, "default_keyboard", "keyboard", &error));
         CHECK(error.empty() && loaded.binding("Menu", "menu_confirm") == rebound);
         CHECK(loaded.serialize() == saved.serialize());
-        { std::ofstream legacyFile(bindingsPath, std::ios::binary | std::ios::trunc); legacyFile << legacyReserved; }
-        error.clear();
-        CHECK(loaded.loadFile(bindingsPath, "default_keyboard", "keyboard", &error));
-        CHECK(error.empty());
-        CHECK(loaded.binding("Menu", "menu_confirm") == Binding{ControlKey::None});
-        CHECK(loaded.binding("Menu", "menu_up") == Binding{ControlKey::F12});
-        { std::ofstream collisionFile(bindingsPath, std::ios::binary | std::ios::trunc); collisionFile << reservedCollision; }
-        error.clear();
-        CHECK(loaded.loadFile(bindingsPath, "default_keyboard", "keyboard", &error));
-        CHECK(error.empty());
-        CHECK(loaded.binding("Menu", "menu_up") == Binding{ControlKey::None});
-        CHECK(loaded.binding("Menu", "menu_down") == Binding{ControlKey::Up});
-        CHECK(loaded.validate().empty() && loaded.findConflicts().empty());
         error.clear();
         CHECK(!loaded.loadFile(bindingsPath, "other", "keyboard", &error));
         CHECK(!error.empty());

@@ -444,9 +444,10 @@ private slots:
         QCOMPARE(controller.activeControlProfile(), QString("profile2"));
         QCOMPARE(controller.controlDevice(), QString("gamepad0"));
         QCOMPARE(controller.controlCaptureKind(), QString("pad"));
-        QVERIFY(captureActionPad(controller, "Menu", "menu_confirm", "SOUTH"));
-        QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("SOUTH"));
-        QCOMPARE(actionRow(controller, "menu_confirm").value("tokenLabel").toString(), QString("Юг"));
+        QVERIFY(captureActionPad(controller, "Menu", "menu_confirm", "CROSS"));
+        QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("CROSS"));
+        QCOMPARE(actionRow(controller, "menu_confirm").value("tokenLabel").toString(), QString("Cross/A"));
+        QCOMPARE(actionRow(controller, "menu_confirm").value("outputLabel").toString(), QString("Cross/A"));
         QVERIFY(controller.saveActionBindings());
         QVERIFY(!controller.actionBindingsDirty());
         controller.deleteControlProfile("profile2");
@@ -484,16 +485,16 @@ private slots:
         QVERIFY(controller.controlsError().contains("не соответствует"));
         controller.startCapture("button:0", "pad");
         QVERIFY(controller.capturing());
-        controller.capturePadToken("EAST");
+        controller.capturePadToken("CIRCLE");
         QVERIFY(!controller.capturing());
-        QCOMPARE(controller.controlBindings()[0].toMap()["token"].toString(), "EAST");
-        QCOMPARE(controller.controlBindings()[0].toMap()["tokenLabel"].toString(), "Восток");
+        QCOMPARE(controller.controlBindings()[0].toMap()["token"].toString(), "CIRCLE");
+        QCOMPARE(controller.controlBindings()[0].toMap()["tokenLabel"].toString(), "Circle/B");
         QSignalSpy padActions(&controller, &launcher::LauncherController::gamepadAction);
         controller.startCapture("button:0", "pad");
         action(controller, 5);
         QVERIFY(controller.capturing());
         QCOMPARE(padActions.count(), 0);
-        controller.capturePadToken("EAST");
+        controller.capturePadToken("CIRCLE");
         QVERIFY(!controller.capturing());
         const QString bindingBeforeCombo = controller.controlBindings()[0].toMap()["token"].toString();
         controller.startCapture("button:0", "pad");
@@ -534,12 +535,12 @@ private slots:
 
         controller.startCapture("button:0", "pad");
         controller.handlePadRawButton("START", {"START"});
-        controller.handlePadRawButton("SOUTH", {"START", "SOUTH"});
+        controller.handlePadRawButton("CROSS", {"START", "CROSS"});
         QVERIFY(!controller.capturing());
-        QCOMPARE(controller.controlBindings()[0].toMap()["token"].toString(), "SOUTH");
+        QCOMPARE(controller.controlBindings()[0].toMap()["token"].toString(), "CROSS");
         controller.handlePadRawState({});
         controller.startCapture("button:0", "pad");
-        controller.capturePadToken("SOUTH");
+        controller.capturePadToken("CROSS");
         QVERIFY(!controller.capturing());
         QVERIFY(!controller.controlConflicts().isEmpty());
         QVERIFY(!controller.saveControls());
@@ -563,7 +564,7 @@ private slots:
         QVERIFY(QFileInfo::exists(bindingsPath));
         const QByteArray bindingsText = readBytes(bindingsPath);
         QVERIFY(bindingsText.contains("[Bindings]\nversion=2\nprofile=profile1\ndevice=gamepad7"));
-        QVERIFY(bindingsText.contains("menu_confirm=SOUTH"));
+        QVERIFY(bindingsText.contains("menu_confirm=CROSS"));
 
         controller.stepControlDevice(1);
         QCOMPARE(controller.controlDevice(), QString("keyboard"));
@@ -723,7 +724,7 @@ private slots:
         QCOMPARE(readBytes(path), external);
     }
 
-    void reservedHotkeysCannotBeCapturedAndLegacyBindingsAreIgnored() {
+    void reservedHotkeysCannotBeCapturedAndReservedBindingsAreRejected() {
         Fixture f;
         QVERIFY(f.create());
         QVERIFY(f.install(f.iso, {}, {}));
@@ -732,23 +733,23 @@ private slots:
                        "device=keyboard\ncross=F11\nlx.negative=F9");
         QVERIFY(writeFile(launcher::GameConfig::configPath(f.root), config));
         const QString bindingsPath = f.root + "/config/Bindings.default_keyboard.ini";
-        auto legacy = drakengard::ActionBindings::defaults().serialize();
-        legacy.replace(legacy.find("menu_confirm=X"), std::string("menu_confirm=X").size(), "menu_confirm=F10");
-        legacy.replace(legacy.find("menu_up=Up"), std::string("menu_up=Up").size(), "menu_up=F12");
-        QVERIFY(writeFile(bindingsPath, QByteArray::fromStdString(legacy)));
+        auto bindings = drakengard::ActionBindings::defaults().serialize();
+        bindings.replace(bindings.find("menu_confirm=X"), std::string("menu_confirm=X").size(), "menu_confirm=F10");
+        bindings.replace(bindings.find("menu_up=Up"), std::string("menu_up=Up").size(), "menu_up=F12");
+        QVERIFY(writeFile(bindingsPath, QByteArray::fromStdString(bindings)));
 
         launcher::LauncherController controller(f.root, f.expected);
         QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
-        QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("None"));
-        QCOMPARE(actionRow(controller, "menu_up").value("token").toString(), QString("F12"));
-        QCOMPARE(controller.controlBindings().at(14).toMap().value("token").toString(), QString("None"));
-        QCOMPARE(controller.controlBindings().at(16).toMap().value("token").toString(), QString("None"));
+        QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("X"));
+        QCOMPARE(actionRow(controller, "menu_up").value("token").toString(), QString("Up"));
+        QCOMPARE(controller.controlBindings().at(14).toMap().value("token").toString(), QString("X"));
+        QCOMPARE(controller.controlBindings().at(16).toMap().value("token").toString(), QString("A"));
 
         controller.startCapture("action:menu_confirm", "key");
         for (const auto key : {Qt::Key_F8, Qt::Key_F9, Qt::Key_F10, Qt::Key_F11}) {
             controller.captureKey(key);
             QVERIFY(controller.capturing());
-            QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("None"));
+            QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("X"));
         }
         controller.captureKey(Qt::Key_F12);
         QVERIFY(!controller.capturing());
@@ -758,7 +759,7 @@ private slots:
         for (const auto key : {Qt::Key_F8, Qt::Key_F9, Qt::Key_F10, Qt::Key_F11}) {
             controller.captureKey(key);
             QVERIFY(controller.capturing());
-            QCOMPARE(controller.controlBindings().at(14).toMap().value("token").toString(), QString("None"));
+            QCOMPARE(controller.controlBindings().at(14).toMap().value("token").toString(), QString("X"));
         }
         controller.captureKey(Qt::Key_F12);
         QVERIFY(!controller.capturing());
@@ -1286,8 +1287,8 @@ private slots:
         QCOMPARE(firstAction.value("label").toString(), QString("Подтвердить / выбрать"));
         QCOMPARE(firstAction.value("token").toString(), QString("X"));
         QCOMPARE(firstAction.value("tokenLabel").toString(), QString("X"));
-        QCOMPARE(firstAction.value("outputToken").toString(), QString("SOUTH"));
-        QCOMPARE(firstAction.value("outputLabel").toString(), QString("Юг"));
+        QCOMPARE(firstAction.value("outputToken").toString(), QString("CROSS"));
+        QCOMPARE(firstAction.value("outputLabel").toString(), QString("Cross/A"));
 
         QVERIFY(controller.selectActionContext("Menu"));
         const auto activeRows = controller.actionBindings();
@@ -1356,7 +1357,7 @@ private slots:
         QVERIFY(controller.gamepadLeftTrigger() >= 0.0 && controller.gamepadLeftTrigger() <= 1.0);
         QVERIFY(controller.gamepadRightTrigger() >= 0.0 && controller.gamepadRightTrigger() <= 1.0);
         controller.refreshGamepad();
-        controller.handlePadRawState({"SOUTH"});
+        controller.handlePadRawState({"CROSS"});
         auto log = controller.gamepadEventLog();
         QCOMPARE(log.size(), 1);
         auto event = log.at(0).toMap();
@@ -1367,10 +1368,10 @@ private slots:
         for (int i : {0, 1, 3, 4, 6, 7, 8}) QVERIFY(eventTime.at(i).isDigit());
         QCOMPARE(controller.gamepadSourceLabel(), QString("Геймпад 1"));
         QCOMPARE(event.value("device").toString(), QString("Геймпад 1"));
-        QCOMPARE(event.value("event").toString(), QString("Button X"));
+        QCOMPARE(event.value("event").toString(), QString("Cross/A"));
         QCOMPARE(event.value("value").toString(), QString("Pressed"));
 
-        controller.handlePadRawState({"SOUTH", "START"});
+        controller.handlePadRawState({"CROSS", "START"});
         log = controller.gamepadEventLog();
         QCOMPARE(log.size(), 2);
         event = log.at(1).toMap();
@@ -1382,7 +1383,7 @@ private slots:
         log = controller.gamepadEventLog();
         QCOMPARE(log.size(), 3);
         event = log.at(2).toMap();
-        QCOMPARE(event.value("event").toString(), QString("Button X"));
+        QCOMPARE(event.value("event").toString(), QString("Cross/A"));
         QCOMPARE(event.value("value").toString(), QString("Released"));
         QCOMPARE(event.value("device").toString(), QString("Геймпад 1"));
 
@@ -1687,10 +1688,10 @@ private slots:
         QCOMPARE(controller.controlAxes().at(0).toMap().value("sensitivity").toDouble(), 1.0);
         QVERIFY(!controller.controlAxes().at(0).toMap().value("invert").toBool());
 
-        controller.handlePadRawState({"SOUTH"});
+        controller.handlePadRawState({"CROSS"});
         QCoreApplication::processEvents();
         QCOMPARE(logList->property("count").toInt(), 1);
-        controller.handlePadRawState({"SOUTH", "START"});
+        controller.handlePadRawState({"CROSS", "START"});
         QCoreApplication::processEvents();
         QCOMPARE(logList->property("count").toInt(), 2);
         controller.handlePadRawState({"START"});
@@ -1803,8 +1804,7 @@ private slots:
         QCOMPARE(profileCombo->property("options").toStringList(), (QStringList{"default_gamepad", "profile1"}));
         QCOMPARE(profileCombo->property("currentIndex").toInt(), 1);
         QVERIFY(deleteButton->property("enabled").toBool());
-        QTRY_VERIFY_WITH_TIMEOUT(findItem("binding-0") && findItem("binding-0")->property("text").toString() == QString("Юг"), 2000);
-        QVERIFY(!findItem("binding-0")->property("text").toString().contains("/"));
+        QTRY_VERIFY_WITH_TIMEOUT(findItem("binding-0") && findItem("binding-0")->property("text").toString() == QString("Cross/A"), 2000);
 
         root->setProperty("focusZone", 1);
         root->setProperty("contentIndex", 9);
@@ -1818,7 +1818,7 @@ private slots:
         QVERIFY(root->findChild<QObject*>("capturePrompt")->property("text").toString().contains("START + SELECT"));
         controller.captureKey(Qt::Key_F6);
         QVERIFY(controller.capturing());
-        controller.capturePadToken("SOUTH");
+        controller.capturePadToken("CROSS");
         QCoreApplication::processEvents();
         QVERIFY(!controller.capturing());
         QVERIFY(!overlay->property("visible").toBool());
@@ -3056,17 +3056,17 @@ private slots:
         QVERIFY(f.create());
         QVERIFY(f.install(f.iso, {}, {}));
         auto bindings = drakengard::ActionBindings::defaults("default_gamepad", "gamepad2");
-        QVERIFY(bindings.setBinding("Menu", "menu_confirm", drakengard::PadToken::SOUTH));
+        QVERIFY(bindings.setBinding("Menu", "menu_confirm", drakengard::PadToken::CROSS));
         const QString bindingsPath = f.root + "/config/Bindings.default_gamepad.ini";
         const auto serialized = bindings.serialize();
-        QVERIFY(serialized.find("menu_confirm=SOUTH") != std::string::npos);
+        QVERIFY(serialized.find("menu_confirm=CROSS") != std::string::npos);
         QVERIFY(writeFile(bindingsPath, QByteArray(serialized.data(), static_cast<qsizetype>(serialized.size()))));
         const QString stub = f.root + "/Drakengard";
         const QString config = launcher::GameConfig::configPath(f.root);
         const QByteArray script = QString("#!/bin/sh\n"
             "sed -i 's/active=default_keyboard/active=default_gamepad/; s/device=gamepad0/device=gamepad2/' '%1'\n"
             "printf '\\n[Mouse]\\nsensitivity=0.37\\ninvert_x=1\\ninvert_y=0\\ncenter_rate=0.42\\n' >> '%1'\n"
-            "sed -i 's/=SOUTH/=EAST/g' '%2'\n")
+            "sed -i 's/=CROSS/=CIRCLE/g' '%2'\n")
             .arg(config, bindingsPath).toUtf8();
         QVERIFY(writeFile(stub, script));
         QVERIFY(QFile::setPermissions(stub, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
@@ -3084,12 +3084,12 @@ private slots:
         QVERIFY(controller.mouseInvertX());
         QVERIFY(qAbs(controller.mouseCenterRate() - 0.42) < 0.001);
         QVERIFY2(controller.actionBindingsError().isEmpty(), qPrintable(controller.actionBindingsError()));
-        QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("EAST"));
+        QCOMPARE(actionRow(controller, "menu_confirm").value("token").toString(), QString("CIRCLE"));
         controller.adjustAxisSensitivity(0, true);
         QVERIFY(controller.saveControls());
         QVERIFY(readBytes(config).contains("sensitivity=0.37"));
         QVERIFY(readBytes(config).contains("invert_x=1"));
-        QVERIFY(readBytes(bindingsPath).contains("menu_confirm=EAST"));
+        QVERIFY(readBytes(bindingsPath).contains("menu_confirm=CIRCLE"));
     }
 
     void gamepadIsSuppressedUntilStubProcessFinishes() {

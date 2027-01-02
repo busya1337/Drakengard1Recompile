@@ -8,12 +8,12 @@ _KEY = re.compile(r"^\s*([^=:#\s][^=:]*?)\s*=\s*(.*?)\s*$")
 _CONTROL_KEY_NAMES = frozenset("""
 None A B C D E F G H I J K L M N O P Q R S T U V W X Y Z
 0 1 2 3 4 5 6 7 8 9 Up Down Left Right Enter Backspace Tab Space Escape
-F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 Insert Delete Home End PageUp PageDown
+F1 F2 F3 F4 F5 F6 F7 F12 Insert Delete Home End PageUp PageDown
 Minus Equal LeftBracket RightBracket Backslash Semicolon Apostrophe Comma Period Slash Grave
 LeftShift RightShift LeftCtrl RightCtrl LeftAlt RightAlt
 """.split())
 _PAD_TOKEN_NAMES = frozenset("""
-None SOUTH EAST NORTH WEST L1 R1 L2 R2 L3 R3 START SELECT
+None CROSS CIRCLE SQUARE TRIANGLE L1 R1 L2 R2 L3 R3 START SELECT
 DPAD_UP DPAD_DOWN DPAD_LEFT DPAD_RIGHT LX- LX+ LY- LY+ RX- RX+ RY- RY+
 """.split())
 _BUTTON_NAMES = frozenset("""

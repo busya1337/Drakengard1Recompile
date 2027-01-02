@@ -105,8 +105,8 @@ struct GamepadInput::Backend::Impl {
         default: break;
         }
         updateDpad();
-        state.accept = raw.buttons[RawGamepadMapper::South];
-        state.back = raw.buttons[RawGamepadMapper::East];
+        state.accept = raw.buttons[RawGamepadMapper::Cross];
+        state.back = raw.buttons[RawGamepadMapper::Circle];
         state.start = raw.buttons[RawGamepadMapper::Start];
         state.select = raw.buttons[RawGamepadMapper::Select];
         state.up = raw.buttons[RawGamepadMapper::DpadUp];

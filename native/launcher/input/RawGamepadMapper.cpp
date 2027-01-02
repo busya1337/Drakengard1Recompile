@@ -6,7 +6,7 @@
 namespace drakengard {
 namespace {
 constexpr const char* buttonTokens[] = {
-    "SOUTH", "EAST", "NORTH", "WEST", "L1", "R1", "L2", "R2", "L3", "R3",
+    "CROSS", "CIRCLE", "TRIANGLE", "SQUARE", "L1", "R1", "L2", "R2", "L3", "R3",
     "START", "SELECT", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"
 };
 }
@@ -19,11 +19,11 @@ bool RawGamepadMapper::isXboxEvdevDriver(const QString& canonicalDriverPath)
 bool RawGamepadMapper::mapLinuxFaceButton(unsigned code, bool xboxLayout, Button& button)
 {
     switch (code) {
-    case 0x130: button = South; return true; // BTN_SOUTH
-    case 0x131: button = East; return true;  // BTN_EAST
+    case 0x130: button = Cross; return true; // BTN_SOUTH
+    case 0x131: button = Circle; return true;  // BTN_EAST
     // xpad reports physical X/Y as BTN_X/BTN_Y; hid-playstation uses positional names.
-    case 0x133: button = xboxLayout ? West : North; return true;
-    case 0x134: button = xboxLayout ? North : West; return true;
+    case 0x133: button = xboxLayout ? Square : Triangle; return true;
+    case 0x134: button = xboxLayout ? Triangle : Square; return true;
     default: return false;
     }
 }

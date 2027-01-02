@@ -49,7 +49,7 @@ class ActionBindingsOverlayTests(unittest.TestCase):
                     "[Special.Rings]", "[Cutscene]", "[Pause]", "[Common]")
         for profile, device, token in (
                 ("default_keyboard", "keyboard", "X"),
-                ("default_gamepad", "gamepad0", "SOUTH")):
+                ("default_gamepad", "gamepad0", "CROSS")):
             with self.subTest(profile=profile):
                 path = ROOT / "config" / f"Bindings.{profile}.ini"
                 self.assertTrue(path.is_file())
